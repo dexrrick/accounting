@@ -77,6 +77,7 @@ export const App: React.FC = () => {
 
   const [scenario, setScenario] = useState<AccountingScenarioState | null>(null);
   const [committedJournalScenario, setCommittedJournalScenario] = useState<AccountingScenarioState | null>(null);
+  const [currentJournalQuery, setCurrentJournalQuery] = useState<string | null>(null);
   const [analysisStartMessageId, setAnalysisStartMessageId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'entries' | 'compliance'>('entries');
   const [isLoading, setIsLoading] = useState(false);
@@ -116,6 +117,7 @@ export const App: React.FC = () => {
     }
     setIsLoading(true);
     const isJournalRecall = isJournalDisplayRequest(text);
+    if (!isJournalRecall) setCurrentJournalQuery(null);
     setAppliedOutputPreference(isJournalRecall ? { ...outputPreference, journal: true } : outputPreference);
     try {
       const journalRecallGroups = isJournalRecall
@@ -172,20 +174,54 @@ export const App: React.FC = () => {
       }
 
       if (response.providerStatus === 'FAILED' || response.advisoryFailureStatus) {
+        const responseScenario = response.scenarioState;
+        const isCurrentResponseScenario = responseScenario.rawQuery.trim() === text.trim();
+        const engineJournalScenario = response.deterministicJournalScenario;
+        const committedResponseScenario = response.advisoryFailureStatus && response.providerStatus !== 'FAILED' &&
+          engineJournalScenario?.rawQuery.trim() === text.trim() && engineJournalScenario.directGroups?.length
+          ? engineJournalScenario
+          : null;
+        const responseHasCurrentJournal = Boolean(committedResponseScenario);
+        const responseHasCurrentFacts = Boolean(response.advisoryFailureStatus && response.providerStatus !== 'FAILED' &&
+          isCurrentResponseScenario && (responseScenario.missingFields?.length || responseScenario.missingFacts?.length));
+        const failureScenarioBase = responseHasCurrentJournal && engineJournalScenario
+          ? { ...(isCurrentResponseScenario ? responseScenario : engineJournalScenario),
+              directGroups: engineJournalScenario.directGroups,
+              committedDirectGroups: engineJournalScenario.committedDirectGroups,
+              projectedGroups: undefined,
+              isHypothetical: false }
+          : responseHasCurrentFacts ? responseScenario : null;
+        const failureScenario = failureScenarioBase
+          ? {
+            ...failureScenarioBase,
+            officialAnswerLinks: responseScenario.officialAnswerLinks || extractOfficialAnswerLinks(response.messageText)
+          }
+          : responseChangedBoundary ? null : requestScenario;
+        const failureHasUnresolvedJournalFacts = Boolean(!responseHasCurrentJournal && !responseScenario.isComplete &&
+          (responseScenario.missingFacts?.length || responseScenario.missingFields?.length) &&
+          responseScenario.directGroups?.some(group => group.lines.length > 0));
+        const failureText = failureHasUnresolvedJournalFacts ? createChatPreview(response.messageText, responseScenario) : response.messageText;
         if (responseChangedBoundary) {
           setScenario(null);
           if (committedJournalScenario) setActiveTab('entries');
         }
-        const failureScenario = responseChangedBoundary ? null : requestScenario;
+        if ((responseHasCurrentJournal || responseHasCurrentFacts) && failureScenario) {
+          setScenario(failureScenario);
+          if (responseHasCurrentJournal && committedResponseScenario) {
+            setCommittedJournalScenario(committedResponseScenario);
+            setCurrentJournalQuery(engineJournalScenario?.rawQuery || null);
+          }
+          if (responseHasCurrentJournal) setActiveTab('entries');
+        }
         setMessages((prev) => [...prev, {
           id: `asst-${Date.now()}`, sender: 'assistant', timestamp: getSingaporeTimestamp(),
-          text: response.messageText,
+          text: failureText,
           fullText: response.messageText,
-          displayFullAnswer: response.displayFullAnswer,
+          displayFullAnswer: response.displayFullAnswer && !failureHasUnresolvedJournalFacts,
           scenarioSnapshot: failureScenario || undefined,
           advisoryFailureStatus: response.advisoryFailureStatus,
           advisoryRetryPayload: response.advisoryFailureStatus
-            ? { text, scenarioSnapshot: failureScenario, originalUserMessageId: userMsg.id }
+            ? { text, scenarioSnapshot: responseChangedBoundary ? null : requestScenario, originalUserMessageId: userMsg.id }
             : undefined,
           retryPayload: response.imageAnalysisFailed ? { text, images: userMsg.images || [] } : undefined
         }]);
@@ -201,9 +237,16 @@ export const App: React.FC = () => {
       }
       if (!isJournalRecall) {
         setScenario(answerState);
-        setCommittedJournalScenario(previous => updateCommittedJournalScenario(
-          previous, answerState, standard, options?.startNewScenario
-        ));
+        const nextCommittedScenario = updateCommittedJournalScenario(
+          options?.startNewScenario ? null : committedJournalScenario,
+          answerState,
+          standard,
+          options?.startNewScenario
+        );
+        setCommittedJournalScenario(nextCommittedScenario);
+        setCurrentJournalQuery(nextCommittedScenario && nextCommittedScenario !== (options?.startNewScenario ? null : committedJournalScenario)
+          ? answerState.rawQuery
+          : null);
       }
 
       if (isJournalRecall) setActiveTab('entries');
@@ -217,11 +260,14 @@ export const App: React.FC = () => {
       ) setActiveTab('compliance');
       else if (answerState.directGroups?.some((g) => g.lines.length > 0)) setActiveTab('entries');
 
+      const hasUnresolvedJournalFacts = Boolean(!answerState.isComplete && answerState.missingFacts?.length &&
+        answerState.directGroups?.some(group => group.lines.length > 0));
+      const displayFullAnswer = Boolean(response.displayFullAnswer && !hasUnresolvedJournalFacts);
       setMessages((prev) => [...prev, {
         id: `asst-${Date.now()}`, sender: 'assistant', timestamp: getSingaporeTimestamp(),
-        text: response.displayFullAnswer ? response.messageText : createChatPreview(response.messageText, answerState, response.clarifications), fullText: response.messageText,
+        text: displayFullAnswer ? response.messageText : createChatPreview(response.messageText, answerState, response.clarifications), fullText: response.messageText,
         scenarioSnapshot: answerState, clarificationPrompt: response.clarifications,
-        displayFullAnswer: response.displayFullAnswer,
+        displayFullAnswer,
         advisoryFailureStatus: response.advisoryFailureStatus,
         advisoryRetryPayload: response.advisoryFailureStatus
           ? { text, scenarioSnapshot: requestScenario, originalUserMessageId: userMsg.id }
@@ -312,13 +358,16 @@ export const App: React.FC = () => {
 
   const handleScenarioChange = (updated: AccountingScenarioState) => {
     setScenario(updated);
-    setCommittedJournalScenario(previous => updateCommittedJournalScenario(previous, updated, standard));
+    const nextCommittedScenario = updateCommittedJournalScenario(committedJournalScenario, updated, standard);
+    setCommittedJournalScenario(nextCommittedScenario);
+    setCurrentJournalQuery(nextCommittedScenario && nextCommittedScenario !== committedJournalScenario ? updated.rawQuery : null);
   };
 
   const handleResetToDefaults = () => {
     if (requestControllerRef.current || isLoading) return;
     setScenario(null);
     setCommittedJournalScenario(null);
+    setCurrentJournalQuery(null);
     retainedCommittedJournalRef.current = null;
     setAnalysisStartMessageId(null);
     setPendingRelation(null);
@@ -338,6 +387,8 @@ export const App: React.FC = () => {
   const displayedJournalScenario = scenario?.isHypothetical || currentUncommittedGroups.length > 0
     ? scenario
     : committedJournalScenario;
+  const isShowingPreviousJournal = Boolean(committedJournalScenario && displayedJournalScenario === committedJournalScenario &&
+    currentJournalQuery !== committedJournalScenario.rawQuery);
   const displayedJournal = scenario?.isHypothetical
     ? computed
     : currentUncommittedGroups.length > 0
@@ -447,6 +498,7 @@ export const App: React.FC = () => {
                         functionalCurrency={displayedJournalScenario?.functionalCurrency || 'SGD'}
                         scenarioType={displayedJournalScenario?.scenarioType}
                         assumptions={displayedJournalScenario?.assumptions}
+                        previousJournal={isShowingPreviousJournal}
                       />
                     )}
 

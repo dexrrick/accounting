@@ -3,6 +3,7 @@ import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { validateJournalGroups } from '../../src/verification/journalIntegrity.ts';
 import { defaultAccountingGuardrails } from '../../src/engine/accountingGuardrails.ts';
+import { defaultTransactionUnderstandingService } from '../../src/services/transactionUnderstandingService.ts';
 
 // 1. Expense paid by bank transfer (not BANK_TRANSFER)
 const q1 = "We paid rent of SGD 2,000 by bank transfer.";
@@ -317,6 +318,40 @@ const unstatedGroup = {
 const v3 = validateJournalGroups([unstatedGroup], { rawQuery: 'Pay trade payables using bank' });
 assert.equal(v3.isValid, false);
 assert.ok(v3.issues.some(i => i.code === 'UNSTATED_AMOUNT'));
+
+const landlordDateAndQuantityOnly = 'Paid the landlord on 28/11/2026 for 3 months of office rent by bank transfer.';
+const landlordAmountEvidence = defaultTransactionUnderstandingService
+  .understandTransactionSync(landlordDateAndQuantityOnly).amount !== undefined;
+assert.equal(landlordAmountEvidence, false,
+  'a transaction date and rent duration do not establish the monetary amount');
+const dateAndQuantityProposal = validateJournalGroups([unstatedGroup], {
+  rawQuery: landlordDateAndQuantityOnly,
+  explicitAmountEvidence: landlordAmountEvidence
+});
+assert.equal(dateAndQuantityProposal.isValid, false,
+  'the strict proposal gate rejects a balanced amount that has no monetary evidence');
+assert.ok(dateAndQuantityProposal.issues.some(i => i.code === 'UNSTATED_AMOUNT'));
+
+const landlordWithExplicitAmount = 'Our landlord collected SGD 1,800 this morning for this month\'s office rent through bank transfer.';
+const explicitLandlordAmount = defaultTransactionUnderstandingService
+  .understandTransactionSync(landlordWithExplicitAmount).amount;
+assert.equal(explicitLandlordAmount, 1800,
+  'the existing transaction understanding extractor recognizes a stated currency amount');
+const explicitAmountProposal = {
+  ...unstatedGroup,
+  lines: unstatedGroup.lines.map(line => ({
+    ...line,
+    debit: line.debit > 0 ? explicitLandlordAmount : 0,
+    credit: line.credit > 0 ? explicitLandlordAmount : 0
+  })),
+  totalDebit: explicitLandlordAmount,
+  totalCredit: explicitLandlordAmount
+};
+assert.equal(validateJournalGroups([explicitAmountProposal], {
+  rawQuery: landlordWithExplicitAmount,
+  explicitAmountEvidence: explicitLandlordAmount !== undefined
+}).isValid, true,
+  'the strict proposal gate accepts a balanced journal whose amount is explicitly stated');
 
 // d) End-to-end processAccountingQuery rejects provider-proposed invalid journal with real newlines
 const originalFetch = globalThis.fetch;

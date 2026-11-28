@@ -419,7 +419,7 @@ const templates: Template[] = [
     id: 'PETTY_CASH_WITHDRAWAL', title: 'Cash withdrawal to petty cash',
     patterns: [/\b(?:withdraw|withdrew|withdrawal|take|took|transfer|transferred|move|moved)\b/i, /\b(?:petty cash|cash box|cash drawer)\b/i],
     accounts: () => ({ debit: asset('Petty Cash', '1005'), credit: bank() }),
-    rationale: 'Internal transfer between two asset accounts; no revenue or expense and no GST arises merely from moving cash.'
+    rationale: 'Moving funds from the bank to petty cash transfers value between two business asset accounts.'
   },
   {
     id: 'UNEARNED_REVENUE_RECOGNITION',
@@ -596,19 +596,30 @@ const templates: Template[] = [
     id: 'BANK_TRANSFER', title: 'Bank-to-bank transfer',
     patterns: [/\b(?:transfer|transferred|moving|move|moved)\b/i, /\b(?:bank|account)\b/i],
     accounts: bankTransfer,
-    rationale: 'Internal transfer between bank asset accounts; no profit-or-loss impact and no GST.'
+    rationale: 'The receiving bank account increases and the sending bank account decreases by the same amount.'
+  },
+  {
+    id: 'INVENTORY_PURCHASE_ON_CREDIT', title: 'Inventory purchased on supplier credit',
+    patterns: [
+      /\b(?:we|business|company)\s+(?:buy|buys|bought|purchase|purchases|purchased)\b(?:[^.!?;]|\.(?=\d))*?\b(?:inventory|goods|products|merchandise)\b[^.!?;]*?\bfrom\s+(?:(?:a|the|our|its)\s+)?(?:supplier|vendor)\b/i,
+      /\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:terms?|period))\b/i
+    ],
+    accounts: query => /\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance payment)\b/i.test(query)
+      ? { debit: asset('Inventory', '1200'), missing: [need('paymentTerms', 'Inventory purchase payment terms', 'How much is due immediately and how much remains payable to the supplier?')] }
+      : { debit: asset('Inventory', '1200'), credit: liability('Trade Payables', '2000') },
+    rationale: 'Recognise the inventory acquired and the corresponding amount payable to the supplier.'
   },
   {
     id: 'CREDIT_SALE', title: 'Credit sale',
     patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:sale|terms?|period))\b/i],
     accounts: () => ({ debit: receivable(), credit: revenue() }),
-    rationale: 'Recognise the customer receivable and revenue when control passes to the customer (subject to SFRS(I) 15). If inventory is delivered, also debit Cost of Goods Sold and credit Inventory at its carrying cost; that separate cost entry cannot be calculated unless the carrying cost is stated. Assumes the stated sales amount excludes any GST not specified.'
+    rationale: 'Recognise the customer receivable and revenue when control passes to the customer (subject to SFRS(I) 15). If inventory is delivered, also debit Cost of Goods Sold and credit Inventory at its carrying cost; that separate cost entry cannot be calculated unless the carrying cost is stated.'
   },
   {
     id: 'CASH_SALE', title: 'Cash sale',
-    patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:cash sale|for cash|cash payment|paid in cash|received cash)\b/i],
-    accounts: () => ({ debit: bank(), credit: revenue() }),
-    rationale: 'Immediate cash sale (assumed deposited to bank); confirm whether the proceeds instead remain as cash on hand.'
+    patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:cash sale|for cash|cash payment|paid in cash|received cash|paynow)\b/i],
+    accounts: query => ({ debit: /\b(?:cash on hand|physical cash|petty cash|cash in hand)\b/i.test(query) ? cash() : bank(), credit: revenue() }),
+    rationale: 'Recognise the proceeds and revenue at the stated amount. If inventory was delivered, also debit Cost of Goods Sold and credit Inventory at its carrying cost. That separate amount requires the inventory carrying cost.'
   },
   {
     id: 'LOAN_REPAYMENT', title: 'Bank loan principal repayment',
@@ -647,7 +658,7 @@ const templates: Template[] = [
   {
     id: 'EXPENSE_PAYMENT', title: 'Operating expense payment',
     patterns: [
-      /\b(?:pay|paid|prepaid|purchase|purchased|bought|payment|record)\b/i,
+      /\b(?:pay|pays|paid|prepaid|purchase|purchased|bought|payment|record)\b/i,
       /\b(?:rent|office supplies|stationery|utilities|utility|electricity|water bill)\b|\b(?:refundable|security|rental)\s+deposit\b|\b(?:prepaid\s+(?:rent|insurance|expenses?)|(?:rent|insurance|expenses?)\s+in\s+advance)\b/i
     ],
     accounts: expenseAccounts,
@@ -658,6 +669,18 @@ const templates: Template[] = [
     patterns: [/\bsole propriet(?:or|orship)\b/i, /\b(?:capital introduced|introduced capital|owner contribution|owner invested)\b/i],
     accounts: () => ({ debit: bank(), credit: equity("Owner's Capital") }),
     rationale: 'An introduction of capital by a sole proprietor increases cash and owner equity.'
+  },
+  {
+    id: 'OWNER_CAPITAL_INJECTION', title: 'Owner capital introduced',
+    patterns: [
+      /\b(?:owner|founder)\s+(?:transfers?|transferred|contributes?|contributed)\b/i,
+      /\b(?:capital\s+injection|capital\s+contribution|capital\s+introduced|owner\s+(?:contribution|investment)|injected\s+capital)\b/i,
+      /\bfrom\s+(?:(?:the|a|an|my|his|her)\s+)?personal\s+bank\s+account\s+(?:into|to)\s+(?:(?:the|a|its|our)\s+)?business\s+bank\s+account\b/i
+    ],
+    accounts: query => /\b(?:shareholder\s+loan|(?:is|as)\s+(?:a\s+)?(?:loan|advance)|loaned\s+(?:to|into)|in[ -]?kind|non[ -]?cash|equipment|asset\s+contribution)\b/i.test(query)
+      ? { debit: bank(), missing: [need('contributionType', 'Contribution type', 'Was this a cash equity contribution, a loan, or a non-cash asset contribution?')] }
+      : { debit: bank(), credit: equity('Owner Contributions') },
+    rationale: 'An owner contribution transferred into the business increases Cash at Bank and owner equity.'
   },
   {
     id: 'SOLE_PROPRIETOR_DRAWINGS', title: 'Sole proprietor drawings',
@@ -836,7 +859,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   if (saleAndCost) {
     const saleAmount = Number(saleAndCost.saleCents) / 100;
     const costAmount = Number(saleAndCost.costCents) / 100;
-    const rationale = template.rationale + ' No GST has been recorded because GST registration and tax treatment were not established; assess GST separately if applicable.';
+    const rationale = template.rationale;
 
     const directGroups: JournalEntryGroup[] = isComplete ? [
       {
@@ -1147,9 +1170,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   // Branch D: Standard single-amount transaction
   const cents = amountCents(query);
   const amount = cents ? Number(cents) / 100 : undefined;
-  const rationale = template.id === 'OFFICE_EQUIPMENT_PURCHASE' || /\b(?:WITHDRAWAL|TRANSFER)\b/.test(template.id)
-    ? template.rationale
-    : template.rationale + ' No GST has been recorded because GST registration and tax treatment were not established; assess GST separately if applicable.';
+  const rationale = template.rationale;
 
   const lines: JournalLine[] = !isComplete || amount === undefined ? [] : [
     {

@@ -121,7 +121,12 @@ function getMandatoryCategory(accountName: string): AccountCategory | undefined 
  */
 export function validateJournalGroups(
   groups: JournalEntryGroup[],
-  options?: { rawQuery?: string; hasPriorContextAmount?: boolean }
+  options?: {
+    rawQuery?: string;
+    hasPriorContextAmount?: boolean;
+    /** When provided, overrides the legacy rawQuery heuristic for amount evidence. */
+    explicitAmountEvidence?: boolean;
+  }
 ): JournalIntegrityResult {
   const issues: JournalIntegrityIssue[] = [];
 
@@ -289,8 +294,15 @@ export function validateJournalGroups(
     }
   }
 
-  // Rule 6: Unstated amount check
-  if (options?.rawQuery && !options?.hasPriorContextAmount) {
+  // Rule 6: Unstated amount check. Free-form AI proposals can pass a strict
+  // evidence result from the deterministic query extractor; dates, quantities,
+  // and other digits alone do not establish a monetary amount.
+  if (options?.explicitAmountEvidence === false) {
+    issues.push({
+      code: 'UNSTATED_AMOUNT',
+      message: 'The proposed journal uses a monetary amount that was not stated in the transaction description.'
+    });
+  } else if (options?.explicitAmountEvidence === undefined && options?.rawQuery && !options?.hasPriorContextAmount) {
     const hasDigit = /\d/.test(options.rawQuery);
     const hasNumberWord = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million)\b/i.test(options.rawQuery);
     if (!hasDigit && !hasNumberWord) {

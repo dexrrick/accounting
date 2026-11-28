@@ -106,7 +106,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   );
   const foreignTaxOnlyContext = isExplicitForeignTaxOnlyQuestion(query);
   const employerComplianceContext = /\b(?:employer|payroll|ir8a|ir21|ais submission|report employee|withhold monies)\b/i.test(query);
-  const explicitAccountingIntent = /\b(?:accounting|journal|bookkeeping|debit|balance sheet|financial statements?|p&l|sfrs|ifrs|capitalis\w*)\b/i.test(entryIntentQuery) ||
+  const explicitAccountingIntent = /\b(?:accounting|journal|bookkeeping|debit(?:ed)?|balance sheet|financial statements?|p&l|sfrs|ifrs|capitalis\w*)\b/i.test(entryIntentQuery) ||
     /\bdouble entr\w*/i.test(entryIntentQuery);
   const taxCreditWithoutAccountingIntent = /\b(?:foreign tax credit|tax credit|double tax relief foreign tax credit)\b/i.test(q) && !explicitAccountingIntent;
   const passengerCarTaxOnlyContext = /\b(?:s-plate|passenger (?:motor )?car)\b/i.test(q) &&
@@ -438,6 +438,8 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     entryIntentQuery.includes('accounting entr') ||
     entryIntentQuery.includes('how to record') ||
     entryIntentQuery.includes('how do i record') ||
+    /\bhow should (?:i|we|you) record\b/i.test(entryIntentQuery) ||
+    /\bdebit(?:ed)?\b.{0,40}\bcredit(?:ed)?\b/i.test(entryIntentQuery) ||
     entryIntentQuery.includes('debit and credit') ||
     entryIntentQuery.includes('dr and cr') ||
     entryIntentQuery.includes('show entries') ||

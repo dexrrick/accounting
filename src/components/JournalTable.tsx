@@ -10,6 +10,7 @@ interface JournalTableProps {
   functionalCurrency: string;
   scenarioType?: AccountingScenarioState['scenarioType'];
   assumptions?: ExplicitAssumption[];
+  previousJournal?: boolean;
 }
 
 export const JournalTable: React.FC<JournalTableProps> = ({
@@ -17,7 +18,8 @@ export const JournalTable: React.FC<JournalTableProps> = ({
   standard,
   functionalCurrency,
   scenarioType,
-  assumptions = []
+  assumptions = [],
+  previousJournal = false
 }) => {
   const [showMobileNotes, setShowMobileNotes] = useState(false);
 
@@ -27,10 +29,15 @@ export const JournalTable: React.FC<JournalTableProps> = ({
 
   return (
     <div className="space-y-6">
+      {previousJournal && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          This is the previously confirmed journal. It does not include unresolved details from the current request.
+        </div>
+      )}
       {groups.map((group, gIdx) => {
         const status = group.authorityStatus || 'DETERMINISTIC';
-        const highMaterialityAssumptions = assumptions.filter((assumption) =>
-          assumption.materiality === 'HIGH' && group.lines.some((line) => line.assumptionId === assumption.id)
+        const journalAssumptions = assumptions.filter((assumption) =>
+          group.lines.some((line) => line.assumptionId === assumption.id)
         );
         return (
         <div
@@ -240,15 +247,15 @@ export const JournalTable: React.FC<JournalTableProps> = ({
             </table>
           </div>
 
-          {highMaterialityAssumptions.length > 0 && (
-            <div className="p-3 sm:p-4 border-t border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/20">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-800 dark:text-rose-300">
-                <AlertTriangle className="w-3.5 h-3.5" /> High-materiality assumptions used in this journal
+          {journalAssumptions.length > 0 && (
+            <div className="p-3 sm:p-4 border-t border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5" /> Assumptions used in this journal
               </div>
               <div className="mt-2 space-y-1.5">
-                {highMaterialityAssumptions.map((assumption) => (
-                  <div key={assumption.id} className="text-xs text-rose-900 dark:text-rose-100">
-                    <span className="font-semibold">{assumption.field}:</span> assumed {String(assumption.assumedValue)}. <span className="text-rose-700 dark:text-rose-300">{assumption.basisOrRationale}</span>
+                {journalAssumptions.map((assumption) => (
+                  <div key={assumption.id} className="text-xs text-amber-950 dark:text-amber-100">
+                    <span className="font-semibold">{assumption.field}:</span> assumed {String(assumption.assumedValue)} ({assumption.materiality.toLowerCase()} materiality). <span className="text-amber-800 dark:text-amber-300">{assumption.basisOrRationale}</span>
                   </div>
                 ))}
               </div>

@@ -31,15 +31,17 @@ export function updateCommittedJournalScenario(
   };
 }
 
-/** Returns a complete, valid current result that is still proposed or conditional. */
+/** Returns a valid current proposal when no transaction facts remain unresolved. */
 export function getDisplayableUncommittedJournalGroups(
   candidate: AccountingScenarioState | null,
   standard: AccountingStandard
 ) {
-  if (!candidate?.isComplete || candidate.isHypothetical) return [];
+  if (!candidate || candidate.isHypothetical || candidate.missingFacts?.length || candidate.missingFields?.length) return [];
   const groups = calculateDoubleEntries(candidate, standard).groups;
   if (groups.length === 0 || groups.some(group => group.isHypothetical) || !validateJournalGroups(groups).isValid) return [];
-  return groups.some(group => group.authorityStatus === 'AI_PROPOSED' || group.authorityStatus === 'CONDITIONAL') ? groups : [];
+  const hasUnconfirmedGroup = groups.some(group => group.authorityStatus === 'AI_PROPOSED' || group.authorityStatus === 'CONDITIONAL');
+  if (!hasUnconfirmedGroup) return [];
+  return groups;
 }
 
 /** Select prior accounting context only for an accounting operation that needs it. */
