@@ -241,7 +241,13 @@ export const App: React.FC = () => {
           options?.startNewScenario ? null : committedJournalScenario,
           answerState,
           standard,
-          options?.startNewScenario
+          options?.startNewScenario,
+          {
+            rawQuery: text,
+            evidenceTexts: relevantChatHistory
+              .filter(message => message.sender === 'user')
+              .map(message => message.text)
+          }
         );
         setCommittedJournalScenario(nextCommittedScenario);
         setCurrentJournalQuery(nextCommittedScenario && nextCommittedScenario !== (options?.startNewScenario ? null : committedJournalScenario)
