@@ -2872,6 +2872,34 @@ try {
     ],
     totalDebit: amount, totalCredit: amount, isBalanced: true, citations: [], rationalePoints: [], authorityStatus
   });
+  const advisoryJournalFailureQuestion = 'Prepare a SGD 2,400 consulting invoice journal';
+  const advisoryJournalFailureGroup = makeGroup('current-consulting-invoice', 'Consulting invoice', 'DETERMINISTIC', 2400);
+  const advisoryJournalFailureScenario = {
+    ...emptyScenario,
+    scenarioType: 'BASIC_BOOKKEEPING',
+    rawQuery: advisoryJournalFailureQuestion,
+    transactionTitle: 'Consulting invoice',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    isComplete: false,
+    missingFields: [],
+    missingFacts: ['GST treatment has not been established.'],
+    directGroups: [advisoryJournalFailureGroup]
+  };
+  const validatedAdvisoryJournalSnapshot = {
+    ...advisoryJournalFailureScenario,
+    isComplete: true,
+    missingFacts: undefined,
+    committedDirectGroups: [advisoryJournalFailureGroup]
+  };
+  const unverifiedJournalFailureQuestion = 'Prepare a proposed journal with unverified accounts';
+  const unverifiedJournalFailureScenario = {
+    ...advisoryJournalFailureScenario,
+    rawQuery: unverifiedJournalFailureQuestion,
+    directGroups: [makeGroup('unverified-current', 'Unverified current journal', 'AI_PROPOSED', 2400)],
+    missingFacts: undefined,
+    isComplete: true
+  };
   const proposalScenario = {
     scenarioType: 'PAYROLL_CPF_SALARY', rawQuery: 'Proposal for USD 72,000 payroll', transactionTitle: 'Proposed payroll', amount: 72000,
     functionalCurrency: 'USD', transactionCurrency: 'USD', isComplete: true, missingFields: [],
@@ -3066,6 +3094,21 @@ try {
       }
       if (query === failedQuestion) {
         return { messageText: 'Provider unavailable.', scenarioState: unrelatedConfirmedScenario, providerStatus: 'FAILED' };
+      }
+      if (query === advisoryJournalFailureQuestion) {
+        return {
+          messageText: 'Statutory evidence remains unresolved. The independently validated journal is available.',
+          scenarioState: advisoryJournalFailureScenario,
+          deterministicJournalScenario: validatedAdvisoryJournalSnapshot,
+          advisoryFailureStatus: 'OTHER'
+        };
+      }
+      if (query === unverifiedJournalFailureQuestion) {
+        return {
+          messageText: 'The advisory answer could not be completed.',
+          scenarioState: unverifiedJournalFailureScenario,
+          advisoryFailureStatus: 'OTHER'
+        };
       }
       if (query === 'What are annual filing deadlines?') {
         return {
@@ -3598,6 +3641,29 @@ try {
     'a follow-up after journal recall remains in the failed ACRA analysis without rent context');
   assert.equal(appCalls.at(-1)[5].some(message => message.text === rentQuestion), false,
     'journal recall does not reintroduce pre-boundary rent conversation history');
+
+  appUi.inputProps.onResetToDefaults();
+  appUi = renderApp();
+  await appUi.chatProps.onSendMessage(advisoryJournalFailureQuestion);
+  appUi = renderApp();
+  assert.equal(appUi.journalProps.groups[0].id, advisoryJournalFailureGroup.id,
+    'an advisory failure retains the separately validated current engine journal in the UI');
+  assert.equal(appUi.journalProps.previousJournal, false,
+    'the current journal is not mislabeled as a previous journal');
+  assert.equal(appUi.inputProps.scenario.missingFacts[0], 'GST treatment has not been established.',
+    'the current advisory facts remain visible beside the independently validated journal');
+  const currentJournalFailure = appUi.chatProps.messages.at(-1);
+  assert.equal(currentJournalFailure.fullText, 'Statutory evidence remains unresolved. The independently validated journal is available.',
+    'the advisory failure message is preserved when the current engine journal is shown');
+  assert.equal(currentJournalFailure.advisoryRetryPayload.scenarioSnapshot, null,
+    'retry context retains the pre-request scenario and does not seed the failed turn with its result');
+
+  appUi.inputProps.onResetToDefaults();
+  appUi = renderApp();
+  await appUi.chatProps.onSendMessage(unverifiedJournalFailureQuestion);
+  appUi = renderApp();
+  assert.ok(!appUi.journalProps || appUi.journalProps.groups.length === 0,
+    'a failed advisory response cannot promote an unverified AI-proposed account to the visible current journal');
 } finally {
   globalThis.fetch = originalFetch;
   delete globalThis.localStorage;

@@ -38,6 +38,16 @@ export const InputHandlerPanel: React.FC<InputHandlerPanelProps> = ({
         ...(scenario.leasePaymentMonthly ? [{ label: 'Monthly Rent', value: `${scenario.functionalCurrency} ${scenario.leasePaymentMonthly.toLocaleString()}`, badge: 'IFRS 16' }] : []),
         ...(scenario.leaseTermYears ? [{ label: 'Lease Term', value: `${scenario.leaseTermYears} Years`, badge: 'Duration' }] : [])
       ];
+  const normalizeFact = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const unmatchedMissingFacts = (scenario.missingFacts || []).filter(fact => {
+    const normalizedFact = normalizeFact(fact);
+    return !(scenario.missingFields || []).some(field =>
+      [field.fieldKey, field.fieldName].some(identifier => {
+        const normalizedIdentifier = normalizeFact(identifier);
+        return normalizedIdentifier.length > 0 && normalizedFact.includes(normalizedIdentifier);
+      })
+    );
+  });
 
   const getDomainBadge = (domain?: string) => {
     const currentAuthorityPresentation = hasCurrentAuthorityEvidencePresentation(
@@ -74,6 +84,10 @@ export const InputHandlerPanel: React.FC<InputHandlerPanelProps> = ({
   };
 
   const domainBadge = getDomainBadge(scenario.primaryDomain);
+  const openFactCount = (scenario.missingFields?.length || 0) + unmatchedMissingFacts.length;
+  const openFactLabel = scenario.missingFields?.length
+    ? `${scenario.missingFields.length} detail${scenario.missingFields.length === 1 ? '' : 's'} needed${unmatchedMissingFacts.length ? `; ${unmatchedMissingFacts.length} more fact${unmatchedMissingFacts.length === 1 ? '' : 's'} to confirm` : ''}`
+    : `${openFactCount} fact${openFactCount === 1 ? '' : 's'} to confirm`;
 
   return (
     <div className="bg-workspace-panel rounded-2xl border border-workspace-border dark:border-workspace-border shadow-none overflow-hidden transition-colors duration-200">
@@ -104,9 +118,15 @@ export const InputHandlerPanel: React.FC<InputHandlerPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-workspace-panel border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1 rounded-lg">
-              <span className="w-1.5 h-1.5 rounded-full bg-ynab-green"></span>
-              {scenario.missingFields?.length ? `${scenario.missingFields.length} detail${scenario.missingFields.length === 1 ? '' : 's'} needed` : 'Facts Synchronized'}
+            <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium border px-2.5 py-1 rounded-lg ${openFactCount > 0
+              ? 'text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60'
+              : scenario.isComplete
+                ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-workspace-panel border-emerald-200 dark:border-emerald-900/60'
+                : 'text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${openFactCount > 0 || !scenario.isComplete ? 'bg-amber-500' : 'bg-ynab-green'}`}></span>
+              {openFactCount > 0
+                ? openFactLabel
+                : scenario.isComplete ? 'Facts Synchronized' : 'Completeness unresolved'}
             </span>
             <button type="button" onClick={() => setIsExpanded(value => !value)}
               aria-expanded={isExpanded} aria-controls="transaction-facts-content"
@@ -155,11 +175,21 @@ export const InputHandlerPanel: React.FC<InputHandlerPanelProps> = ({
               </div>
             ))}
           </div>
-        ) : (
+        ) : openFactCount === 0 ? (
           <div className="p-6 bg-workspace-raised dark:bg-workspace-input rounded-xl border border-workspace-border dark:border-workspace-border text-center text-xs text-workspace-muted dark:text-workspace-muted">
-            Transaction facts synchronized with accounting journal.
+            {scenario.isComplete ? 'Transaction facts synchronized with accounting journal.' : 'Scenario completeness has not been established.'}
           </div>
-        )}
+        ) : <div className="p-3 bg-workspace-raised dark:bg-workspace-panel rounded-xl border border-workspace-border dark:border-workspace-border text-xs text-workspace-muted dark:text-workspace-muted">No transaction facts have been extracted yet.</div>}
+
+        {(scenario.missingFields?.length || unmatchedMissingFacts.length) ? (
+          <div className="p-3 bg-amber-50/70 dark:bg-amber-950/30 rounded-xl border border-amber-200 dark:border-amber-900/60 text-xs text-amber-950 dark:text-amber-200">
+            <h4 className="font-semibold mb-1">Facts to confirm</h4>
+            <ul className="list-disc pl-5 space-y-1">
+              {(scenario.missingFields || []).map(field => <li key={field.fieldKey}>{field.prompt}</li>)}
+              {unmatchedMissingFacts.map((fact, index) => <li key={`${index}-${fact}`}>{fact}</li>)}
+            </ul>
+          </div>
+        ) : null}
 
         {/* Transaction / Statutory Summary Footer */}
         {scenario.directGroups && scenario.directGroups.length > 0 && scenario.directGroups.some(g => (g.lines?.length || 0) > 0) ? (

@@ -526,6 +526,10 @@ export function validateAndNormalizeUnderstanding(
  * decomposition across natural language query variations.
  */
 export class DeterministicSemanticExtractor {
+  public extractExplicitMonetaryAmount(query: string): number | undefined {
+    return this.extractAmount(query, true);
+  }
+
   public extract(
     query: string,
     functionalCurrency: string = 'SGD',
@@ -907,7 +911,7 @@ export class DeterministicSemanticExtractor {
     };
   }
 
-  private extractAmount(query: string): number | undefined {
+  private extractAmount(query: string, requireExplicitDenomination = false): number | undefined {
     // 1. Textual numbers: "one dollar"
     if (/\bone dollar\b/i.test(query)) return 1;
     if (/\btwo dollars\b/i.test(query)) return 2;
@@ -939,6 +943,8 @@ export class DeterministicSemanticExtractor {
       if (unit === 'm' || unit === 'million') val *= 1000000;
       return val;
     }
+
+    if (requireExplicitDenomination) return undefined;
 
     // 4. Explicit magnitude abbreviations in commercial context: 3k, 120k (not 30-day or percentages)
     const magMatch = query.match(/(?:for|cost|price|amount|paying|paid|invested)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)\b/i);
@@ -1418,6 +1424,10 @@ export class TransactionUnderstandingService {
     conversationContext?: ConversationAccountingContext
   ): TransactionUnderstanding {
     return this.deterministicExtractor.extract(query, functionalCurrency, jurisdiction, conversationContext);
+  }
+
+  public extractExplicitMonetaryAmountSync(query: string): number | undefined {
+    return this.deterministicExtractor.extractExplicitMonetaryAmount(query);
   }
 
   public async understandTransaction(

@@ -157,6 +157,8 @@ export interface ValidateJournalGroupsOptions {
   hasPriorContextAmount?: boolean;
   hasImageEvidence?: boolean;
   evidenceTexts?: string[];
+  /** When provided, overrides other amount-evidence checks for free-form proposals. */
+  explicitAmountEvidence?: boolean;
 }
 
 const CURRENCY_PREFIXED_AMOUNT_REGEX = /(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|idr|thb|php|vnd|inr|krw|twd)\b|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm\b|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\b/i;
@@ -487,8 +489,17 @@ export function validateJournalGroups(
     }
   }
 
-  // Rule 6: Unstated amount check
-  if (options?.rawQuery && !options?.hasPriorContextAmount && !options?.hasImageEvidence) {
+  // Rule 6: Unstated amount check. Free-form AI proposals can pass a strict
+  // evidence result from the deterministic query extractor; dates, quantities,
+  // and other digits alone do not establish a monetary amount. Otherwise use
+  // the broader current monetary evidence checks, including verified image or
+  // retrieved evidence.
+  if (options?.explicitAmountEvidence === false) {
+    issues.push({
+      code: 'UNSTATED_AMOUNT',
+      message: 'The proposed journal uses a monetary amount that was not stated in the transaction description.'
+    });
+  } else if (options?.explicitAmountEvidence !== true && options?.rawQuery && !options?.hasPriorContextAmount && !options?.hasImageEvidence) {
     const hasQueryMonetary = hasMonetaryEvidence(options.rawQuery);
     const hasEvidenceMonetary = (options.evidenceTexts || []).some(hasMonetaryEvidence);
     if (!hasQueryMonetary && !hasEvidenceMonetary) {

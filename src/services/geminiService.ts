@@ -1,8 +1,9 @@
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
 import type { ProviderSettings } from '../types/provider';
-import type { TransactionUnderstanding } from './transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, type TransactionUnderstanding } from './transactionUnderstandingService';
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
+import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
 import { matchBasicTransaction } from '../engine/basicTransactions';
 import { calculateDoubleEntries } from '../engine/accountingEngine';
@@ -34,6 +35,7 @@ import {
 } from './conversationBoundary';
 import {
   getDisplayableUncommittedJournalGroups,
+  updateCommittedJournalScenario,
   hasSameTransactionPriorMonetaryEvidence,
   hasVerifiedImageMonetaryEvidence
 } from './committedJournal';
@@ -46,12 +48,14 @@ import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
 import { answerConsolidationKnowledgeQuery } from './consolidationKnowledgeService';
 import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEvidencePolicy';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
-import { classifyQuestion } from '../classification/questionClassifier';
+import { classifyQuestion, type QuestionClassificationResult } from '../classification/questionClassifier';
 import {
   interpretSemanticQuestion,
   isShortSemanticFollowUp,
   projectQuestionUnderstandingDiagnostics,
-  reconcileQuestionUnderstanding
+  reconcileQuestionUnderstanding,
+  type SemanticQuestionIssue,
+  type SemanticQuestionUnderstanding
 } from './semanticQuestionUnderstanding';
 import { isSemanticUnderstandingDisjointFromScenario } from './semanticScenarioResolver';
 import { buildAuthorityWorkstreams } from './authorityWorkstreams';
@@ -74,6 +78,8 @@ import { defaultQueryTopicResolver } from '../retrieval/queryTopicResolver';
 export interface GeminiResponse {
   messageText: string;
   scenarioState: AccountingScenarioState;
+  /** Current engine journal kept available when a separate advisory check fails. */
+  deterministicJournalScenario?: AccountingScenarioState;
   /** User turn selected by the service when it narrows unrelated chat history. */
   conversationBoundaryMessageId?: string;
   /** The advisory response is already structured and safe to show in full in chat. */
@@ -606,7 +612,10 @@ async function processAccountingQueryWithinDeadline(
     }, { signal });
     throwIfRequestAborted(signal);
     if (!synthesis) {
-      const accountingOnlyPlan = hasOnlyAccountingAuthorityPlan(authorityWorkstreams);
+      const accountingOnlyPlan = hasOnlyAccountingAuthorityPlan(authorityWorkstreams) ||
+        (!authorityWorkstreams && hasExclusiveAccountingJournalScope(
+          groundedContext?.questionUnderstanding, groundedContext?.classification || classifyQuestion(userInput)
+        ));
       const responseContainsStatutoryClaim = hasUnverifiedStatutoryClaim(response, deterministicScenario);
       const journalRejectionOnly = response.answerPath === 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION';
       const statutoryRequest = responseContainsStatutoryClaim || (!journalRejectionOnly && !accountingOnlyPlan && (
@@ -676,11 +685,8 @@ export function createGroundedSynthesisFailureResponse(
   const currentCompletenessContext = [deterministicScenario?.requestCompletenessContext,
     authorityWorkstreams?.requestCompletenessContext, groundedContext?.requestCompletenessContext]
     .find(candidate => candidate && isCurrentRequestCompletenessContext(candidate, userInput));
-  const balancedJournalAvailable = Boolean(trustedGroups.some(group =>
-    group.authorityStatus === 'DETERMINISTIC' && group.isHypothetical !== true &&
-    deterministicScenario?.isHypothetical !== true && group.lines?.length > 0 &&
-    group.totalDebit > 0 && group.totalCredit > 0 && validateJournalGroups([group]).isValid
-  ));
+  const deterministicJournalScenario = createCurrentDeterministicJournalScenario(userInput, deterministicScenario, standard);
+  const balancedJournalAvailable = Boolean(deterministicJournalScenario);
   const sanitizedScenario: AccountingScenarioState = {
     ...baseScenario,
     // Keep only transaction structure and amounts from the accounting engine.
@@ -770,6 +776,7 @@ export function createGroundedSynthesisFailureResponse(
   }
   return {
     ...response,
+    ...(deterministicJournalScenario ? { deterministicJournalScenario } : {}),
     messageText,
     displayFullAnswer: true,
     answerPath: 'AI_GROUNDED_SYNTHESIS_FALLBACK',
@@ -787,6 +794,21 @@ export function createGroundedSynthesisFailureResponse(
     },
     clarifications: engineMissingFields
   };
+}
+
+function createCurrentDeterministicJournalScenario(
+  userInput: string,
+  scenario: AccountingScenarioState | undefined,
+  standard: AccountingStandard
+): AccountingScenarioState | undefined {
+  if (!scenario || scenario.rawQuery.trim() !== userInput.trim() || scenario.missingFields.length > 0 ||
+      !scenario.directGroups?.length) return undefined;
+  return updateCommittedJournalScenario(null, {
+    ...scenario,
+    directGroups: scenario.directGroups,
+    committedDirectGroups: undefined,
+    projectedGroups: undefined
+  }, standard) || undefined;
 }
 
 function getUntrustedFallbackScenario(scenario: AccountingScenarioState): AccountingScenarioState {
@@ -920,6 +942,38 @@ function hasOnlyAccountingAuthorityPlan(workstreams: AuthorityWorkstreamsResult 
   const evidenceIssues = workstreams.workstreams.flatMap(stream => stream.issues);
   return evidenceIssues.length > 0 && evidenceIssues.every(issue => issue.domain === 'ACCOUNTING' &&
     (issue.governingAuthority === 'ACCOUNTING_STANDARDS' || issue.governingAuthority === 'IFRS_FOUNDATION'));
+}
+
+function isFullyCoveredAccountingJournalPlan(issuePlan: SemanticIssueReconciliation): boolean {
+  if (!issuePlan.coverageEstablished || issuePlan.hasUnmappedResidual || issuePlan.issues.length === 0) return false;
+  return issuePlan.issues.every(issue => issue.domain === 'ACCOUNTING' &&
+    issue.status === 'MAPPED' &&
+    issue.operation === 'PREPARE_JOURNAL' &&
+    issue.governingAuthorities.length > 0 && issue.governingAuthorities.every(authority =>
+      authority === 'ACCOUNTING_STANDARDS' || authority === 'IFRS_FOUNDATION'));
+}
+
+function hasExclusiveAccountingJournalScope(
+  understanding: SemanticQuestionUnderstanding | undefined,
+  classification: QuestionClassificationResult,
+  issuePlan?: SemanticIssueReconciliation
+): boolean {
+  const interpretation = understanding?.interpretation;
+  const issues: readonly SemanticQuestionIssue[] = issuePlan?.issues ?? interpretation?.issues ?? [];
+  const accountingAuthorities = ['ACCOUNTING_STANDARDS', 'IFRS_FOUNDATION'];
+  return understanding?.assessmentStatus === 'PASSED' &&
+    interpretation?.requestedOperation === 'PREPARE_JOURNAL' &&
+    interpretation.domain === 'ACCOUNTING' &&
+    issues.length > 0 &&
+    issues.every(issue => issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL' &&
+      issue.governingAuthorities.length > 0 && issue.governingAuthorities.every(authority =>
+        accountingAuthorities.includes(authority)) &&
+      issue.contextualAuthorities.every(authority => accountingAuthorities.includes(authority) || authority === 'UNKNOWN')) &&
+    (!issuePlan || !issuePlan.issues.some(issue => issue.unresolvedReason === 'UNASSIGNED_QUERY_TOPIC' ||
+      issue.domain !== 'ACCOUNTING' || issue.operation !== 'PREPARE_JOURNAL')) &&
+    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired &&
+    classification.authorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority)) &&
+    interpretation.contextualAuthorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority));
 }
 
 function contextualIrasIssueMatchesWorkstreams(
@@ -1105,7 +1159,8 @@ async function processAccountingQueryCore(
   // before the generic journal clarification gate can discard the chronology.
   const journalIntentQuery = removeNegatedJournalDirectives(userInput);
   const outputJournalRequested = Boolean(outputPreference?.journal);
-  const journalRequested = Boolean(outputJournalRequested || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
+  let semanticAccountingJournalRequest = false;
+  let journalRequested = Boolean(outputJournalRequested || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
   const deterministicClassification = classifyQuestion(userInput);
   const explicitNewQuestion = /\b(?:new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(userInput) ||
     hasAffirmativeResetDirective(userInput);
@@ -1172,6 +1227,28 @@ async function processAccountingQueryCore(
   const validateJournalResponse = (response: GeminiResponse): GeminiResponse => {
     const groups = response.scenarioState.directGroups || [];
     if (groups.length === 0) return response;
+    const strictFreeFormProposal = semanticAccountingJournalRequest && deterministicScenario?.scenarioType === 'UNRECOGNIZED';
+    const oneDebitOneCreditProposal = strictFreeFormProposal &&
+      groups.length === 1 &&
+      groups[0].lines.filter(line => line.debit > 0).length === 1 &&
+      groups[0].lines.filter(line => line.credit > 0).length === 1;
+    const currentTransactionCurrency = strictFreeFormProposal
+      ? defaultTransactionUnderstandingService.understandTransactionSync(userInput).currency
+      : undefined;
+    const extractedCurrentAmount = strictFreeFormProposal
+      ? defaultTransactionUnderstandingService.extractExplicitMonetaryAmountSync(userInput)
+      : undefined;
+    const amountCents = extractedCurrentAmount === undefined ? undefined : Math.round(extractedCurrentAmount * 100);
+    const debitCents = oneDebitOneCreditProposal
+      ? groups[0].lines.reduce((total, line) => total + Math.round((line.debit || 0) * 100), 0)
+      : undefined;
+    const creditCents = oneDebitOneCreditProposal
+      ? groups[0].lines.reduce((total, line) => total + Math.round((line.credit || 0) * 100), 0)
+      : undefined;
+    const explicitAmountEvidence = strictFreeFormProposal
+      ? oneDebitOneCreditProposal && currentTransactionCurrency?.value === 'SGD' &&
+        amountCents !== undefined && debitCents === amountCents && creditCents === amountCents
+      : undefined;
     const hasPriorContextAmount = hasSameTransactionPriorMonetaryEvidence(
       activeScenario,
       response.scenarioState,
@@ -1190,7 +1267,8 @@ async function processAccountingQueryCore(
       rawQuery: userInput,
       hasPriorContextAmount,
       hasImageEvidence,
-      evidenceTexts
+      evidenceTexts,
+      ...(explicitAmountEvidence !== undefined ? { explicitAmountEvidence } : {})
     });
     if (integrity.isValid) return response;
 
@@ -1288,6 +1366,9 @@ async function processAccountingQueryCore(
     onConversationScope?.(relevantChatHistory);
   }
   const explicitIrasEvidenceRequest = usesIrasEvidencePolicy(classification, userInput);
+  semanticAccountingJournalRequest = !hasImages && !explicitIrasEvidenceRequest &&
+    hasExclusiveAccountingJournalScope(questionUnderstanding, classification, reconciledQuestionUnderstanding.issuePlan);
+  if (semanticAccountingJournalRequest) journalRequested = true;
   const unsupportedAccountingRuleExplanationRuntimeEnabled = shouldUseUnmappedAccountingRuleExplanationRuntime({
     issuePlan: reconciledQuestionUnderstanding.issuePlan,
     classification,
@@ -1301,7 +1382,8 @@ async function processAccountingQueryCore(
   });
   const bypassAuthorityForBasicBookkeeping = isBasicBookkeepingTransaction &&
     !hasMomRulesAndUnresolvedAccountingJournal(reconciledQuestionUnderstanding.issuePlan, classification);
-  const authorityEvidenceRuntimeEnabled = !isPayrollSalaryAmendment && !bypassAuthorityForBasicBookkeeping && (shouldUseAuthorityEvidenceRuntime({
+  const authorityEvidenceRuntimeEnabled = !isPayrollSalaryAmendment && !semanticAccountingJournalRequest &&
+    !bypassAuthorityForBasicBookkeeping && (shouldUseAuthorityEvidenceRuntime({
     issuePlan: reconciledQuestionUnderstanding.issuePlan,
     classification,
     explicitIrasEvidenceRequest,
@@ -1378,7 +1460,7 @@ async function processAccountingQueryCore(
   const standaloneIrasQuestion = usesIrasEvidencePolicy(classification, userInput) &&
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
     (!questionUnderstanding.interpretation || questionUnderstanding.interpretation.requestedOperation !== 'PREPARE_JOURNAL') &&
-    !retainConversationContext;
+    !semanticAccountingJournalRequest && !retainConversationContext;
   if (standaloneIrasQuestion) {
     activeScenario = null;
     amendmentResolution = resolveFactAmendment(userInput, null);
@@ -1487,6 +1569,20 @@ async function processAccountingQueryCore(
   throwIfRequestAborted(signal);
   onDeterministicScenario?.(deterministicScenario);
   profiler.recordStage('deterministic_engine', Date.now() - tDet0);
+
+  const deterministicJournal = semanticAccountingJournalRequest &&
+    isFullyCoveredAccountingJournalPlan(reconciledQuestionUnderstanding.issuePlan)
+    ? createCurrentDeterministicJournalScenario(userInput, deterministicScenario, standard)
+    : undefined;
+  if (!hasImages && deterministicJournal) {
+    profiler.recordFirstVisibleResponse();
+    profiler.setTokenCounts(0, 0, 0);
+    profiler.logSummary();
+    return {
+      ...attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicJournal, standard)),
+      displayFullAnswer: true
+    };
+  }
 
   if (deterministicScenario.scenarioType === 'DEFERRED_TAX_IAS12' && !hasImages) {
     profiler.recordFirstVisibleResponse();
@@ -1632,11 +1728,21 @@ async function processAccountingQueryCore(
 
   // 2. Build grounded context to evaluate evidence provenance and classification
   const tGround0 = Date.now();
-  const groundedContext = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
+  const builtGroundedContext = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
     questionUnderstanding, requestCompletenessContext, signal,
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
+  const groundedContext: GroundedReasoningContext = semanticAccountingJournalRequest ? {
+    ...builtGroundedContext,
+    classification: {
+      ...builtGroundedContext.classification,
+      primaryDomain: 'ACCOUNTING',
+      intent: 'TRANSACTION',
+      accountingAnalysisRequired: true,
+      journalEntryRequired: true
+    }
+  } : builtGroundedContext;
   if (groundedContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(groundedContext.sourceMapFallbackTrace);
   diagnostics?.onGroundedContext?.(groundedContext);
   profiler.recordStage('grounding', Date.now() - tGround0);

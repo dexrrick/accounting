@@ -3,8 +3,14 @@ import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { matchBasicTransaction } from '../../src/engine/basicTransactions.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 
 const cases = [
+  ['An owner transfers SGD 20,000 from a personal bank account into the business bank account to start operations—what is the double entry to record this capital injection?', 'Cash at Bank', 'Owner Contributions', 20000],
+  ['A business buys SGD 3,500 of inventory from a supplier on 30-day credit terms—which accounts should be debited and credited?', 'Inventory', 'Trade Payables', 3500],
+  ['A customer buys goods for SGD 850 and pays immediately via PayNow into the business bank account—how should you record this cash sale?', 'Cash at Bank', 'Revenue', 850],
+  ['A business provides consulting services worth SGD 2,400 to a client and issues an invoice payable next month—what journal entry records this credit sale?', 'Trade Receivables', 'Revenue', 2400],
+  ['A business pays its monthly office rent of SGD 1,800 by bank transfer—what is the required double entry?', 'Rent Expense', 'Cash at Bank', 1800],
   ['How would you record a cash withdrawal of SGD 500 from the business bank account into the petty cash box?', 'Petty Cash', 'Cash at Bank', 500],
   ['How do I record a bank transfer of SGD 1,000 from the current account to the savings account?', 'Savings Account', 'Current Account', 1000],
   ['Pay SGD 500 rent in cash', 'Rent Expense', 'Cash', 500],
@@ -31,6 +37,50 @@ const run = async (question, expectedDebit, expectedCredit, amount) => {
   assert.equal(displayed.scenarioState.directGroups?.[0]?.totalDebit, amount, question);
 };
 for (const row of cases) await run(...row);
+await run(cases[1][0].replace('3,500', '3,500.25'), 'Inventory', 'Trade Payables', 3500.25);
+
+for (const [question] of cases.slice(0, 5)) {
+  const classification = classifyQuestion(question);
+  assert.equal(classification.intent, 'TRANSACTION', question);
+  assert.equal(classification.journalEntryRequired, true, question);
+}
+
+const foreignTaxCredit = classifyQuestion('Can a Singapore resident claim a foreign tax credit for overseas income?');
+assert.equal(foreignTaxCredit.intent, 'STATUTORY_ADVISORY');
+assert.equal(foreignTaxCredit.journalEntryRequired, false);
+
+const payNowSaleResponse = await processAccountingQuery(cases[2][0], null, 'SFRS_I');
+assert.match(payNowSaleResponse.messageText, /carrying cost/i);
+assert.doesNotMatch(payNowSaleResponse.messageText, /GST registration and tax treatment were not established/i);
+const rentResponse = await processAccountingQuery(cases[4][0], null, 'SFRS_I');
+assert.doesNotMatch(rentResponse.messageText, /GST registration and tax treatment were not established/i);
+assert.equal(matchBasicTransaction('A business sells SGD 850 of goods, collects payment through PayNow, and asks how to account for GST.'), undefined,
+  'Questions that explicitly request GST treatment remain on the specialized route.');
+const physicalCashSale = matchBasicTransaction('A business sells goods for SGD 400 for cash and keeps the proceeds as cash on hand.');
+assert.equal(physicalCashSale?.directGroups?.[0]?.lines[0]?.accountName, 'Cash');
+const customerPurchase = matchBasicTransaction('A customer buys our goods for SGD 900 on credit.');
+assert.ok(!customerPurchase?.directGroups?.[0]?.lines.some(line => line.accountName === 'Inventory'),
+  'A customer buying the business\'s goods must not be routed as an inventory purchase.');
+const splitInventoryPurchase = matchBasicTransaction('A business buys SGD 3,500 of inventory from a supplier on 30-day credit terms after a SGD 500 deposit.');
+for (const [question, wrongAccount] of [
+  ['Our customer buys SGD 3,500 of our inventory on 30-day credit terms. We are the supplier. Which accounts are debited and credited?', 'Trade Payables'],
+  ['The owner borrows SGD 20,000 from a personal bank account into the business bank account, described as a capital injection. What is the double entry?', 'Owner Contributions']
+]) {
+  const result = await processAccountingQuery(question, null, 'SFRS_I');
+  assert.ok(!result.scenarioState.directGroups?.some(group => group.lines.some(line => line.accountName === wrongAccount)), question);
+}
+assert.equal(splitInventoryPurchase?.directGroups?.length, 0);
+assert.ok(splitInventoryPurchase?.missingFields.some(field => field.fieldKey === 'paymentTerms'));
+for (const wording of [
+  'An owner transfers SGD 20,000 from the business bank account to a personal bank account as a capital injection.',
+  'An owner contributes SGD 20,000 of equipment to the business as a capital contribution.'
+]) {
+  const scenario = matchBasicTransaction(wording);
+  assert.ok(!scenario?.directGroups?.some(group => group.lines.some(line => line.accountName === 'Owner Contributions')), wording);
+}
+const shareholderLoan = matchBasicTransaction('An owner transfers SGD 20,000 from a personal bank account into the business bank account as a shareholder loan, described as a capital injection.');
+assert.ok(!shareholderLoan?.directGroups?.some(group => group.lines.some(line => line.accountName === 'Owner Contributions')),
+  'An explicitly stated shareholder loan must not be booked to equity.');
 
 const officeEquipmentQuestion = 'On 22/10/2026, a business buys office equipment for SGD 10,000 and pays the full amount immediately from its bank account. No GST applies. Prepare the double-entry journal with debit and credit amounts.';
 const officeEquipment = await parseAccountingQuery(officeEquipmentQuestion, null);

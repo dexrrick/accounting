@@ -117,13 +117,27 @@ export function createChatPreview(
     if (!group) return '';
     const amount = `${scenario.functionalCurrency} ${group.totalDebit.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
     const prefix = scenario.isHypothetical ? 'For this hypothetical change, ' : '';
+    const outstandingFacts = [
+      ...(scenario.missingFields || []).map(field => field.prompt),
+      ...(scenario.missingFacts || [])
+    ];
+    if (outstandingFacts.length > 0) {
+      return `I need to confirm these facts before showing a usable journal: ${outstandingFacts.join('; ')}.`;
+    }
     const payrollGross = scenario.scenarioType === 'PAYROLL_CPF_SALARY'
       ? scenario.keyParameters?.find(fact => fact.label === 'Gross Prorated Salary')?.value
       : undefined;
     const detail = payrollGross
       ? `the prorated gross salary is ${payrollGross}. The CPF and SDL breakdown and balanced journal are in the tabs.`
-      : `I prepared the balanced ${group.title.toLowerCase()} journal (${amount} on each side).`;
-    return `${prefix}${detail}${scenario.isHypothetical ? ' The original transaction remains unchanged.' : ''}`;
+      : group.authorityStatus === 'CONDITIONAL'
+        ? `a conditional balanced ${group.title.toLowerCase()} journal proposal (${amount} on each side) is available in the journal tab. Review the assumptions before posting.`
+        : group.authorityStatus === 'AI_PROPOSED'
+          ? `a balanced AI-proposed ${group.title.toLowerCase()} journal (${amount} on each side) is available in the journal tab for review.`
+          : `I prepared the balanced ${group.title.toLowerCase()} journal (${amount} on each side).`;
+    const factsToConfirm = outstandingFacts.length > 0
+      ? ` Facts to confirm: ${outstandingFacts.join('; ')}.`
+      : '';
+    return `${prefix}${detail}${factsToConfirm}${scenario.isHypothetical ? ' The original transaction remains unchanged.' : ''}`;
   };
 
   if (currentAuthorityPresentation) {

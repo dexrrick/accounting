@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { JournalTable } from '../../src/components/JournalTable.tsx';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
-import { updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
+import { getDisplayableUncommittedJournalGroups, updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
 import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
 import { defaultTransactionUnderstandingService, validateAndNormalizeUnderstanding } from '../../src/services/transactionUnderstandingService.ts';
 import { createChatPreview, extractOfficialAnswerLinks } from '../../src/utils/chatPresentation.ts';
@@ -104,5 +104,53 @@ assert.match(factsMarkup, /Show facts/);
 assert.match(factsMarkup, /aria-expanded="false"/);
 assert.doesNotMatch(factsMarkup, /Basic Monthly Salary/,
   'facts grid is hidden until the user expands it');
+
+const rent = await parseAccountingQuery('Pay SGD 1,800 rent in cash');
+const rentAssumption = {
+  id: 'rent-premises-use', field: 'Property use', assumedValue: 'Business premises',
+  basisOrRationale: 'The question identifies the payment as monthly office rent.', materiality: 'MEDIUM'
+};
+const conditionalRent = {
+  ...rent,
+  isComplete: false,
+  missingFacts: undefined,
+  assumptions: [rentAssumption],
+  directGroups: rent.directGroups.map(group => ({
+    ...group,
+    authorityStatus: 'CONDITIONAL',
+    lines: group.lines.map((line, index) => index === 0 ? { ...line, assumptionId: rentAssumption.id } : line)
+  }))
+};
+assert.equal(getDisplayableUncommittedJournalGroups(conditionalRent, 'SFRS_I').length, 1,
+  'a valid conditional journal without unresolved facts remains visible as a proposal');
+const conditionalRentMarkup = renderToStaticMarkup(React.createElement(JournalTable, {
+  groups: getDisplayableUncommittedJournalGroups(conditionalRent, 'SFRS_I'),
+  standard: 'SFRS_I', functionalCurrency: 'SGD', assumptions: conditionalRent.assumptions
+}));
+assert.match(conditionalRentMarkup, /Property use/i);
+assert.match(conditionalRentMarkup, /assumed Business premises/i,
+  'the conditional journal panel states the assumption attached to its entry');
+const rentWithUnresolvedFact = {
+  ...conditionalRent,
+  missingFacts: ['Reporting entity perspective is unspecified']
+};
+assert.deepEqual(getDisplayableUncommittedJournalGroups(rentWithUnresolvedFact, 'SFRS_I'), [],
+  'a balanced conditional journal stays hidden while a material fact has no explicit assumption');
+assert.match(createChatPreview('Rent entry prepared.', rentWithUnresolvedFact),
+  /confirm these facts before showing a usable journal: Reporting entity perspective is unspecified/i,
+  'the chat explains the material fact that blocks a usable journal');
+const rentFactsMarkup = renderToStaticMarkup(React.createElement(InputHandlerPanel, {
+  scenario: rentWithUnresolvedFact, onResetToDefaults: () => {}, defaultExpanded: true
+}));
+assert.match(rentFactsMarkup, /1 fact to confirm/,
+  'an unresolved assembler fact is not shown with the Facts Synchronized badge');
+assert.match(rentFactsMarkup, /Reporting entity perspective is unspecified/,
+  'the expanded transaction panel states the fact to confirm');
+
+const priorJournalMarkup = renderToStaticMarkup(React.createElement(JournalTable, {
+  groups: rent.directGroups, standard: 'SFRS_I', functionalCurrency: 'SGD', previousJournal: true
+}));
+assert.match(priorJournalMarkup, /previously confirmed journal/i,
+  'a retained journal from an earlier request is labeled as previous');
 
 console.log('✓ conversational payroll routing, clarification, projection, compact chat, source retention, and collapsed facts passed');

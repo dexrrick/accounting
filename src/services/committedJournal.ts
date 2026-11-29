@@ -193,13 +193,13 @@ export function updateCommittedJournalScenario(
   };
 }
 
-/** Returns a complete, valid current result that is still proposed or conditional. */
+/** Returns a valid current proposal when no transaction facts remain unresolved. */
 export function getDisplayableUncommittedJournalGroups(
   candidate: AccountingScenarioState | null,
   standard: AccountingStandard,
   validationContext?: JournalValidationContext
 ) {
-  if (!candidate?.isComplete || candidate.isHypothetical) return [];
+  if (!candidate || candidate.isHypothetical || candidate.missingFacts?.length || candidate.missingFields?.length) return [];
   const groups = calculateDoubleEntries(candidate, standard).groups;
   const effectiveRawQuery = validationContext?.rawQuery ?? candidate.rawQuery;
   const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate);
