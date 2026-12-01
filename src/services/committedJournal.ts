@@ -197,18 +197,22 @@ export function updateCommittedJournalScenario(
 export function getDisplayableUncommittedJournalGroups(
   candidate: AccountingScenarioState | null,
   standard: AccountingStandard,
-  validationContext?: JournalValidationContext
+  validationContext?: JournalValidationContext,
+  priorScenario?: AccountingScenarioState | null
 ) {
   if (!candidate || candidate.isHypothetical || candidate.missingFacts?.length || candidate.missingFields?.length) return [];
   const groups = calculateDoubleEntries(candidate, standard).groups;
   const effectiveRawQuery = validationContext?.rawQuery ?? candidate.rawQuery;
-  const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate);
-  const hasPriorContextAmount = Boolean(validationContext?.hasPriorContextAmount);
+  const sameTransactionPrior = Boolean(priorScenario && hasSameTransactionPriorMonetaryEvidence(priorScenario, candidate, effectiveRawQuery));
+  const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate) ||
+    (hasVerifiedImageMonetaryEvidence(priorScenario) && sameTransactionPrior);
+  const hasPriorContextAmount = Boolean(validationContext?.hasPriorContextAmount || sameTransactionPrior);
+  const allowContextEvidenceTexts = !priorScenario || sameTransactionPrior;
   const integrity = validateJournalGroups(groups, {
     rawQuery: effectiveRawQuery,
     hasPriorContextAmount,
     hasImageEvidence,
-    evidenceTexts: validationContext?.evidenceTexts
+    evidenceTexts: allowContextEvidenceTexts ? validationContext?.evidenceTexts : undefined
   });
   if (groups.length === 0 || groups.some(group => group.isHypothetical) || !integrity.isValid) return [];
   return groups.some(group => group.authorityStatus === 'AI_PROPOSED' || group.authorityStatus === 'CONDITIONAL') ? groups : [];

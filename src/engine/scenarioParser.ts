@@ -16,7 +16,7 @@ import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingSc
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp } from './basicTransactions';
+import { extractExplicitTransactionDate, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
@@ -936,8 +936,44 @@ export async function parseAccountingQuery(
   }
 
   // Basic bookkeeping is always matched before broad expense/lease keywords.
-  // Do not route missing facts to a fabricated journal.
-  const basicTransaction = matchBasicTransaction(query);
+  // Do not route missing facts to a fabricated journal, and do not hijack
+  // follow-up settlements against an active scenario with open balances.
+  let hasOpenBalanceFollowUpSettlement = false;
+  if (currentScenario && !isForeignEquityInvestmentQuery(query)) {
+    const activeConvContext = extractAccountingContext(currentScenario);
+    if (activeConvContext.outstandingBalances.length > 0) {
+      const followUpCheck = defaultTransactionUnderstandingService.understandTransactionSync(
+        query,
+        functionalCurrency,
+        'SG',
+        activeConvContext
+      );
+      if (
+        followUpCheck.followUpAnalysis &&
+        (followUpCheck.followUpAnalysis.eventType === 'settlement' ||
+         followUpCheck.followUpAnalysis.eventType === 'partial_settlement')
+      ) {
+        const delta = calculateAccountingDelta(activeConvContext, followUpCheck.followUpAnalysis, functionalCurrency);
+        const settledBal = delta?.balanceUpdates?.[0]
+          ? activeConvContext.outstandingBalances.find(b => b.accountName === delta.balanceUpdates[0].accountName)
+          : undefined;
+        const mentionsOwnExpenseOrNewTx = /\b(?:rent|rental|utilities|electricity|water\s+bill|office\s+supplies|stationery|insurance|deposit|payroll|salar(?:y|ies)|wages?|cpf|income\s+tax|corporate\s+tax|iras|dividend|equipment|machinery|laptop|software|vehicle|loan\s+drawdown|borrowed)\b/i.test(query);
+        const matchesSettledRoleOrAccount = Boolean(
+          settledBal && (
+            !settledBal.counterpartyRole ||
+            settledBal.counterpartyRole === 'none' ||
+            (followUpCheck.followUpAnalysis.targetCriteria?.counterpartyRole &&
+             followUpCheck.followUpAnalysis.targetCriteria.counterpartyRole === settledBal.counterpartyRole) ||
+            new RegExp(`\\b${settledBal.nature === 'PAYABLE' ? 'payables?|balance|owed|owing|remaining' : 'receivables?|balance|owed|owing|remaining'}\\b`, 'i').test(query)
+          )
+        );
+        if (delta?.resultingAccountingEvent && !mentionsOwnExpenseOrNewTx && matchesSettledRoleOrAccount) {
+          hasOpenBalanceFollowUpSettlement = true;
+        }
+      }
+    }
+  }
+  const basicTransaction = hasOpenBalanceFollowUpSettlement ? undefined : matchBasicTransaction(query);
   if (basicTransaction) return basicTransaction;
 
   // =========================================================================
@@ -4749,25 +4785,53 @@ export async function parseAccountingQuery(
       ) {
         const delta = calculateAccountingDelta(convContext, understanding.followUpAnalysis, functionalCurrency);
         if (delta && delta.resultingAccountingEvent) {
+          const settlementDateCheck = extractExplicitTransactionDate(query);
+          if (settlementDateCheck.invalid) {
+            return {
+              ...currentScenario,
+              rawQuery: query,
+              directGroups: [],
+              projectedGroups: undefined,
+              isComplete: false,
+              authorityStatus: 'CONDITIONAL',
+              missingFields: [{
+                fieldKey: 'eventDate',
+                fieldName: 'Valid settlement date',
+                prompt: 'Please provide a valid calendar date in DD/MM/YYYY format.',
+                whyNeeded: 'A settlement entry cannot be recorded with an invalid calendar date.'
+              }]
+            };
+          }
+          const settlementEventDate = settlementDateCheck.date ?? formatSingaporeDate(new Date());
           const isHypo = Boolean(delta.isHypothetical);
           const priorCommittedGroups = (currentScenario.committedDirectGroups && currentScenario.committedDirectGroups.length > 0)
             ? [...currentScenario.committedDirectGroups]
             : (currentScenario.directGroups ? currentScenario.directGroups.filter(g => !g.isHypothetical) : []);
 
-          const resultingEvent = delta.resultingAccountingEvent;
+          const resolvedSettlementCash = resolveCashOrBankAccount(query, 'bank');
+          const settlementLines = delta.journalLines.map(line =>
+            line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank') && resolvedSettlementCash.account?.name === 'Cash'
+              ? { ...line, accountName: 'Cash', accountCode: '1000' }
+              : line
+          );
+          const resultingEvent = {
+            ...delta.resultingAccountingEvent,
+            eventDate: settlementEventDate,
+            journalLines: settlementLines
+          };
 
           const settlementGroup: JournalEntryGroup = {
             id: `grp-settle-${priorCommittedGroups.length + 1}`,
             transactionId: resultingEvent.transactionId,
             targetTransactionId: resultingEvent.targetTransactionId,
             isHypothetical: isHypo,
-            eventDate: formatSingaporeDate(new Date()),
+            eventDate: settlementEventDate,
             title: `${isHypo ? 'Hypothetical ' : ''}Settlement of ${delta.balanceUpdates[0].accountName}`,
             summary: delta.explanation,
-            lines: delta.journalLines,
-            totalDebit: Math.round(delta.journalLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100,
-            totalCredit: Math.round(delta.journalLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100,
-            isBalanced: Math.abs(delta.journalLines.reduce((sum, line) => sum + line.debit - line.credit, 0)) < 0.01,
+            lines: settlementLines,
+            totalDebit: Math.round(settlementLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100,
+            totalCredit: Math.round(settlementLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100,
+            isBalanced: Math.abs(settlementLines.reduce((sum, line) => sum + line.debit - line.credit, 0)) < 0.01,
             citations: [],
             rationalePoints: [delta.explanation],
             authorityStatus: 'DETERMINISTIC'

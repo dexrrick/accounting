@@ -13,6 +13,8 @@ const testSuites = [
   { name: 'Evidence-Grounded Synthesis Production Pipeline', file: 'test_evidence_grounded_synthesis_pipeline.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Synthesis Numeric Provenance', file: 'test_synthesis_numeric_provenance.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Basic Bookkeeping Journal Templates', file: 'test_basic_bookkeeping.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Phase 1 Bookkeeping Stability & Multi-Turn Context', file: 'test_phase1_bookkeeping_stability.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Share Structure & Group Transfer Queries', file: 'test_share_structure_query.mjs', layer: 'accounting-invariants', tier: 'smoke' },
   { name: 'Configured Provider Journal Independence', file: 'test_configured_journal_advisory_boundary.mjs', layer: 'accounting-invariants', tier: 'smoke' },
   { name: 'Development Live Routing Regressions', file: 'test_development_live_routing.mjs', layer: 'input-understanding', tier: 'smoke' },
   { name: 'Malformed Tax Response Safety', file: 'test_malformed_tax_response.mjs', layer: 'provider-resilience', tier: 'smoke' },

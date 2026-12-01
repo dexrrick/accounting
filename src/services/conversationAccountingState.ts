@@ -71,7 +71,7 @@ export function deriveAccountingStateFromEvents(
       ) {
         const role = nameLower.includes('shareholder') ? 'shareholder' :
                      nameLower.includes('director') ? 'director' :
-                     nameLower.includes('customer') ? 'customer' : 'other';
+                     (nameLower.includes('customer') || nameLower.includes('trade receivable')) ? 'customer' : 'other';
         const txId = ev.transactionId || ev.id || 'default';
         const key = generateBalanceKey(line.accountCode, line.accountName, role, txId);
 
@@ -107,7 +107,7 @@ export function deriveAccountingStateFromEvents(
       ) {
         const role = nameLower.includes('shareholder') ? 'shareholder' :
                      nameLower.includes('director') ? 'director' :
-                     nameLower.includes('supplier') ? 'supplier' : 'other';
+                     (nameLower.includes('supplier') || nameLower.includes('trade payable')) ? 'supplier' : 'other';
         const txId = ev.transactionId || ev.id || 'default';
         const key = generateBalanceKey(line.accountCode, line.accountName, role, txId);
 

@@ -626,8 +626,10 @@ async function processAccountingQueryWithinDeadline(
           stream.authority !== 'ACCOUNTING_STANDARDS' && stream.authority !== 'IFRS_FOUNDATION'))
       ));
       if (hasConfiguredProvider(providerOrApiKey) && statutoryRequest) {
+        const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
         return createGroundedSynthesisFailureResponse(
-          response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER', deterministicScenario
+          response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER', deterministicScenario,
+          currentScenario, synthesisUserEvidenceTexts
         );
       }
       return response;
@@ -647,8 +649,10 @@ async function processAccountingQueryWithinDeadline(
     throwIfRequestAborted(signal);
     const advisoryFailureStatus = classifyAdvisoryFailure(error);
     console.warn('[Evidence-grounded synthesis] Re-rendering admitted evidence after synthesis failure.', advisoryFailureStatus);
+    const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
     return createGroundedSynthesisFailureResponse(
-      response, userInput, standard, authorityWorkstreams, groundedContext, advisoryFailureStatus, deterministicScenario
+      response, userInput, standard, authorityWorkstreams, groundedContext, advisoryFailureStatus, deterministicScenario,
+      currentScenario, synthesisUserEvidenceTexts
     );
   }
 }
@@ -661,7 +665,9 @@ export function createGroundedSynthesisFailureResponse(
   authorityWorkstreams: AuthorityWorkstreamsResult | undefined,
   groundedContext: GroundedReasoningContext | undefined,
   advisoryFailureStatus: AdvisoryFailureStatus,
-  deterministicScenario?: AccountingScenarioState
+  deterministicScenario?: AccountingScenarioState,
+  priorScenario?: AccountingScenarioState | null,
+  evidenceTexts?: string[]
 ): GeminiResponse {
   const baseScenario = deterministicScenario || getUntrustedFallbackScenario(response.scenarioState);
   const snapshotGroups = [
@@ -685,7 +691,9 @@ export function createGroundedSynthesisFailureResponse(
   const currentCompletenessContext = [deterministicScenario?.requestCompletenessContext,
     authorityWorkstreams?.requestCompletenessContext, groundedContext?.requestCompletenessContext]
     .find(candidate => candidate && isCurrentRequestCompletenessContext(candidate, userInput));
-  const deterministicJournalScenario = createCurrentDeterministicJournalScenario(userInput, deterministicScenario, standard);
+  const deterministicJournalScenario = createCurrentDeterministicJournalScenario(
+    userInput, deterministicScenario, standard, priorScenario, evidenceTexts
+  );
   const balancedJournalAvailable = Boolean(deterministicJournalScenario);
   const sanitizedScenario: AccountingScenarioState = {
     ...baseScenario,
@@ -799,16 +807,23 @@ export function createGroundedSynthesisFailureResponse(
 function createCurrentDeterministicJournalScenario(
   userInput: string,
   scenario: AccountingScenarioState | undefined,
-  standard: AccountingStandard
+  standard: AccountingStandard,
+  priorScenario?: AccountingScenarioState | null,
+  evidenceTexts?: string[]
 ): AccountingScenarioState | undefined {
   if (!scenario || scenario.rawQuery.trim() !== userInput.trim() || scenario.missingFields.length > 0 ||
       !scenario.directGroups?.length) return undefined;
-  return updateCommittedJournalScenario(null, {
+  const baselinePrior = priorScenario ?? null;
+  const committed = updateCommittedJournalScenario(baselinePrior, {
     ...scenario,
     directGroups: scenario.directGroups,
     committedDirectGroups: undefined,
     projectedGroups: undefined
-  }, standard) || undefined;
+  }, standard, false, {
+    rawQuery: userInput,
+    evidenceTexts
+  });
+  return committed && committed !== baselinePrior ? committed : undefined;
 }
 
 function getUntrustedFallbackScenario(scenario: AccountingScenarioState): AccountingScenarioState {
@@ -1228,10 +1243,11 @@ async function processAccountingQueryCore(
     const groups = response.scenarioState.directGroups || [];
     if (groups.length === 0) return response;
     const strictFreeFormProposal = semanticAccountingJournalRequest && deterministicScenario?.scenarioType === 'UNRECOGNIZED';
-    const oneDebitOneCreditProposal = strictFreeFormProposal &&
+    const validProposalShape = strictFreeFormProposal &&
       groups.length === 1 &&
-      groups[0].lines.filter(line => line.debit > 0).length === 1 &&
-      groups[0].lines.filter(line => line.credit > 0).length === 1;
+      groups[0].lines.length >= 2 &&
+      groups[0].lines.some(line => line.debit > 0) &&
+      groups[0].lines.some(line => line.credit > 0);
     const currentTransactionCurrency = strictFreeFormProposal
       ? defaultTransactionUnderstandingService.understandTransactionSync(userInput).currency
       : undefined;
@@ -1239,15 +1255,11 @@ async function processAccountingQueryCore(
       ? defaultTransactionUnderstandingService.extractExplicitMonetaryAmountSync(userInput)
       : undefined;
     const amountCents = extractedCurrentAmount === undefined ? undefined : Math.round(extractedCurrentAmount * 100);
-    const debitCents = oneDebitOneCreditProposal
+    const debitCents = validProposalShape
       ? groups[0].lines.reduce((total, line) => total + Math.round((line.debit || 0) * 100), 0)
       : undefined;
-    const creditCents = oneDebitOneCreditProposal
+    const creditCents = validProposalShape
       ? groups[0].lines.reduce((total, line) => total + Math.round((line.credit || 0) * 100), 0)
-      : undefined;
-    const explicitAmountEvidence = strictFreeFormProposal
-      ? oneDebitOneCreditProposal && currentTransactionCurrency?.value === 'SGD' &&
-        amountCents !== undefined && debitCents === amountCents && creditCents === amountCents
       : undefined;
     const hasPriorContextAmount = hasSameTransactionPriorMonetaryEvidence(
       activeScenario,
@@ -1263,6 +1275,18 @@ async function processAccountingQueryCore(
           .filter(message => message.sender === 'user')
           .map(message => message.text)
       : undefined;
+    const explicitAmountEvidence = !strictFreeFormProposal
+      ? undefined
+      : amountCents !== undefined
+        ? Boolean(
+            validProposalShape &&
+            currentTransactionCurrency?.value === 'SGD' &&
+            debitCents === amountCents &&
+            creditCents === amountCents
+          )
+        : (hasPriorContextAmount || hasImageEvidence)
+          ? undefined
+          : false;
     const integrity = validateJournalGroups(groups, {
       rawQuery: userInput,
       hasPriorContextAmount,

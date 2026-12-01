@@ -40,8 +40,8 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     return { messageText, scenarioState: { scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS', rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', functionalCurrency: 'SGD', transactionCurrency: 'SGD', queryIntent: 'STATUTORY_ADVISORY', primaryDomain: 'GENERAL', directGroups: [], keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }], shareTransferAnalysis: { eventSummary: `${holder} transfers ${fmt(transferred)} ${transferredCompany} shares to ${recipient}.`, rows: [{ company: transferredCompany, holder, beforeShares: before, afterShares: afterTransferred, beforePercent: 0, afterPercent: 0 }, { company: recipient, holder, beforeShares: 0, afterShares: afterRecipient, beforePercent: 0, afterPercent: 0 }], notes }, isComplete: false, missingFields: [] } };
   }
   const holdingB = /company\s+([a-z0-9]+)\s+holds\s+(\d+(?:\.\d+)?)%\s*,?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?/i.exec(q);
-  const holdingC = /company\s+([a-z0-9]+)\s+holds\s+(\d+(?:\.\d+)?)%\s*,?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?/i.exec(q.slice(holdingB?.index ? holdingB.index + holdingB[0].length : 0));
-  const exchange = /trade\s+(?:company\s+)?([a-z0-9]+)?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?/i.exec(q);
+  const holdingC = /company\s+([a-z0-9]+)\s+holds\s+(\d+(?:\.\d+)?)%\s*,?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?/i.exec(q.slice(holdingB?.index !== undefined ? holdingB.index + holdingB[0].length : 0));
+  const exchange = /trade\s+(?:company\s+(?:(?![\d,]+\s+units?\b)([a-z0-9]+)\s+)?)?([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?/i.exec(q);
   if (!holdingB || !holdingC || !exchange) return null;
 
   const holder = `Company ${holdingB[1].toUpperCase()}`;

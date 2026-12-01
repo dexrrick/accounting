@@ -28,7 +28,12 @@ export function isSingleMonthlySalaryAmendment(query: string): boolean {
 }
 
 function parseAmount(query: string): number | undefined {
-  const match = query.match(/(?:sgd|usd|eur|gbp|\$)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|million|thousand)\b)?\s*(?:a\s*month|\/month|monthly|per\s*month)?/i);
+  const sanitized = query
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b/g, ' ')
+    .replace(/\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{4}\b/gi, ' ')
+    .replace(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+\d{4}\b/gi, ' ');
+  const match = sanitized.match(/(?:sgd|usd|eur|gbp|\$)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|million|thousand)\b)?\s*(?:a\s*month|\/month|monthly|per\s*month)?/i);
   if (!match?.[1]) return undefined;
   let amount = Number(match[1].replace(/,/g, ''));
   const magnitude = match[2]?.toLowerCase();

@@ -120,8 +120,16 @@ export const App: React.FC = () => {
     if (!isJournalRecall) setCurrentJournalQuery(null);
     setAppliedOutputPreference(isJournalRecall ? { ...outputPreference, journal: true } : outputPreference);
     try {
+      const recallEvidenceTexts = buildAnalysisConversationHistory(messages, requestBoundaryMessageId)
+        .filter(message => message.sender === 'user')
+        .map(message => message.text);
       const journalRecallGroups = isJournalRecall
-        ? getDisplayableUncommittedJournalGroups(activeScenario, standard)
+        ? getDisplayableUncommittedJournalGroups(
+            activeScenario,
+            standard,
+            { evidenceTexts: recallEvidenceTexts },
+            committedJournalScenario
+          )
         : [];
       const journalRecallProposal = journalRecallGroups.length > 0 ? activeScenario || undefined : undefined;
       const retainedJournalIsCurrent = Boolean(committedJournalScenario &&
@@ -389,7 +397,15 @@ export const App: React.FC = () => {
   const committedJournal = committedJournalScenario
     ? calculateDoubleEntries(committedJournalScenario, standard)
     : { groups: [], financialImpact: { totalAssetsDelta: 0, totalLiabilitiesDelta: 0, totalEquityDelta: 0, pnlImpact: 0, ociImpact: 0, functionalCurrency: 'SGD' } };
-  const currentUncommittedGroups = getDisplayableUncommittedJournalGroups(scenario, standard);
+  const activeUserTexts = buildAnalysisConversationHistory(messages, analysisStartMessageId)
+    .filter(message => message.sender === 'user')
+    .map(message => message.text);
+  const currentUncommittedGroups = getDisplayableUncommittedJournalGroups(
+    scenario,
+    standard,
+    { evidenceTexts: activeUserTexts },
+    committedJournalScenario
+  );
   const displayedJournalScenario = scenario?.isHypothetical || currentUncommittedGroups.length > 0
     ? scenario
     : committedJournalScenario;
