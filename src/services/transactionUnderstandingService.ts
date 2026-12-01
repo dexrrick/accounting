@@ -530,6 +530,37 @@ export class DeterministicSemanticExtractor {
     return this.extractAmount(query, true);
   }
 
+  public extractAllExplicitMonetaryAmounts(query: string): number[] {
+    const matches: Array<{ start: number; end: number; value: number }> = [];
+    const pushIfValid = (start: number, end: number, value: number) => {
+      if (!Number.isFinite(value) || value <= 0) return;
+      if (matches.some(m => start < m.end && end > m.start)) return;
+      matches.push({ start, end, value });
+    };
+    for (const m of query.matchAll(/(?:\b(?:usd|sgd|eur|gbp)|s\$|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\b/gi)) {
+      let val = parseFloat(m[1].replace(/,/g, ''));
+      const unit = m[2]?.toLowerCase();
+      if (unit === 'k' || unit === 'thousand') val *= 1000;
+      if (unit === 'm' || unit === 'million') val *= 1000000;
+      pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, val);
+    }
+    for (const m of query.matchAll(/\b([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\s*(?:usd|sgd|eur|gbp|dollars)\b/gi)) {
+      let val = parseFloat(m[1].replace(/,/g, ''));
+      const unit = m[2]?.toLowerCase();
+      if (unit === 'k' || unit === 'thousand') val *= 1000;
+      if (unit === 'm' || unit === 'million') val *= 1000000;
+      pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, val);
+    }
+    for (const m of query.matchAll(/\b(\d+)\s*cents?\b/gi)) {
+      pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, parseFloat(m[1]) / 100);
+    }
+    if (/\bone dollar\b/i.test(query)) matches.push({ start: -1, end: -1, value: 1 });
+    if (/\btwo dollars\b/i.test(query)) matches.push({ start: -2, end: -2, value: 2 });
+    if (/\bhalf a dollar\b/i.test(query)) matches.push({ start: -3, end: -3, value: 0.5 });
+    matches.sort((a, b) => a.start - b.start);
+    return matches.map(m => m.value);
+  }
+
   public extract(
     query: string,
     functionalCurrency: string = 'SGD',
@@ -1428,6 +1459,10 @@ export class TransactionUnderstandingService {
 
   public extractExplicitMonetaryAmountSync(query: string): number | undefined {
     return this.deterministicExtractor.extractExplicitMonetaryAmount(query);
+  }
+
+  public extractAllExplicitMonetaryAmountsSync(query: string): number[] {
+    return this.deterministicExtractor.extractAllExplicitMonetaryAmounts(query);
   }
 
   public async understandTransaction(

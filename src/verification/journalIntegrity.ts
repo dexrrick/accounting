@@ -161,7 +161,7 @@ export interface ValidateJournalGroupsOptions {
   explicitAmountEvidence?: boolean;
 }
 
-const CURRENCY_PREFIXED_AMOUNT_REGEX = /(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|idr|thb|php|vnd|inr|krw|twd)\b|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm\b|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\b/i;
+const CURRENCY_PREFIXED_AMOUNT_REGEX = /(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|idr|thb|php|vnd|inr|krw|twd)(?=\s*\d)|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm(?=\s*\d)|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\b/i;
 const CURRENCY_SUFFIXED_AMOUNT_REGEX = /\b\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|dollars?|cents?)\b/i;
 const ABBREVIATED_AMOUNT_REGEX = /\b\d[\d,]*(?:\.\d+)?\s*(?:k|m|bn|thousand|million|billion|cents?)\b/i;
 const SPELLED_CURRENCY_AMOUNT_REGEX = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)(?:[\s-]+(?:and|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion))*\s+(?:dollars?|cents?|sgd|usd|eur|gbp)\b/i;

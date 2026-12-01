@@ -51,6 +51,7 @@ console.log('--- TEST A: Full End-to-End User Turn 1 -> Turn 2 (FVOCI Follow-Up)
 
   // Invariant 4: directGroups contains valid non-zero amounts
   assert(r2.scenarioState.directGroups && r2.scenarioState.directGroups.length >= 2, 'Turn 2 must produce direct groups for acquisition and disposal');
+  assert(calculateDoubleEntries(r2.scenarioState, 'SFRS_I').groups.length === 2, 'calculateDoubleEntries must return 2 projected FVOCI groups');
 
   const acqGroup = r2.scenarioState.directGroups[0];
   const dispGroup = r2.scenarioState.directGroups[1];

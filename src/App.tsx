@@ -128,7 +128,7 @@ export const App: React.FC = () => {
             activeScenario,
             standard,
             { evidenceTexts: recallEvidenceTexts },
-            committedJournalScenario
+            null
           )
         : [];
       const journalRecallProposal = journalRecallGroups.length > 0 ? activeScenario || undefined : undefined;
@@ -404,7 +404,7 @@ export const App: React.FC = () => {
     scenario,
     standard,
     { evidenceTexts: activeUserTexts },
-    committedJournalScenario
+    null
   );
   const displayedJournalScenario = scenario?.isHypothetical || currentUncommittedGroups.length > 0
     ? scenario

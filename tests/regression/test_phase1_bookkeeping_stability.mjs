@@ -11,6 +11,7 @@ import {
 } from '../../src/services/geminiService.ts';
 import {
   getDisplayableUncommittedJournalGroups,
+  hasSameTransactionPriorMonetaryEvidence,
   updateCommittedJournalScenario
 } from '../../src/services/committedJournal.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
@@ -18,6 +19,7 @@ import { formatSingaporeDate } from '../../src/utils/dateUtils.ts';
 import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
 import { startsNewAccountingScenario } from '../../src/services/conversationBoundary.ts';
 import { resolveFactAmendment } from '../../src/services/factAmendmentService.ts';
+import { hasMonetaryEvidence } from '../../src/verification/journalIntegrity.ts';
 
 console.log('=== RUNNING PHASE 1 BOOKKEEPING STABILITY & MULTI-TURN CONTEXT SUITE ===\n');
 
@@ -523,6 +525,307 @@ async function withMockedFetch(handler, fn) {
     ['Cash', 850, 0],
     ['Revenue', 0, 850]
   ]);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Independent-Review Remediation Regressions (Findings 1–5)
+// ---------------------------------------------------------------------------
+{
+  const buildProposalMockFetch = (proposalDirectGroups, expectedAmount = 1800) => async (_input, init) => {
+    const req = JSON.parse(init.body);
+    const prompt = req.messages?.at(-1)?.content || '';
+    let payload;
+    if (prompt.includes('Interpret this question:')) {
+      payload = {
+        schemaVersion: 2,
+        jurisdiction: ['Singapore'],
+        authorityCandidates: ['ACCOUNTING_STANDARDS'],
+        contextualAuthorities: [],
+        domain: 'ACCOUNTING',
+        population: 'COMPANY',
+        primarySubject: 'workspace membership journal',
+        concepts: [{ concept: 'journal entry', role: 'PRIMARY' }],
+        requestedOperation: 'PREPARE_JOURNAL',
+        factsExplicitlyProvided: [],
+        confidence: 0.95,
+        issues: [{
+          subject: 'workspace membership journal',
+          population: 'COMPANY',
+          domain: 'ACCOUNTING',
+          governingAuthorities: ['ACCOUNTING_STANDARDS'],
+          contextualAuthorities: [],
+          operation: 'PREPARE_JOURNAL',
+          mappedTopicIds: [],
+          evidenceRequirement: 'CASE_FACTS',
+          confidence: 0.95
+        }]
+      };
+    } else if (prompt.includes('Analyze the following commercial query and extract structured economic facts:')) {
+      payload = {
+        reportingEntity: { type: 'company' },
+        currency: { value: 'SGD', source: 'explicit', confidence: 0.95 },
+        amount: expectedAmount,
+        ownershipContext: 'not_applicable',
+        paymentStatus: 'paid',
+        factsMissing: [],
+        assumptions: [],
+        confidence: 0.95
+      };
+    } else {
+      payload = {
+        transactionNature: 'Workspace membership split payment',
+        treatment: 'Recognise workspace membership fee split across bank and cash.',
+        directGroups: proposalDirectGroups
+      };
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  // Finding 1a: Single-turn split payment (SGD 1,200 + SGD 600 -> 1,800)
+  const singleTurnSplitRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-single-split-1',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership split',
+      summary: 'Workspace membership split — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1800, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 600 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'f1a', sender: 'user', timestamp: '', text: 'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(singleTurnSplitRes.scenarioState.directGroups?.length, 1, 'Finding 1a: single-turn split proposal should pass validation');
+  assert.equal(singleTurnSplitRes.scenarioState.directGroups[0].authorityStatus, 'AI_PROPOSED');
+  assert.equal(singleTurnSplitRes.scenarioState.directGroups[0].lines.length, 3);
+  assert.equal(singleTurnSplitRes.scenarioState.directGroups[0].totalDebit, 1800);
+
+  // Finding 1b: Multi-turn partial split (Turn 1 SGD 1,800 -> Turn 2 SGD 1,200 by bank and rest in cash)
+  const priorWorkspaceScenario = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'We incurred monthly workspace membership of SGD 1,800.',
+    transactionTitle: 'Workspace membership',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    amount: 1800,
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  const multiTurnPartialSplitRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-multi-partial-split-1',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership partial split',
+      summary: 'Workspace membership partial split — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1800, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 600 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Prepare the journal entry for that expense with SGD 1,200 paid by bank and the rest in cash.',
+      priorWorkspaceScenario,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [
+        { id: 'f1b-1', sender: 'user', timestamp: '', text: 'We incurred monthly workspace membership of SGD 1,800.' },
+        { id: 'f1b-2', sender: 'user', timestamp: '', text: 'Prepare the journal entry for that expense with SGD 1,200 paid by bank and the rest in cash.' }
+      ],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(multiTurnPartialSplitRes.scenarioState.directGroups?.length, 1, 'Finding 1b: multi-turn partial split proposal should pass validation');
+  assert.equal(multiTurnPartialSplitRes.scenarioState.directGroups[0].authorityStatus, 'AI_PROPOSED');
+  assert.equal(multiTurnPartialSplitRes.scenarioState.directGroups[0].lines.length, 3);
+  assert.equal(multiTurnPartialSplitRes.scenarioState.directGroups[0].totalDebit, 1800);
+
+  // Finding 1c: Multi-turn hallucinated amount (9,999 instead of 1,800) must be rejected
+  const multiTurnHallucinatedRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-multi-hallucinated-1',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership split',
+      summary: 'Workspace membership split — SGD 9,999.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 9999, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 5000 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 4999 }
+      ],
+      rationalePoints: []
+    }], 9999),
+    () => processAccountingQuery(
+      'Prepare the journal entry for that expense split between bank and cash.',
+      priorWorkspaceScenario,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [
+        { id: 'f1c-1', sender: 'user', timestamp: '', text: 'We incurred monthly workspace membership of SGD 1,800.' },
+        { id: 'f1c-2', sender: 'user', timestamp: '', text: 'Prepare the journal entry for that expense split between bank and cash.' }
+      ],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.deepEqual(multiTurnHallucinatedRes.scenarioState.directGroups, [], 'Finding 1c: hallucinated multi-turn amount must be rejected');
+
+  // Finding 1d: Cross-turn amounts (Turn 1 SGD 1,800 + Turn 2 SGD 1,200) must not sum to authorize SGD 3,000
+  const multiTurnCrossSumRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-multi-cross-sum-1',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership split',
+      summary: 'Workspace membership split — SGD 3,000.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 3000, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 1800 }
+      ],
+      rationalePoints: []
+    }], 3000),
+    () => processAccountingQuery(
+      'Prepare the journal entry for that expense with SGD 1,200 paid by bank and the rest in cash.',
+      priorWorkspaceScenario,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [
+        { id: 'f1d-1', sender: 'user', timestamp: '', text: 'We incurred monthly workspace membership of SGD 1,800.' },
+        { id: 'f1d-2', sender: 'user', timestamp: '', text: 'Prepare the journal entry for that expense with SGD 1,200 paid by bank and the rest in cash.' }
+      ],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.deepEqual(multiTurnCrossSumRes.scenarioState.directGroups, [], 'Finding 1d: cross-turn summed amount (1,800 + 1,200 = 3,000) must be rejected');
+
+  // Finding 2a: No false prior-amount leak
+  const incompletePpePrior = {
+    scenarioType: 'PPE_IAS16',
+    rawQuery: 'We bought machinery for SGD 80,000.',
+    transactionTitle: 'Machinery purchase',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    amount: 80000,
+    directGroups: [],
+    missingFields: [{ fieldKey: 'usefulLife', fieldName: 'Useful life', prompt: 'What is the useful life?', whyNeeded: 'Needed for depreciation' }],
+    isComplete: false
+  };
+  const unrelatedUtilitiesCandidate = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'Prepare the journal entry for office utilities on 28/11/2026.',
+    functionalCurrency: 'SGD',
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  assert.equal(
+    hasSameTransactionPriorMonetaryEvidence(incompletePpePrior, unrelatedUtilitiesCandidate, unrelatedUtilitiesCandidate.rawQuery),
+    false,
+    'Finding 2a: unrelated standalone journal request must not inherit incomplete prior PPE amount'
+  );
+
+  const settledRentPrior = await parseAccountingQuery('Paid rent of SGD 1,800 by bank transfer.', null);
+  const committedSettledRent = updateCommittedJournalScenario(null, settledRentPrior, 'SFRS_I');
+  assert.ok(committedSettledRent);
+  assert.equal(extractAccountingContext(committedSettledRent).outstandingBalances.length, 0);
+  const membershipFeeCandidate = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'We remitted the membership fee on 28/11/2026.',
+    functionalCurrency: 'SGD',
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  assert.equal(
+    hasSameTransactionPriorMonetaryEvidence(committedSettledRent, membershipFeeCandidate, membershipFeeCandidate.rawQuery),
+    false,
+    'Finding 2a: remitted membership fee after fully settled rent must not inherit prior rent amount'
+  );
+
+  // Finding 2b: Uncommitted proposal display with bounded evidenceTexts and null priorScenario
+  const displayableProposal = getDisplayableUncommittedJournalGroups(
+    multiTurnPartialSplitRes.scenarioState,
+    'SFRS_I',
+    {
+      evidenceTexts: [
+        'We incurred monthly workspace membership of SGD 1,800.',
+        'Prepare the journal entry for that expense split between bank and cash.'
+      ]
+    },
+    null
+  );
+  assert.equal(displayableProposal.length, 1, 'Finding 2b: valid multi-turn AI_PROPOSED journal must display when priorScenario is null');
+  assert.equal(displayableProposal[0].lines.length, 3);
+
+  // Finding 3: FVOCI projection preserves top-level FX fields for calculateDoubleEntries
+  assert.equal(hasMonetaryEvidence('USD300k'), true);
+  assert.equal(hasMonetaryEvidence('form10'), false);
+  const fxQ1 = 'A company primary currency is SGD, it invested USD300k into 300 apple shares on 13/11/2026 at USD/SGD spot rate of 1.34, subsequently the company sold 300 shares for USD400k on 15/12/2026 at USD/SGD spot rate of 1.36. What are the double entries and FX gain?';
+  const fxR1 = await processAccountingQuery(fxQ1, null, 'SFRS_I');
+  assert.equal(fxR1.scenarioState.directGroups?.length, 2, 'Finding 3: Turn 1 USD300k/USD400k FX equity query must preserve 2 directGroups');
+  const fxR2 = await processAccountingQuery('what if the investment is FVOCI show me the double entry', fxR1.scenarioState, 'SFRS_I');
+  const calculatedFvoci = calculateDoubleEntries(fxR2.scenarioState, 'SFRS_I');
+  assert.equal(calculatedFvoci.groups.length, 2, 'Finding 3: calculateDoubleEntries on FVOCI projection must return 2 groups');
+  assert.equal(calculatedFvoci.groups.every(g => g.isBalanced), true);
+  assert.equal(
+    calculatedFvoci.groups.flatMap(g => g.lines).some(l => l.accountName.toLowerCase().includes('fair value reserve') || l.accountName.toLowerCase().includes('fvoci')),
+    true,
+    'Finding 3: calculated groups must retain FVOCI accounts'
+  );
+
+  // Finding 4: Comma-separated "instead of <old>, <new>" amendment & cleared actualEvents
+  const payNowSale = await parseAccountingQuery('On 26/11/2026, we sold goods to a customer for SGD 850 via PayNow.', null);
+  const committedPayNowSale = updateCommittedJournalScenario(null, payNowSale, 'SFRS_I');
+  assert.ok(committedPayNowSale);
+
+  const commaAmended = await parseAccountingQuery('Actually, instead of PayNow, the money was kept in the cash till.', committedPayNowSale);
+  assert.equal(commaAmended.directGroups[0].eventDate, '26/11/2026');
+  assert.deepEqual(commaAmended.directGroups[0].lines.map(l => [l.accountName, l.accountCode, l.debit, l.credit]), [
+    ['Cash', '1000', 850, 0],
+    ['Revenue', '4000', 0, 850]
+  ]);
+  assert.equal(commaAmended.actualEvents, undefined, 'Finding 4: stale actualEvents must be cleared after amendment');
+  assert.equal(commaAmended.accountingEvents, undefined, 'Finding 4: stale accountingEvents must be cleared after amendment');
+  const amendedCtx = extractAccountingContext(commaAmended);
+  assert.equal(
+    amendedCtx.actualEvents.some(ev =>
+      ev.affectedAccounts.includes('Cash') &&
+      !ev.affectedAccounts.includes('Cash at Bank') &&
+      ev.journalLines.some(l => l.accountCode === '1000' && l.accountName === 'Cash')
+    ),
+    true,
+    'Finding 4: extractAccountingContext must reflect amended Cash (1000), not Cash at Bank'
+  );
+
+  const notButAmended = await parseAccountingQuery('Actually, not in cash but by bank transfer.', commaAmended);
+  assert.deepEqual(notButAmended.directGroups[0].lines.map(l => [l.accountName, l.accountCode, l.debit, l.credit]), [
+    ['Cash at Bank', '1010', 850, 0],
+    ['Revenue', '4000', 0, 850]
+  ]);
+
+  // Finding 5: Offline UNRECOGNIZED message uses real newlines, not literal '\\n'
+  const offlineUnrecognizedRes = await processAccountingQuery(
+    'We remitted the membership fee on 28/11/2026 by bank transfer.',
+    null,
+    'SFRS_I'
+  );
+  assert.equal(offlineUnrecognizedRes.messageText.includes('\\n'), false, 'Finding 5: offline UNRECOGNIZED message must not contain literal \\\\n');
 }
 
 console.log('PASS | Phase 1 bookkeeping stability & multi-turn context suite passed.');

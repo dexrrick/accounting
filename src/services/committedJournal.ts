@@ -101,8 +101,20 @@ export function hasSameTransactionPriorMonetaryEvidence(
   if (relation !== 'RELATED') return false;
 
   // 1. Completing a pending incomplete transaction via clarification reply.
-  if (!prior.isComplete && (prior.missingFields?.length ?? 0) > 0) {
-    return true;
+  // Do not let an unrelated standalone "prepare the journal entry for <new subject>" request
+  // inherit an incomplete prior scenario's monetary amount without referencing the prior transaction.
+  const hasDemonstrativePriorReference =
+    /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|amount|asset|equipment|item)\b/i.test(effectiveQuery);
+  if (!prior.isComplete && ((prior.missingFields?.length ?? 0) > 0 || (prior.scenarioType === 'UNRECOGNIZED' && hasDemonstrativePriorReference))) {
+    const standaloneNewJournalRequest =
+      /\b(?:prepare|record|post|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?\s+for\b/i.test(effectiveQuery) &&
+      !hasDemonstrativePriorReference &&
+      !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
+      !hasExplicitPriorFactReference(effectiveQuery, prior) &&
+      !(prior.scenarioType && prior.scenarioType !== 'UNRECOGNIZED' && candidate.scenarioType === prior.scenarioType);
+    if (!standaloneNewJournalRequest) {
+      return true;
+    }
   }
 
   // 2. Fact amendment or explicit reference to the prior transaction's facts.
@@ -115,17 +127,24 @@ export function hasSameTransactionPriorMonetaryEvidence(
   }
 
   // 3. Semantic follow-up (settlement, partial settlement, hypothetical branch, reclassification).
-  if (candidate.semanticUnderstanding?.followUpAnalysis?.isFollowUp) {
+  const priorContext = extractAccountingContext(prior);
+  const isSupportedFollowUp = (analysis?: { isFollowUp?: boolean; eventType?: string }): boolean => {
+    if (!analysis?.isFollowUp) return false;
+    if (analysis.eventType === 'settlement' || analysis.eventType === 'partial_settlement') {
+      return priorContext.outstandingBalances.length > 0;
+    }
+    return true;
+  };
+  if (isSupportedFollowUp(candidate.semanticUnderstanding?.followUpAnalysis)) {
     return true;
   }
-  const priorContext = extractAccountingContext(prior);
   const semanticFollowUp = defaultTransactionUnderstandingService.understandTransactionSync(
     effectiveQuery,
     prior.functionalCurrency || 'SGD',
     'SG',
     priorContext
   );
-  if (semanticFollowUp.followUpAnalysis?.isFollowUp) {
+  if (isSupportedFollowUp(semanticFollowUp.followUpAnalysis)) {
     return true;
   }
 

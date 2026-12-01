@@ -987,7 +987,8 @@ function hasExclusiveAccountingJournalScope(
     (!issuePlan || !issuePlan.issues.some(issue => issue.unresolvedReason === 'UNASSIGNED_QUERY_TOPIC' ||
       issue.domain !== 'ACCOUNTING' || issue.operation !== 'PREPARE_JOURNAL')) &&
     !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired &&
-    classification.authorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority)) &&
+    !classification.domains.includes('ACRA_COMPANIES') &&
+    classification.authorities.every(authority => authority === 'UNKNOWN' || authority === 'ACRA' || accountingAuthorities.includes(authority)) &&
     interpretation.contextualAuthorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority));
 }
 
@@ -1237,6 +1238,21 @@ async function processAccountingQueryCore(
       providerOrApiKey = undefined;
     }
   }
+  const isAmountSupportedByCandidates = (targetCents: number, candidates: number[]): boolean => {
+    const bounded = candidates.filter(c => Number.isInteger(c) && c > 0).slice(0, 8);
+    if (targetCents <= 0 || bounded.length === 0) return false;
+    if (bounded.includes(targetCents)) return true;
+    const totalSubsets = 1 << bounded.length;
+    for (let mask = 1; mask < totalSubsets; mask++) {
+      let sum = 0;
+      for (let i = 0; i < bounded.length; i++) {
+        if (mask & (1 << i)) sum += bounded[i];
+      }
+      if (sum === targetCents) return true;
+    }
+    return false;
+  };
+
   // This final gate is independent of the AI provider's own guardrails.
   // Metadata or a model assertion of balance cannot authorize a journal.
   const validateJournalResponse = (response: GeminiResponse): GeminiResponse => {
@@ -1251,10 +1267,6 @@ async function processAccountingQueryCore(
     const currentTransactionCurrency = strictFreeFormProposal
       ? defaultTransactionUnderstandingService.understandTransactionSync(userInput).currency
       : undefined;
-    const extractedCurrentAmount = strictFreeFormProposal
-      ? defaultTransactionUnderstandingService.extractExplicitMonetaryAmountSync(userInput)
-      : undefined;
-    const amountCents = extractedCurrentAmount === undefined ? undefined : Math.round(extractedCurrentAmount * 100);
     const debitCents = validProposalShape
       ? groups[0].lines.reduce((total, line) => total + Math.round((line.debit || 0) * 100), 0)
       : undefined;
@@ -1275,18 +1287,50 @@ async function processAccountingQueryCore(
           .filter(message => message.sender === 'user')
           .map(message => message.text)
       : undefined;
-    const explicitAmountEvidence = !strictFreeFormProposal
-      ? undefined
-      : amountCents !== undefined
-        ? Boolean(
-            validProposalShape &&
-            currentTransactionCurrency?.value === 'SGD' &&
-            debitCents === amountCents &&
-            creditCents === amountCents
-          )
-        : (hasPriorContextAmount || hasImageEvidence)
-          ? undefined
-          : false;
+    const currentAmountCents = strictFreeFormProposal
+      ? defaultTransactionUnderstandingService.extractAllExplicitMonetaryAmountsSync(userInput)
+          .map(v => Math.round(v * 100))
+          .filter(c => c > 0)
+      : [];
+    const rawPriorAmountCents: number[] = [];
+    if (strictFreeFormProposal && hasPriorContextAmount) {
+      if (typeof activeScenario?.amount === 'number' && Number.isFinite(activeScenario.amount) && activeScenario.amount > 0) {
+        rawPriorAmountCents.push(Math.round(activeScenario.amount * 100));
+      }
+      for (const grp of activeScenario?.committedDirectGroups || activeScenario?.directGroups || []) {
+        if (typeof grp.totalDebit === 'number' && Number.isFinite(grp.totalDebit) && grp.totalDebit > 0) {
+          rawPriorAmountCents.push(Math.round(grp.totalDebit * 100));
+        }
+      }
+      for (const t of (evidenceTexts || []).filter(text => text.trim() !== userInput.trim())) {
+        for (const v of defaultTransactionUnderstandingService.extractAllExplicitMonetaryAmountsSync(t)) {
+          const c = Math.round(v * 100);
+          if (c > 0) rawPriorAmountCents.push(c);
+        }
+      }
+    }
+    const priorAmountCents = [...new Set(rawPriorAmountCents)];
+    const isSgdSupported = currentAmountCents.length > 0
+      ? (currentTransactionCurrency?.value === 'SGD')
+      : ((activeScenario?.transactionCurrency || activeScenario?.functionalCurrency || 'SGD') === 'SGD');
+    let explicitAmountEvidence: boolean | undefined;
+    if (!strictFreeFormProposal) {
+      explicitAmountEvidence = undefined;
+    } else if (currentAmountCents.length > 0 || priorAmountCents.length > 0) {
+      explicitAmountEvidence = Boolean(
+        validProposalShape &&
+        isSgdSupported &&
+        debitCents !== undefined &&
+        creditCents !== undefined &&
+        debitCents === creditCents &&
+        (isAmountSupportedByCandidates(debitCents, currentAmountCents) ||
+          isAmountSupportedByCandidates(debitCents, priorAmountCents))
+      );
+    } else if (hasImageEvidence) {
+      explicitAmountEvidence = undefined;
+    } else {
+      explicitAmountEvidence = false;
+    }
     const integrity = validateJournalGroups(groups, {
       rawQuery: userInput,
       hasPriorContextAmount,
@@ -1984,7 +2028,7 @@ export function renderStructuredOfflineResponse(
   // 1. UNRECOGNIZED / FREE-FORM QUERY (OFFLINE MODE)
   if (parsed.scenarioType === 'UNRECOGNIZED' && !groundedContext?.semanticUnderstanding?.ownershipContext?.includes('equity')) {
     return {
-      messageText: '### Unsupported transaction offline\\n\\nThis transaction type is not supported by the offline journal engine. Configure an AI provider or provide a more specific supported transaction.',
+      messageText: '### Unsupported transaction offline\n\nThis transaction type is not supported by the offline journal engine. Configure an AI provider or provide a more specific supported transaction.',
       scenarioState: { ...parsed, directGroups: [], isComplete: false }
     };
   }

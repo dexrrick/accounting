@@ -3669,7 +3669,10 @@ export function resolveBasicOwnerDrawingsFollowUp(
         };
       }
 
-      const targetText = query.replace(/\b(?:instead\s+of|rather\s+than|not)\s+([^.!?;]+)/gi, ' ');
+      const targetText = query.replace(
+        /\b(?:instead\s+of|rather\s+than|not)\s+([^.!?;,]+?)(?=[.!?;,]|\b(?:but|and\s+(?:was|were|is|are|keep|kept|paid|received|put|deposited))\b|$)/gi,
+        ' '
+      );
       const targetAccountRes = resolveCashOrBankAccount(targetText, 'missing');
       const amendedAmounts = getAllAmounts(query);
       const canAmendAmount =
@@ -3767,6 +3770,8 @@ export function resolveBasicOwnerDrawingsFollowUp(
           amount: nextAmount,
           directGroups: nextGroups,
           committedDirectGroups: currentScenario.committedDirectGroups ? nextGroups : undefined,
+          actualEvents: undefined,
+          accountingEvents: undefined,
           factAmendments: amendments,
           isComplete: true,
           missingFields: []
