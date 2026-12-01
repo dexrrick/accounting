@@ -161,8 +161,8 @@ export interface ValidateJournalGroupsOptions {
   explicitAmountEvidence?: boolean;
 }
 
-const CURRENCY_PREFIXED_AMOUNT_REGEX = /(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|idr|thb|php|vnd|inr|krw|twd)(?=\s*\d)|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm(?=\s*\d)|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\b/i;
-const CURRENCY_SUFFIXED_AMOUNT_REGEX = /\b\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|dollars?|cents?)\b/i;
+const CURRENCY_PREFIXED_AMOUNT_REGEX = /(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|idr|thb|php|vnd|inr|krw|twd)(?=\s*\d)|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm(?=\s*\d)|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/i;
+const CURRENCY_SUFFIXED_AMOUNT_REGEX = /\b\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|dollars?|cents?)\b(?![-/]\d)/i;
 const ABBREVIATED_AMOUNT_REGEX = /\b\d[\d,]*(?:\.\d+)?\s*(?:k|m|bn|thousand|million|billion|cents?)\b/i;
 const SPELLED_CURRENCY_AMOUNT_REGEX = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)(?:[\s-]+(?:and|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion))*\s+(?:dollars?|cents?|sgd|usd|eur|gbp)\b/i;
 const STANDALONE_MONETARY_REPLY_REGEX = /^(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?\s*(?:k|m|bn|thousand|million|billion)|\d+\.\d{2}|(?!19\d{2}$|20\d{2}$)\d+(?:\.\d+)?)$/i;
@@ -173,8 +173,23 @@ const TRANSACTION_FOR_AMOUNT_REGEX = /\b(?:sold|sell(?:s|ing)?|bought|buy(?:s|in
 const NON_MONETARY_IMAGE_FIELD_REGEX = /\b(?:qty|quantity|count|pieces?|pcs|shares?|lots?|rate|rates|percent(?:age)?|pct|ratio|index|number|no|num|code|ref(?:erence)?|id|page|line|row|col(?:umn)?|confidence|score|age|term|tenure|months?|years?|days?|weeks?|hours?|date|year|month|day|serial|batch|floor|room|phone|tel|fax|postal|zip|uen)\b/i;
 const MONETARY_IMAGE_FIELD_REGEX = /\b(?:amount|amt|total|sub\s*total|subtotal|price|cost|payment|paid|payable|receivable|cash|bank|balance|deposit|proceeds|value|consideration|gst|tax|vat|discount|salary|salaries|wage|wages|cpf|sdl|bonus|rent|rental|fee|fees|charge|charges|expense|expenses|revenue|sales|income|loan|principal|interest|debit|credit|net|gross|capital|equity|dividend|refund|allowance|provision|carrying|nbv|depreciation|amorti[sz]ation|premium|commission|settlement|reimbursement|outlay|spend|budget|limit|contribution|levy)\b/i;
 
-function stripNonMonetaryTokens(text: string): string {
+/**
+ * Strips non-monetary reference IDs (e.g. "invoice SGD2026-11-27", "invoice SGD12345"),
+ * currency-glued hyphenated codes/dates, and negated monetary values (e.g. "not SGD 250",
+ * "instead of SGD 250") before extracting or validating monetary evidence.
+ */
+export function stripReferenceIdsAndNegatedAmounts(text: string): string {
   return text
+    // Reference / invoice / receipt / PO / voucher / cheque / order / serial / batch / doc codes
+    .replace(/(?:\b(?:inv(?:oice)?|receipt|rcpt|ref(?:erence)?|po|gl|acct|account(?:\s+code)?|code|doc|voucher|cheque|check|order|serial(?:\s+(?:no|num|number))?|batch(?:\s+(?:no|num|number))?|no\.?)\s*(?:number|no\.?|id)?\s*[:#=-]?\s*|#\s*)[a-z]+\d+[a-z0-9./-]*\b/gi, ' ')
+    // Currency-glued dates or hyphenated reference codes (e.g. SGD2026-11-27, USD2026-01)
+    .replace(/\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf)\d+[-/][a-z0-9./-]+\b/gi, ' ')
+    // Negated or replaced monetary values ("was not SGD 250", "not SGD 250", "instead of SGD 250")
+    .replace(/\b(?:(?:(?:was|were|is|are)\s+)?not|instead\s+of|rather\s+than)\s+(?:(?:for|at|of|about|around)\s+)?(?:(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf)(?=\s*\d)|s\$|us\$|hk\$|au\$|nz\$|ca\$|\brm(?=\s*\d)|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?|\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|dollars?|cents?))\b/gi, ' ');
+}
+
+function stripNonMonetaryTokens(text: string): string {
+  return stripReferenceIdsAndNegatedAmounts(text)
     // ISO and slash/dash dates: 2026-07-01, 01/08/2026, 01-08-2026
     .replace(/\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b/g, ' ')
     .replace(/\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b/g, ' ')
@@ -228,16 +243,19 @@ export function hasMonetaryEvidence(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
 
+  const withoutRefsAndNegations = stripReferenceIdsAndNegatedAmounts(trimmed).trim();
+  if (!withoutRefsAndNegations) return false;
+
   if (
-    CURRENCY_PREFIXED_AMOUNT_REGEX.test(trimmed) ||
-    CURRENCY_SUFFIXED_AMOUNT_REGEX.test(trimmed) ||
-    SPELLED_CURRENCY_AMOUNT_REGEX.test(trimmed) ||
-    STANDALONE_MONETARY_REPLY_REGEX.test(trimmed)
+    CURRENCY_PREFIXED_AMOUNT_REGEX.test(withoutRefsAndNegations) ||
+    CURRENCY_SUFFIXED_AMOUNT_REGEX.test(withoutRefsAndNegations) ||
+    SPELLED_CURRENCY_AMOUNT_REGEX.test(withoutRefsAndNegations) ||
+    STANDALONE_MONETARY_REPLY_REGEX.test(withoutRefsAndNegations)
   ) {
     return true;
   }
 
-  const stripped = stripNonMonetaryTokens(trimmed);
+  const stripped = stripNonMonetaryTokens(withoutRefsAndNegations);
   if (ABBREVIATED_AMOUNT_REGEX.test(stripped)) {
     return true;
   }

@@ -101,13 +101,15 @@ export function hasSameTransactionPriorMonetaryEvidence(
   if (relation !== 'RELATED') return false;
 
   // 1. Completing a pending incomplete transaction via clarification reply.
-  // Do not let an unrelated standalone "prepare the journal entry for <new subject>" request
-  // inherit an incomplete prior scenario's monetary amount without referencing the prior transaction.
+  // Do not let an unrelated standalone "prepare the journal entry for <new subject>" or
+  // "What are the journal entries for <new subject>?" request inherit an incomplete
+  // prior scenario's monetary amount without referencing the prior transaction.
   const hasDemonstrativePriorReference =
     /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|amount|asset|equipment|item)\b/i.test(effectiveQuery);
   if (!prior.isComplete && ((prior.missingFields?.length ?? 0) > 0 || (prior.scenarioType === 'UNRECOGNIZED' && hasDemonstrativePriorReference))) {
     const standaloneNewJournalRequest =
-      /\b(?:prepare|record|post|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?\s+for\b/i.test(effectiveQuery) &&
+      (/\b(?:prepare|record|post|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?\s+for\b/i.test(effectiveQuery) ||
+        /\b(?:what\s+(?:are|is)\s+(?:the\s+|a\s+)?(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?\s+for|how\s+(?:do|should)\s+(?:i|we)\s+(?:record|book|post|account\s+for))\b/i.test(effectiveQuery)) &&
       !hasDemonstrativePriorReference &&
       !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
       !hasExplicitPriorFactReference(effectiveQuery, prior) &&
@@ -117,17 +119,27 @@ export function hasSameTransactionPriorMonetaryEvidence(
     }
   }
 
+  const priorContext = extractAccountingContext(prior);
+  const isAmendmentRequest =
+    Boolean(candidate.factAmendments?.length) ||
+    resolveFactAmendment(effectiveQuery, prior).intent === 'FACT_AMENDMENT';
+
+  // A settlement inquiry targeting a complete transaction that has zero open balance
+  // (e.g. already paid in full) must not inherit prior monetary evidence as a settlement.
+  const isSettlementInquiry = /\b(?:settle|settling|settlement|pay\s+off|clear(?:ing)?)\b/i.test(effectiveQuery);
+  if (isSettlementInquiry && !isAmendmentRequest && prior.isComplete && priorContext.outstandingBalances.length === 0) {
+    return false;
+  }
+
   // 2. Fact amendment or explicit reference to the prior transaction's facts.
   if (
-    Boolean(candidate.factAmendments?.length) ||
-    resolveFactAmendment(effectiveQuery, prior).intent === 'FACT_AMENDMENT' ||
+    isAmendmentRequest ||
     hasExplicitPriorFactReference(effectiveQuery, prior)
   ) {
     return true;
   }
 
   // 3. Semantic follow-up (settlement, partial settlement, hypothetical branch, reclassification).
-  const priorContext = extractAccountingContext(prior);
   const isSupportedFollowUp = (analysis?: { isFollowUp?: boolean; eventType?: string }): boolean => {
     if (!analysis?.isFollowUp) return false;
     if (analysis.eventType === 'settlement' || analysis.eventType === 'partial_settlement') {

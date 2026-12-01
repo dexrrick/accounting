@@ -10,13 +10,13 @@ import {
 } from '../standards/singaporeStatutesKnowledge';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { classifyQuestion } from '../classification/questionClassifier';
-import { defaultTransactionUnderstandingService } from '../services/transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement } from '../services/transactionUnderstandingService';
 import { extractAccountingContext, calculateAccountingDelta, commitAccountingEvent } from '../services/conversationAccountingState';
 import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingScenario } from '../services/conversationBoundary';
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { extractExplicitTransactionDate, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
+import { extractExplicitTransactionDate, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
@@ -721,6 +721,37 @@ export async function parseAccountingQuery(
   questionUnderstanding?: SemanticQuestionUnderstanding,
   signal?: AbortSignal
 ): Promise<AccountingScenarioState> {
+  const parsed = await parseAccountingQueryCore(query, currentScenario, questionUnderstanding, signal);
+  if (
+    extractExplicitTransactionDate(query).invalid &&
+    (parsed.isComplete || (parsed.directGroups?.length ?? 0) > 0)
+  ) {
+    return {
+      ...parsed,
+      authorityStatus: 'CONDITIONAL',
+      directGroups: [],
+      projectedGroups: undefined,
+      isComplete: false,
+      missingFields: [
+        ...(parsed.missingFields || []),
+        {
+          fieldKey: 'eventDate',
+          fieldName: 'Valid transaction date',
+          prompt: 'The stated date is not a valid calendar date. Please provide a valid calendar date in DD/MM/YYYY format.',
+          whyNeeded: 'A journal entry cannot be recorded with an invalid calendar date.'
+        }
+      ]
+    };
+  }
+  return parsed;
+}
+
+async function parseAccountingQueryCore(
+  query: string,
+  currentScenario?: AccountingScenarioState | null,
+  questionUnderstanding?: SemanticQuestionUnderstanding,
+  signal?: AbortSignal
+): Promise<AccountingScenarioState> {
   // Apply the boundary before any scenario-specific follow-up or missing-field
   // resolution, so a new narrative cannot satisfy an old workflow by accident.
   if (currentScenario && startsNewAccountingScenario(query, currentScenario)) {
@@ -1345,7 +1376,7 @@ export async function parseAccountingQuery(
   const hasNamedPayrollPersonnel = /\b(staff|employee|worker|person|singaporean|singapore\s+citizen|permanent\s+resident|spr|ep\s+holder|s[\s-]+pass|work\s+permit|foreigner|expatriate|expat)\b/i.test(q);
   const hasPronounInPayrollContext = /\b(he|she|his|her)\b/i.test(q) &&
     /\b(earning|earns|salary|wages?|payroll|cpf)\b/i.test(q);
-  const hasPayrollPersonnel = hasNamedPayrollPersonnel || hasPronounInPayrollContext;
+  const hasPayrollPersonnel = hasNamedPayrollPersonnel || hasPronounInPayrollContext || hasNamedIndividualPayrollRecipient(query);
 
   const hasPayrollCalcIntent =
     (q.includes('calculat') || q.includes('compute') || q.includes('what is his') || q.includes('what is her') || q.includes('how much') || q.includes('entry') || q.includes('journal')) &&
@@ -4781,7 +4812,8 @@ export async function parseAccountingQuery(
       if (
         understanding.followUpAnalysis &&
         (understanding.followUpAnalysis.eventType === 'settlement' ||
-         understanding.followUpAnalysis.eventType === 'partial_settlement')
+         understanding.followUpAnalysis.eventType === 'partial_settlement') &&
+        (understanding.followUpAnalysis.isHypothetical || hasAffirmativeCompletedSettlement(query))
       ) {
         const delta = calculateAccountingDelta(convContext, understanding.followUpAnalysis, functionalCurrency);
         if (delta && delta.resultingAccountingEvent) {
@@ -4809,6 +4841,22 @@ export async function parseAccountingQuery(
             : (currentScenario.directGroups ? currentScenario.directGroups.filter(g => !g.isHypothetical) : []);
 
           const resolvedSettlementCash = resolveCashOrBankAccount(query, 'bank');
+          if (resolvedSettlementCash.conflict) {
+            return {
+              ...currentScenario,
+              rawQuery: query,
+              directGroups: [],
+              projectedGroups: undefined,
+              isComplete: false,
+              authorityStatus: 'CONDITIONAL',
+              missingFields: [{
+                fieldKey: 'paymentMethod',
+                fieldName: 'Cash or bank account split',
+                prompt: 'Both cash and bank transfer were mentioned for this settlement. Please specify whether it was settled in cash or by bank transfer, or state the exact split amount for each.',
+                whyNeeded: 'A settlement cannot post to both Cash and Cash at Bank without rail-specific amounts.'
+              }]
+            };
+          }
           const settlementLines = delta.journalLines.map(line =>
             line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank') && resolvedSettlementCash.account?.name === 'Cash'
               ? { ...line, accountName: 'Cash', accountCode: '1000' }

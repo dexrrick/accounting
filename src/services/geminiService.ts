@@ -1,7 +1,7 @@
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
 import type { ProviderSettings } from '../types/provider';
-import { defaultTransactionUnderstandingService, type TransactionUnderstanding } from './transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, type TransactionUnderstanding } from './transactionUnderstandingService';
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
@@ -813,6 +813,12 @@ function createCurrentDeterministicJournalScenario(
 ): AccountingScenarioState | undefined {
   if (!scenario || scenario.rawQuery.trim() !== userInput.trim() || scenario.missingFields.length > 0 ||
       !scenario.directGroups?.length) return undefined;
+  const hasSettlementGroup = scenario.directGroups.some(
+    grp => grp.id.startsWith('grp-settle-') || Boolean(grp.targetTransactionId)
+  );
+  if (hasSettlementGroup && !hasAffirmativeCompletedSettlement(userInput)) {
+    return undefined;
+  }
   const baselinePrior = priorScenario ?? null;
   const committed = updateCommittedJournalScenario(baselinePrior, {
     ...scenario,
@@ -1131,7 +1137,17 @@ async function processAccountingQueryCore(
     }
 
     const uncommittedScenario = journalRecallProposal || currentScenario;
-    const uncommittedGroups = getDisplayableUncommittedJournalGroups(uncommittedScenario, standard);
+    const recallEvidenceTexts = relevantChatHistory
+      .filter(message => message.sender === 'user' && !isJournalDisplayRequest(message.text))
+      .map(message => message.text);
+    const uncommittedGroups = getDisplayableUncommittedJournalGroups(
+      uncommittedScenario,
+      standard,
+      uncommittedScenario
+        ? { rawQuery: uncommittedScenario.rawQuery, evidenceTexts: recallEvidenceTexts }
+        : undefined,
+      null
+    );
     if (uncommittedScenario && uncommittedGroups.length > 0) {
       const hasConditionalGroups = uncommittedGroups.some(group => group.authorityStatus === 'CONDITIONAL');
       const hasAiProposedGroups = uncommittedGroups.some(group => group.authorityStatus === 'AI_PROPOSED');
@@ -1238,19 +1254,65 @@ async function processAccountingQueryCore(
       providerOrApiKey = undefined;
     }
   }
-  const isAmountSupportedByCandidates = (targetCents: number, candidates: number[]): boolean => {
-    const bounded = candidates.filter(c => Number.isInteger(c) && c > 0).slice(0, 8);
-    if (targetCents <= 0 || bounded.length === 0) return false;
-    if (bounded.includes(targetCents)) return true;
-    const totalSubsets = 1 << bounded.length;
-    for (let mask = 1; mask < totalSubsets; mask++) {
-      let sum = 0;
-      for (let i = 0; i < bounded.length; i++) {
-        if (mask & (1 << i)) sum += bounded[i];
-      }
-      if (sum === targetCents) return true;
+  type TurnAmountAnalysis = {
+    totalCents: number;
+    statedParts: number[];
+    isExplicitSubPart: boolean;
+  };
+
+  const analyzeTurnAmounts = (text: string, amounts: number[]): TurnAmountAnalysis => {
+    if (amounts.length === 1) {
+      return {
+        totalCents: amounts[0],
+        statedParts: [],
+        isExplicitSubPart: /\b(?:of\s+(?:that|this|the)\b|part\s+of|towards|with\s+the\s+(?:rest|balance|remainder)\b|and\s+the\s+(?:rest|balance|remainder)\b)/i.test(text)
+      };
     }
-    return false;
+    const sumAll = amounts.reduce((a, b) => a + b, 0);
+    const maxVal = Math.max(...amounts);
+    const maxIdx = amounts.indexOf(maxVal);
+    const others = amounts.filter((_, idx) => idx !== maxIdx);
+    const othersSum = others.reduce((a, b) => a + b, 0);
+    if (maxVal === othersSum) {
+      return { totalCents: maxVal, statedParts: others, isExplicitSubPart: false };
+    }
+    if (/\b(?:total(?:s|ing)?|of\s+(?:which|that|this)|balance|remainder|remaining|rest|out\s+of|including|inclusive)\b/i.test(text)) {
+      return { totalCents: maxVal, statedParts: others, isExplicitSubPart: false };
+    }
+    return { totalCents: sumAll, statedParts: amounts, isExplicitSubPart: false };
+  };
+
+  const matchesMultiset = (actual: number[], expected: number[]): boolean => {
+    if (actual.length !== expected.length) return false;
+    const a = [...actual].sort((x, y) => x - y);
+    const e = [...expected].sort((x, y) => x - y);
+    return a.every((val, idx) => val === e[idx]);
+  };
+
+  const areLineAllocationsSupported = (
+    debitLineCents: number[],
+    creditLineCents: number[],
+    totalCents: number,
+    statedParts: number[]
+  ): boolean => {
+    if (statedParts.length === 0) return true;
+    const partsSum = statedParts.reduce((a, b) => a + b, 0);
+    const remainder = totalCents - partsSum;
+    if (remainder < 0) return false;
+    const expectedSplitSide = remainder > 0 ? [...statedParts, remainder] : [...statedParts];
+    if (matchesMultiset(creditLineCents, expectedSplitSide) || matchesMultiset(debitLineCents, expectedSplitSide)) {
+      return true;
+    }
+    const allowedValues = new Set([totalCents, ...expectedSplitSide]);
+    const allLines = [...debitLineCents, ...creditLineCents];
+    if (!allLines.every(v => allowedValues.has(v))) return false;
+    const remaining = [...allLines];
+    for (const part of statedParts) {
+      const idx = remaining.indexOf(part);
+      if (idx === -1) return false;
+      remaining.splice(idx, 1);
+    }
+    return true;
   };
 
   // This final gate is independent of the AI provider's own guardrails.
@@ -1267,11 +1329,17 @@ async function processAccountingQueryCore(
     const currentTransactionCurrency = strictFreeFormProposal
       ? defaultTransactionUnderstandingService.understandTransactionSync(userInput).currency
       : undefined;
+    const debitLineCents = validProposalShape
+      ? groups[0].lines.map(line => Math.round((line.debit || 0) * 100)).filter(c => c > 0)
+      : [];
+    const creditLineCents = validProposalShape
+      ? groups[0].lines.map(line => Math.round((line.credit || 0) * 100)).filter(c => c > 0)
+      : [];
     const debitCents = validProposalShape
-      ? groups[0].lines.reduce((total, line) => total + Math.round((line.debit || 0) * 100), 0)
+      ? debitLineCents.reduce((total, c) => total + c, 0)
       : undefined;
     const creditCents = validProposalShape
-      ? groups[0].lines.reduce((total, line) => total + Math.round((line.credit || 0) * 100), 0)
+      ? creditLineCents.reduce((total, c) => total + c, 0)
       : undefined;
     const hasPriorContextAmount = hasSameTransactionPriorMonetaryEvidence(
       activeScenario,
@@ -1292,40 +1360,102 @@ async function processAccountingQueryCore(
           .map(v => Math.round(v * 100))
           .filter(c => c > 0)
       : [];
-    const rawPriorAmountCents: number[] = [];
+    const priorTurnAnalyses: TurnAmountAnalysis[] = [];
     if (strictFreeFormProposal && hasPriorContextAmount) {
+      const seenPriorKeys = new Set<string>();
+      const pushPriorTurn = (text: string, amounts: number[]) => {
+        if (amounts.length === 0) return;
+        const analysis = analyzeTurnAmounts(text, amounts);
+        const key = `${analysis.totalCents}:${analysis.statedParts.join(',')}:${analysis.isExplicitSubPart ? '1' : '0'}`;
+        if (!seenPriorKeys.has(key)) {
+          seenPriorKeys.add(key);
+          priorTurnAnalyses.push(analysis);
+        }
+      };
+      for (const t of (evidenceTexts || []).filter(text => text.trim() !== userInput.trim())) {
+        const turnAmounts = defaultTransactionUnderstandingService.extractAllExplicitMonetaryAmountsSync(t)
+          .map(v => Math.round(v * 100))
+          .filter(c => c > 0);
+        pushPriorTurn(t, turnAmounts);
+      }
       if (typeof activeScenario?.amount === 'number' && Number.isFinite(activeScenario.amount) && activeScenario.amount > 0) {
-        rawPriorAmountCents.push(Math.round(activeScenario.amount * 100));
+        const amtCents = Math.round(activeScenario.amount * 100);
+        if (!priorTurnAnalyses.some(a => a.totalCents === amtCents)) {
+          pushPriorTurn(activeScenario.rawQuery || '', [amtCents]);
+        }
       }
       for (const grp of activeScenario?.committedDirectGroups || activeScenario?.directGroups || []) {
         if (typeof grp.totalDebit === 'number' && Number.isFinite(grp.totalDebit) && grp.totalDebit > 0) {
-          rawPriorAmountCents.push(Math.round(grp.totalDebit * 100));
-        }
-      }
-      for (const t of (evidenceTexts || []).filter(text => text.trim() !== userInput.trim())) {
-        for (const v of defaultTransactionUnderstandingService.extractAllExplicitMonetaryAmountsSync(t)) {
-          const c = Math.round(v * 100);
-          if (c > 0) rawPriorAmountCents.push(c);
+          const grpCents = Math.round(grp.totalDebit * 100);
+          if (!priorTurnAnalyses.some(a => a.totalCents === grpCents)) {
+            pushPriorTurn('', [grpCents]);
+          }
         }
       }
     }
-    const priorAmountCents = [...new Set(rawPriorAmountCents)];
     const isSgdSupported = currentAmountCents.length > 0
       ? (currentTransactionCurrency?.value === 'SGD')
       : ((activeScenario?.transactionCurrency || activeScenario?.functionalCurrency || 'SGD') === 'SGD');
     let explicitAmountEvidence: boolean | undefined;
     if (!strictFreeFormProposal) {
       explicitAmountEvidence = undefined;
-    } else if (currentAmountCents.length > 0 || priorAmountCents.length > 0) {
-      explicitAmountEvidence = Boolean(
+    } else if (currentAmountCents.length > 0 || priorTurnAnalyses.length > 0) {
+      let amountSupported = false;
+      if (
         validProposalShape &&
         isSgdSupported &&
         debitCents !== undefined &&
         creditCents !== undefined &&
-        debitCents === creditCents &&
-        (isAmountSupportedByCandidates(debitCents, currentAmountCents) ||
-          isAmountSupportedByCandidates(debitCents, priorAmountCents))
-      );
+        debitCents === creditCents
+      ) {
+        if (currentAmountCents.length >= 2) {
+          const currentAnalysis = analyzeTurnAmounts(userInput, currentAmountCents);
+          amountSupported =
+            debitCents === currentAnalysis.totalCents &&
+            areLineAllocationsSupported(debitLineCents, creditLineCents, currentAnalysis.totalCents, currentAnalysis.statedParts);
+        } else if (currentAmountCents.length === 1) {
+          const currentSingle = currentAmountCents[0];
+          const currentAnalysis = analyzeTurnAmounts(userInput, currentAmountCents);
+          const matchingLargerPrior = priorTurnAnalyses.find(
+            p => !p.isExplicitSubPart && p.totalCents === debitCents && p.totalCents > currentSingle
+          );
+          if (matchingLargerPrior) {
+            amountSupported = areLineAllocationsSupported(
+              debitLineCents,
+              creditLineCents,
+              matchingLargerPrior.totalCents,
+              [currentSingle]
+            );
+          } else if (!currentAnalysis.isExplicitSubPart || !priorTurnAnalyses.some(p => !p.isExplicitSubPart && p.totalCents > currentSingle)) {
+            amountSupported = debitCents === currentSingle;
+          }
+        } else {
+          // Prior-turn monetary evidence only: never sum amounts across separate prior turns.
+          const maxNonSubPartTotal = priorTurnAnalyses
+            .filter(p => !p.isExplicitSubPart)
+            .reduce((max, p) => Math.max(max, p.totalCents), 0);
+          const matchedPrior = priorTurnAnalyses.find(p => {
+            if (p.totalCents !== debitCents) return false;
+            if (p.isExplicitSubPart && maxNonSubPartTotal > p.totalCents) return false;
+            return true;
+          });
+          if (matchedPrior) {
+            const subPartsFromOtherTurns = priorTurnAnalyses
+              .filter(p => p !== matchedPrior && p.isExplicitSubPart && p.totalCents < matchedPrior.totalCents)
+              .map(p => p.totalCents);
+            const combinedParts = matchedPrior.statedParts.length > 0
+              ? matchedPrior.statedParts
+              : subPartsFromOtherTurns;
+            amountSupported = areLineAllocationsSupported(
+              debitLineCents,
+              creditLineCents,
+              matchedPrior.totalCents,
+              combinedParts
+            );
+          }
+        }
+      }
+      explicitAmountEvidence = amountSupported;
     } else if (hasImageEvidence) {
       explicitAmountEvidence = undefined;
     } else {

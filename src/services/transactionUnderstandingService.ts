@@ -30,8 +30,30 @@ import { executeStructuredLlmCall } from './aiTransport';
 import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { removeNegatedJournalDirectives } from '../utils/journalRequestIntent';
+import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
 export type SemanticExtractionTier = 'AI_REASONING' | 'DETERMINISTIC_HEURISTIC_FALLBACK';
+
+const SETTLEMENT_ACTION_WORD_REGEX = /\b(paid|pay(?:s|ing)?|payment|settle|settled|settlement|settling|remit|remitted|transfer|transferred|received|deposit|deposited|repaid|repay)\b/i;
+const NEGATED_SETTLEMENT_REGEX = /\b(?:(?:did|does|do|has|have|had|was|were)\s+not\s+(?:yet\s+)?(?:pay|paid|settle|settled|remit|remitted|transfer|transferred|repay|repaid|receive|received|deposit|deposited)|(?:didn't|doesn't|don't|hasn't|haven't|hadn't|wasn't|weren't|never)\s+(?:yet\s+)?(?:pay|paid|settle|settled|remit|remitted|transfer|transferred|repay|repaid|receive|received|deposit|deposited)|not\s+yet\s+(?:paid|settled|remitted|transferred|repaid|received|deposited)|unpaid|unsettled|yet\s+to\s+(?:pay|be\s+paid|settle|be\s+settled|remit|repay|receive))\b/i;
+const FUTURE_OR_NON_COMPLETED_SETTLEMENT_REGEX = /\b(?:(?:will|shall|going\s+to|plan(?:s|ning|ned)?\s+to|intend(?:s|ing|ed)?\s+to|expect(?:s|ed|ing)?\s+to|schedul(?:e|ed|ing)\s+to|due\s+to|need(?:s)?\s+to|must|should|would\s+like\s+to|can|could)\s+(?:be\s+)?(?:pay|paying|paid|settle|settling|settled|remit|remitting|remitted|transfer|transferring|transferred|repay|repaying|repaid|receive|receiving|received|deposit|depositing|deposited)|to\s+be\s+(?:paid|settled|remitted|transferred|repaid|received)|(?:pay|settle|remit|transfer|repay)\b[^.!?;]{0,60}\b(?:next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?)|tomorrow))\b/i;
+
+/**
+ * Returns true only when `query` states an affirmative, completed payment/settlement
+ * (not negated, not future/planned/scheduled, and not a modal/interrogative question).
+ */
+export function hasAffirmativeCompletedSettlement(query: string): boolean {
+  if (!SETTLEMENT_ACTION_WORD_REGEX.test(query)) return false;
+  if (
+    /\b(resign(?:ed|ation)?|pro[ -]?rat(?:e|ed|ion)|last\s+day)\b/i.test(query) &&
+    !/\b(paid|payment|settle|settled|settlement|transfer|transferred|received|deposit|deposited)\b/i.test(query)
+  ) {
+    return false;
+  }
+  if (NEGATED_SETTLEMENT_REGEX.test(query)) return false;
+  if (FUTURE_OR_NON_COMPLETED_SETTLEMENT_REGEX.test(query)) return false;
+  return true;
+}
 
 export interface SemanticProvenance {
   tier: SemanticExtractionTier;
@@ -531,32 +553,33 @@ export class DeterministicSemanticExtractor {
   }
 
   public extractAllExplicitMonetaryAmounts(query: string): number[] {
+    const sanitized = stripReferenceIdsAndNegatedAmounts(query);
     const matches: Array<{ start: number; end: number; value: number }> = [];
     const pushIfValid = (start: number, end: number, value: number) => {
       if (!Number.isFinite(value) || value <= 0) return;
       if (matches.some(m => start < m.end && end > m.start)) return;
       matches.push({ start, end, value });
     };
-    for (const m of query.matchAll(/(?:\b(?:usd|sgd|eur|gbp)|s\$|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\b/gi)) {
+    for (const m of sanitized.matchAll(/(?:\b(?:usd|sgd|eur|gbp)(?=\s*\d)|s\$|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/gi)) {
       let val = parseFloat(m[1].replace(/,/g, ''));
       const unit = m[2]?.toLowerCase();
       if (unit === 'k' || unit === 'thousand') val *= 1000;
       if (unit === 'm' || unit === 'million') val *= 1000000;
       pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, val);
     }
-    for (const m of query.matchAll(/\b([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\s*(?:usd|sgd|eur|gbp|dollars)\b/gi)) {
+    for (const m of sanitized.matchAll(/\b([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\s*(?:usd|sgd|eur|gbp|dollars)\b(?![-/]\d)/gi)) {
       let val = parseFloat(m[1].replace(/,/g, ''));
       const unit = m[2]?.toLowerCase();
       if (unit === 'k' || unit === 'thousand') val *= 1000;
       if (unit === 'm' || unit === 'million') val *= 1000000;
       pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, val);
     }
-    for (const m of query.matchAll(/\b(\d+)\s*cents?\b/gi)) {
+    for (const m of sanitized.matchAll(/\b(\d+)\s*cents?\b/gi)) {
       pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, parseFloat(m[1]) / 100);
     }
-    if (/\bone dollar\b/i.test(query)) matches.push({ start: -1, end: -1, value: 1 });
-    if (/\btwo dollars\b/i.test(query)) matches.push({ start: -2, end: -2, value: 2 });
-    if (/\bhalf a dollar\b/i.test(query)) matches.push({ start: -3, end: -3, value: 0.5 });
+    if (/\bone dollar\b/i.test(sanitized)) matches.push({ start: -1, end: -1, value: 1 });
+    if (/\btwo dollars\b/i.test(sanitized)) matches.push({ start: -2, end: -2, value: 2 });
+    if (/\bhalf a dollar\b/i.test(sanitized)) matches.push({ start: -3, end: -3, value: 0.5 });
     matches.sort((a, b) => a.start - b.start);
     return matches.map(m => m.value);
   }
@@ -594,12 +617,16 @@ export class DeterministicSemanticExtractor {
     );
     const startsNewScenario = startsNewAccountingScenario(query, undefined, conversationContext);
 
-    // Require a whole payment-action word. "Payroll" and "repayment
-    // calculation" are subjects, not evidence that cash changed hands.
+    const isHypothetical = /\b(what if|suppose|assuming|if)\b/i.test(query);
+
+    // Require affirmative completion for actual settlements. Hypothetical branches
+    // ("what if shareholder pays...") remain allowed strictly as non-committed projections
+    // as long as the settlement verb itself is not negated.
     const isPaymentOrSettlementAction =
-      /\b(paid|pay(?:s|ing)?|payment|settle|settled|settlement|settling|remit|remitted|transfer|transferred|received|deposit|deposited|repaid|repay)\b/i.test(query) &&
-      !(/\b(resign(?:ed|ation)?|pro[ -]?rat(?:e|ed|ion)|last\s+day)\b/i.test(query) &&
-        !/\b(paid|payment|settle|settled|settlement|transfer|transferred|received|deposit|deposited)\b/i.test(query));
+      hasAffirmativeCompletedSettlement(query) ||
+      (isHypothetical && SETTLEMENT_ACTION_WORD_REGEX.test(query) && !NEGATED_SETTLEMENT_REGEX.test(query) &&
+        !(/\b(resign(?:ed|ation)?|pro[ -]?rat(?:e|ed|ion)|last\s+day)\b/i.test(query) &&
+          !/\b(paid|payment|settle|settled|settlement|transfer|transferred|received|deposit|deposited)\b/i.test(query)));
 
     // Check if query explicitly introduces a new transaction subject distinct from underlying transaction
     const introducesNewSubject = Boolean(
@@ -614,8 +641,6 @@ export class DeterministicSemanticExtractor {
          !isPaymentOrSettlementAction)
       )
     );
-
-    const isHypothetical = /\b(what if|suppose|assuming|if)\b/i.test(query);
 
     if (hasPriorContext && !startsNewScenario && !introducesNewSubject && isPaymentOrSettlementAction) {
       const isLoanRepayment = q.includes('repaid') || q.includes('repay') || ((q.includes('loan') || q.includes('debt')) && (q.includes('principal') || q.includes('bank')));
@@ -943,19 +968,20 @@ export class DeterministicSemanticExtractor {
   }
 
   private extractAmount(query: string, requireExplicitDenomination = false): number | undefined {
+    const sanitized = stripReferenceIdsAndNegatedAmounts(query);
     // 1. Textual numbers: "one dollar"
-    if (/\bone dollar\b/i.test(query)) return 1;
-    if (/\btwo dollars\b/i.test(query)) return 2;
+    if (/\bone dollar\b/i.test(sanitized)) return 1;
+    if (/\btwo dollars\b/i.test(sanitized)) return 2;
 
     // 2. Textual fractions / cents: "50 cents", "twenty cents", "half"
-    const centsMatch = query.match(/\b(\d+)\s*cents?\b/i);
+    const centsMatch = sanitized.match(/\b(\d+)\s*cents?\b/i);
     if (centsMatch && centsMatch[1]) {
       return parseFloat(centsMatch[1]) / 100;
     }
-    if (/\bhalf a dollar\b/i.test(query) || /\b50 cents\b/i.test(query)) return 0.5;
+    if (/\bhalf a dollar\b/i.test(sanitized) || /\b50 cents\b/i.test(sanitized)) return 0.5;
 
     // 3. Strict monetary formats with currency symbol/code: $1, $ 1, USD 300k, SGD 5,000, 100 SGD, 300k USD
-    const currFirstMatch = query.match(/(?:usd|sgd|eur|gbp|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\b/i);
+    const currFirstMatch = sanitized.match(/(?:\b(?:usd|sgd|eur|gbp)(?=\s*\d)|s\$|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/i);
     if (currFirstMatch && currFirstMatch[1]) {
       let val = parseFloat(currFirstMatch[1].replace(/,/g, ''));
       if (isNaN(val)) return undefined;
@@ -965,7 +991,7 @@ export class DeterministicSemanticExtractor {
       return val;
     }
 
-    const currLastMatch = query.match(/\b([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\s*(?:usd|sgd|eur|gbp|dollars)\b/i);
+    const currLastMatch = sanitized.match(/\b([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?\s*(?:usd|sgd|eur|gbp|dollars)\b(?![-/]\d)/i);
     if (currLastMatch && currLastMatch[1]) {
       let val = parseFloat(currLastMatch[1].replace(/,/g, ''));
       if (isNaN(val)) return undefined;
@@ -978,7 +1004,7 @@ export class DeterministicSemanticExtractor {
     if (requireExplicitDenomination) return undefined;
 
     // 4. Explicit magnitude abbreviations in commercial context: 3k, 120k (not 30-day or percentages)
-    const magMatch = query.match(/(?:for|cost|price|amount|paying|paid|invested)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)\b/i);
+    const magMatch = sanitized.match(/(?:for|cost|price|amount|paying|paid|invested)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)\b/i);
     if (magMatch && magMatch[1] && magMatch[2]) {
       let val = parseFloat(magMatch[1].replace(/,/g, ''));
       const unit = magMatch[2].toLowerCase();

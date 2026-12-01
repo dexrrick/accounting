@@ -6,6 +6,7 @@ import type {
   MissingFieldInfo
 } from '../types/accounting';
 import { formatSingaporeDate } from '../utils/dateUtils';
+import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -65,50 +66,78 @@ function formatDmy(day: number, month: number, year: number): string {
   return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${String(year).padStart(4, '0')}`;
 }
 
-export function extractExplicitTransactionDate(query: string): { date?: string; invalid?: boolean } {
+export interface ExtractedDateCandidate {
+  date: string;
+  ymd: number;
+  index: number;
+  hasEventRole: boolean;
+}
+
+export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
   const duePrefixPattern = /\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)\s+(?:on|by|date(?:\s+is)?)\s*$/i;
+  const dueSuffixPattern = /^\s*(?:is\s+(?:the\s+|its\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:due|maturity|expiry|payment\s+due|repayment\s+due)\s+date\b/i;
+  const eventRolePrefixPattern = /\b(?:recorded|booked|posted|incurred|paid|received|settled|bought|purchased|sold|dated|transaction\s+date(?:\s+is|\s+was)?|event\s+date(?:\s+is|\s+was)?)\s+(?:on\s+|as\s+of\s+|:\s*)?$/i;
   const monthNames = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
-  const candidates: Array<{ index: number; day: number; month: number; year: number }> = [];
+  const rawCandidates: Array<{ index: number; end: number; day: number; month: number; year: number }> = [];
+
+  const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
+    const before = query.slice(Math.max(0, idx - 45), idx);
+    const after = query.slice(idx + rawLen, Math.min(query.length, idx + rawLen + 45));
+    if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
+    if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
+    rawCandidates.push({ index: idx, end: idx + rawLen, day, month, year });
+  };
 
   for (const m of query.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
-    const idx = m.index ?? 0;
-    if (duePrefixPattern.test(query.slice(Math.max(0, idx - 40), idx))) continue;
-    candidates.push({ index: idx, year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) });
+    pushCandidate(m.index ?? 0, m[0].length, Number(m[3]), Number(m[2]), Number(m[1]));
   }
   for (const m of query.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)) {
-    const idx = m.index ?? 0;
-    if (duePrefixPattern.test(query.slice(Math.max(0, idx - 40), idx))) continue;
-    candidates.push({ index: idx, day: Number(m[1]), month: Number(m[2]), year: Number(m[3]) });
+    pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), Number(m[2]), Number(m[3]));
   }
-  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})\\s+(${monthNames})\\s+(\\d{4})\\b`, 'gi');
+  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${monthNames})\\s+(\\d{4})\\b`, 'gi');
   for (const m of query.matchAll(dmyMonthRegex)) {
-    const idx = m.index ?? 0;
-    if (duePrefixPattern.test(query.slice(Math.max(0, idx - 40), idx))) continue;
     const monthNum = MONTH_NAME_TO_NUM[m[2].toLowerCase()];
-    if (monthNum) candidates.push({ index: idx, day: Number(m[1]), month: monthNum, year: Number(m[3]) });
+    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), monthNum, Number(m[3]));
   }
-  const mdyMonthRegex = new RegExp(`\\b(${monthNames})\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`, 'gi');
+  const mdyMonthRegex = new RegExp(`\\b(${monthNames})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'gi');
   for (const m of query.matchAll(mdyMonthRegex)) {
-    const idx = m.index ?? 0;
-    if (duePrefixPattern.test(query.slice(Math.max(0, idx - 40), idx))) continue;
     const monthNum = MONTH_NAME_TO_NUM[m[1].toLowerCase()];
-    if (monthNum) candidates.push({ index: idx, month: monthNum, day: Number(m[2]), year: Number(m[3]) });
+    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[2]), monthNum, Number(m[3]));
   }
 
-  if (candidates.length === 0) return {};
-  candidates.sort((a, b) => a.index - b.index);
-  const first = candidates[0];
-  if (!isValidYmd(first.year, first.month, first.day)) {
-    return { invalid: true };
+  if (rawCandidates.length === 0) return { dates: [] };
+  rawCandidates.sort((a, b) => a.index - b.index);
+  const dates: ExtractedDateCandidate[] = [];
+  for (const c of rawCandidates) {
+    if (!isValidYmd(c.year, c.month, c.day)) {
+      return { dates: [], invalid: true };
+    }
+    const before = query.slice(Math.max(0, c.index - 45), c.index);
+    dates.push({
+      date: formatDmy(c.day, c.month, c.year),
+      ymd: c.year * 10000 + c.month * 100 + c.day,
+      index: c.index,
+      hasEventRole: eventRolePrefixPattern.test(before)
+    });
   }
-  return { date: formatDmy(first.day, first.month, first.year) };
+  return { dates };
 }
+
+export function extractExplicitTransactionDate(query: string): { date?: string; invalid?: boolean } {
+  const res = extractAllExplicitTransactionDates(query);
+  if (res.invalid) return { invalid: true };
+  if (res.dates.length === 0) return {};
+  const preferred = res.dates.find(d => d.hasEventRole) ?? res.dates[0];
+  return { date: preferred.date };
+}
+
+const PHYSICAL_CASH_CUSTODY_REGEX = /\b(?:cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash|petty\s+cash|notes\s+and\s+coins|banknotes)\b/i;
 
 export function resolveCashOrBankAccount(
   query: string,
   defaultMode: 'bank' | 'cash' | 'missing' = 'bank'
 ): { account?: Account; conflict?: boolean } {
-  const physicalCustody = /\b(?:cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the\s+|our\s+)?(?:cash\s+)?till|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash|petty\s+cash|notes\s+and\s+coins|banknotes)\b/i.test(query);
+  const physicalCustody = PHYSICAL_CASH_CUSTODY_REGEX.test(query);
   const directCashPayment = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid)\b/i.test(query);
   const hasPhysicalCash = physicalCustody || directCashPayment;
   const hasBank = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|(?:using|via|through)\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|through\s+paynow|\bpaynow\b|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query);
@@ -121,33 +150,76 @@ export function resolveCashOrBankAccount(
   return { account: bank() };
 }
 
+const PARTIAL_OR_SPLIT_SETTLEMENT_REGEX = /\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance\s+payment|half|quarter|third|portion|split|balance\s+(?:due|payable|receivable|remaining|owed|owing)|remainder\s+(?:due|payable|receivable)|remaining\s+(?:balance|amount|portion)|rest\s+(?:due|payable|receivable|later|next)|with\s+the\s+(?:balance|remainder|rest)\b|\d+(?:\.\d+)?%\s+(?:upfront|immediately|now|deposit|down|in\s+cash|by\s+bank))\b/i;
+const DELAYED_SETTLEMENT_CUE_REGEX = /\b(?:(?:a|\d+|one|two|three|four|six)\s+(?:days?|weeks?|months?|years?)\s+later|later\s+(?:on|in|by|that)|subsequently\s+(?:paid|settled|received|collected)|following\s+(?:week|month|quarter|year)|afterwards|deferred\s+(?:to|until|till))\b/i;
+const NON_COMPLETED_SETTLEMENT_REGEX = /\b(?:(?:did|does|do|has|have|had)\s+not\s+(?:yet\s+)?(?:pay|paid|settle|settled|receive|received|collect|collected)|(?:didn't|doesn't|don't|hasn't|haven't|hadn't)\s+(?:yet\s+)?(?:pay|paid|settle|settled|receive|received|collect|collected)|not\s+(?:yet\s+)?(?:pay|paid|settled|paying|settling|received|collected)|unpaid|yet\s+to\s+(?:pay|be\s+paid|settle|be\s+settled|receive|be\s+received)|will\s+(?:pay|settle|receive|be\s+(?:paid|settled|received))|(?:to|scheduled\s+to|expected\s+to)\s+be\s+(?:paid|settled|received)|payable\s+(?:(?:by|via|through)\s+[\w\s]{1,25}?\s+)?(?:in|within|next|after|on|by)|paid\s+(?:in|within|after)\s+\d+\s*(?:days?|weeks?|months?)|paid\s+next\s+(?:week|month|quarter|year)|deferred\s+(?:to|until|till))\b/i;
+const COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX = /\b(?:but\s+|and\s+|then\s+)?(?:pays?|paid|settle[ds]?|remit(?:s|ted)?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b[^.!?;]{0,80}?\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b|from\s+petty\s+cash|physical\s+cash|cash\s+on\s+hand|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer)\b/i;
+
+function getSeparateLaterSettlementEvent(query: string):
+  | { kind: 'SEPARATE_DATED'; recognitionDate: string; settlementDate: string }
+  | { kind: 'DELAYED_DATE_MISSING' }
+  | undefined {
+  if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return undefined;
+  if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) return undefined;
+  if (!COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query)) return undefined;
+  const dateInfo = extractAllExplicitTransactionDates(query);
+  if (dateInfo.invalid) return undefined;
+  if (dateInfo.dates.length >= 2 && dateInfo.dates[1].ymd > dateInfo.dates[0].ymd) {
+    return {
+      kind: 'SEPARATE_DATED',
+      recognitionDate: dateInfo.dates[0].date,
+      settlementDate: dateInfo.dates[1].date
+    };
+  }
+  if (DELAYED_SETTLEMENT_CUE_REGEX.test(query)) {
+    return { kind: 'DELAYED_DATE_MISSING' };
+  }
+  return undefined;
+}
+
 function hasCompletedImmediateSettlement(query: string): boolean {
-  if (/\b(?:(?:did|does|do|has|have)\s+not\s+(?:yet\s+)?(?:pay|paid|settle|settled)|(?:didn't|doesn't|don't|hasn't|haven't)\s+(?:yet\s+)?(?:pay|paid|settle|settled)|not\s+(?:yet\s+)?(?:pay|paid|settled|paying|settling)|unpaid|yet\s+to\s+(?:pay|be\s+paid|settle|be\s+settled)|will\s+(?:pay|settle|be\s+(?:paid|settled))|(?:to|scheduled\s+to|expected\s+to)\s+be\s+(?:paid|settled)|payable\s+(?:(?:by|via|through)\s+[\w\s]{1,25}?\s+)?(?:in|within|next|after|on|by)|paid\s+(?:in|within|after)\s+\d+\s*(?:days?|weeks?|months?)|paid\s+next\s+(?:week|month|quarter|year))\b/i.test(query)) {
+  if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return false;
+  if (DELAYED_SETTLEMENT_CUE_REGEX.test(query)) return false;
+  if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) return false;
+  const dateInfo = extractAllExplicitTransactionDates(query);
+  if (dateInfo.dates.length >= 2 && dateInfo.dates[1].ymd > dateInfo.dates[0].ymd) {
     return false;
   }
-  if (/\b(?:pays?|paid|settle[ds]?|settling)\s+(?:(?:the\s+)?(?:full\s+amount|in\s+full|it|them)\s+)?(?:immediately|upfront|at\s+once|on\s+the\s+spot|upon\s+delivery|right\s+away)\b/i.test(query)) {
+  if (/\b(?:pays?|paid|settle[ds]?|settling|receiv(?:e|es|ed|ing)|collect(?:s|ed|ing)?)\s+(?:(?:the\s+)?(?:full\s+amount|payment|proceeds|in\s+full|it|them)\s+)?(?:immediately|upfront|at\s+once|on\s+the\s+spot|upon\s+delivery|right\s+away)\b/i.test(query)) {
     return true;
   }
-  if (/\b(?:immediately|upfront)\s+(?:pays?|paid|settle[ds]?)\b/i.test(query)) {
+  if (/\b(?:immediately|upfront)\s+(?:pays?|paid|settle[ds]?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b/i.test(query)) {
     return true;
   }
-  return /\b(?:but\s+|and\s+|then\s+)?(?:pays?|paid|settle[ds]?|remit(?:s|ted)?)\b[^.!?;]{0,60}?\b(?:in\s+cash|with\s+cash|by\s+cash|from\s+(?:the\s+|our\s+)?(?:cash\s+)?till|from\s+petty\s+cash|physical\s+cash|cash\s+on\s+hand|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer)\b/i.test(query);
+  return COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query);
 }
 
 function getAllAmounts(query: string) {
-  return [...query.matchAll(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/gi)].map(m => {
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const results: Array<{ raw: string; index: number; whole: string; fraction: string; cents: bigint; amount: number }> = [];
+  for (const m of sanitized.matchAll(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:\s*(k|m|thousand|million))?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/gi)) {
     const whole = m[1].replace(/,/g, '');
-    const fraction = (m[2] || '').padEnd(2, '0');
-    const cents = BigInt(whole) * 100n + BigInt(fraction || '0');
-    return {
+    const rawFrac = m[2] || '';
+    const unit = m[3]?.toLowerCase();
+    const scaleDigits = unit === 'k' || unit === 'thousand' ? 3 : unit === 'm' || unit === 'million' ? 6 : 0;
+    const totalPrecision = 2 + scaleDigits;
+    if (rawFrac.length > totalPrecision) {
+      const overflow = rawFrac.slice(totalPrecision);
+      if (/[1-9]/.test(overflow)) continue;
+    }
+    const scaledFrac = rawFrac.slice(0, totalPrecision).padEnd(totalPrecision, '0');
+    const cents = BigInt(whole) * (10n ** BigInt(totalPrecision)) + BigInt(scaledFrac || '0');
+    if (cents <= 0n || cents > BigInt(Number.MAX_SAFE_INTEGER)) continue;
+    results.push({
       raw: m[0],
       index: m.index ?? 0,
       whole,
-      fraction,
+      fraction: rawFrac.slice(0, 2).padEnd(2, '0'),
       cents,
       amount: Number(cents) / 100
-    };
-  }).filter(a => a.cents > 0n && a.cents <= BigInt(Number.MAX_SAFE_INTEGER));
+    });
+  }
+  return results;
 }
 
 /** A single explicit SGD value only. Reject multiple, invalid and unsafe amounts. */
@@ -856,7 +928,39 @@ function resolvePayrollSettlementStatus(query: string): PayrollSettlementStatus 
   return { salaryPaid, cpfPaid, salaryPaymentMethod, cpfPaymentMethod, isPriorAccrualSettlement };
 }
 
+const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
+  'staff', 'employees', 'workers', 'team', 'crew', 'directors', 'management',
+  'contractors', 'freelancers', 'bank', 'cash', 'cpf', 'iras', 'mom', 'sgd', 'usd',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday',
+  'thursday', 'friday', 'saturday', 'sunday', 'singapore', 'company', 'business',
+  'payroll', 'transfer', 'account', 'cheque', 'check', 'giro', 'paynow', 'cashier'
+]);
+
+/**
+ * Recognises an individually addressed monthly salary payment (e.g. "monthly salary
+ * of SGD 5,000 to Alice" or "to Mr Tan") while preserving aggregate payroll ("to staff",
+ * "staff salaries") and casual/daily wages.
+ */
+export function hasNamedIndividualPayrollRecipient(query: string): boolean {
+  if (!/\b(?:monthly\s+)?salary\b/i.test(query)) return false;
+  if (/\b(?:salaries|casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(query)) return false;
+  if (/\b(?:to|for)\s+(?:our|an?|the|this|one|individual)\s+(?:employee|worker|staff\s+member)\b/i.test(query)) {
+    return true;
+  }
+  const matches = query.matchAll(/\b(?:to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/g);
+  for (const m of matches) {
+    const candidate = m[1].toLowerCase();
+    const tokens = candidate.split(/\s+/);
+    if (tokens.length > 0 && !tokens.some(t => NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(t))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasStatutoryPayrollCalcCues(query: string): boolean {
+  if (hasNamedIndividualPayrollRecipient(query)) return true;
   return /\b(?:cpf|calculat\w*|comput\w*|how\s+much|what\s+is\s+(?:his|her|the)|when\s+(?:is|are|must|should)|payslips?|itemised|refund\w*|due\s+date|years?\s+old|\baged?\s+\d+|singaporean|citizen|permanent\s+resident|\bpr\b|foreign\w*|work\s+permit|employment\s+pass|\bs\s+pass\b|\bep\s+holder\b|last\s+day|prorat\w*|resign\w*|incomplete\s+month|earning|earns|ordinary\s+wage|aw\s+ceiling|sdl|skills\s+development|employment\s+act|overtime|\bmom\b|\d+\s*k\s*(?:a\s+month|\/month|monthly|per\s+month)|(?:our|an?|the|this|one|individual|local|senior|full[- ]time|part[- ]time)\s+employee|to\s+employee\b|employee['’]?s\s+(?:monthly\s+)?salar(?:y|ies)|payroll\s+(?:journal|entry))\b/i.test(query);
 }
 
@@ -1879,6 +1983,12 @@ const templates: Template[] = [
       /\b(?:invoice|payable|payables|balance|owed|owing|account|bill)\b/i
     ],
     accounts: q => {
+      if (NON_COMPLETED_SETTLEMENT_REGEX.test(q)) {
+        return {
+          debit: liability('Trade Payables', '2000'),
+          missing: [need('settlementStatus', 'Completed settlement confirmation', 'Has this supplier payment actually been made, or is payment pending or scheduled for a future date?')]
+        };
+      }
       if (/\b(?:discount|rebate|less\s+\d+%)\b/i.test(q)) {
         const discountSplit = extractSupplierPaymentDiscountAmounts(q);
         if (!discountSplit) {
@@ -1887,9 +1997,16 @@ const templates: Template[] = [
           };
         }
       }
+      const resolved = resolveCashOrBankAccount(q, 'bank');
+      if (resolved.conflict) {
+        return {
+          debit: liability('Trade Payables', '2000'),
+          missing: [need('paymentMethod', 'Cash or bank account split', 'Both cash and bank transfer were mentioned. Please confirm whether the supplier was paid in cash or by bank transfer, or state the exact split amount for each.')]
+        };
+      }
       return {
         debit: liability('Trade Payables', '2000'),
-        credit: resolveCashOrBankAccount(q, 'bank').account ?? bank()
+        credit: resolved.account ?? bank()
       };
     },
     rationale: 'Settlement of an existing supplier payable reduces Trade Payables and Cash or Cash at Bank.'
@@ -1998,14 +2115,13 @@ const templates: Template[] = [
       if (!hasAffirmativePayrollSettlementVerb(q)) {
         missing.push(need('payrollSettlementTarget', 'Accrued payroll liability settled', 'Was this accrued salary liability actually settled?'));
       }
-      const cashPaid = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid|from\s+petty\s+cash|physical\s+cash)\b/i.test(q);
-      const bankPaid = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|our\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(q);
-      if (cashPaid === bankPaid) {
+      const resolved = resolveCashOrBankAccount(q, 'missing');
+      if (resolved.conflict || !resolved.account) {
         missing.push(need('paymentMethod', 'Payment method', 'Were the salaries paid in cash or from a bank account?'));
       }
       return {
         debit: liability('Salaries Payable', '2060'),
-        credit: cashPaid ? cash() : bank(),
+        credit: resolved.account ?? bank(),
         ...(missing.length > 0 ? { missing } : {})
       };
     },
@@ -2023,14 +2139,13 @@ const templates: Template[] = [
       if (!hasAffirmativePayrollSettlementVerb(q)) {
         missing.push(need('payrollSettlementTarget', 'Salary payment status', 'Were the salaries actually paid, or is payment pending, scheduled, or conditional?'));
       }
-      const cashPaid = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid|from\s+petty\s+cash|physical\s+cash)\b/i.test(q);
-      const bankPaid = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|our\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(q);
-      if (cashPaid === bankPaid) {
+      const resolved = resolveCashOrBankAccount(q, 'missing');
+      if (resolved.conflict || !resolved.account) {
         missing.push(need('paymentMethod', 'Payment method', 'Were the salaries paid in cash or from a bank account?'));
       }
       return {
         debit: expense('Salaries and Wages Expense', '5010'),
-        credit: cashPaid ? cash() : bank(),
+        credit: resolved.account ?? bank(),
         ...(missing.length > 0 ? { missing } : {})
       };
     },
@@ -2061,9 +2176,13 @@ const templates: Template[] = [
       if (!hasAffirmativePayrollSettlementVerb(q)) {
         missing.push(need('payrollSettlementTarget', 'Accrued payroll liability settled', 'Was this CPF liability remittance actually made?'));
       }
+      const resolved = resolveCashOrBankAccount(q, 'bank');
+      if (resolved.conflict) {
+        missing.push(need('paymentMethod', 'Payment method', 'Both cash and bank transfer were mentioned. Was CPF remitted from a bank account or in cash?'));
+      }
       return {
         debit: liability('CPF Payable', '2050'),
-        credit: /\b(?:in\s+cash|with\s+cash|by\s+cash|physical\s+cash)\b/i.test(q) ? cash() : bank(),
+        credit: resolved.account ?? bank(),
         ...(missing.length > 0 ? { missing } : {})
       };
     },
@@ -2150,7 +2269,14 @@ const templates: Template[] = [
       /\b(?:(?:current|corporate|company)\s+(?:income\s+)?tax|income\s+tax|iras|\btax\s+(?:payable|bill|assessment))\b/i
     ],
     accounts: q => {
-      const taxPaymentAccount = resolveCashOrBankAccount(q, 'bank').account ?? bank();
+      const taxPaymentResolved = resolveCashOrBankAccount(q, 'bank');
+      const taxPaymentAccount = taxPaymentResolved.account ?? bank();
+      if (taxPaymentResolved.conflict) {
+        return {
+          debit: liability('Current Tax Payable', '2400'),
+          missing: [need('paymentMethod', 'Cash or bank account split', 'Both cash and bank transfer were mentioned. Please confirm whether the tax payment was made from a bank account or in cash.')]
+        };
+      }
       if (!hasExplicitIncomeTaxTarget(q)) {
         return {
           debit: liability('Current Tax Payable', '2400'),
@@ -2319,6 +2445,12 @@ const templates: Template[] = [
     id: 'CUSTOMER_RECEIPT', title: 'Receipt of outstanding customer invoice',
     patterns: [/\b(?:receipt|received|receives|receiving|receive|collect|collected|settle|settled|settles|settling|settlement|settlements|paid)\b/i, /\b(?:customer|client)\b/i, /\b(?:invoice|receivable|outstanding)\b/i],
     accounts: q => {
+      if (NON_COMPLETED_SETTLEMENT_REGEX.test(q)) {
+        return {
+          credit: receivable(),
+          missing: [need('settlementStatus', 'Completed receipt confirmation', 'Has the customer payment actually been received, or is receipt pending or scheduled for a future date?')]
+        };
+      }
       if (/\b(?:discount|rebate|less\s+\d+%)\b/i.test(q)) {
         const discountSplit = extractCustomerReceiptDiscountAmounts(q);
         if (!discountSplit) {
@@ -2327,7 +2459,14 @@ const templates: Template[] = [
           };
         }
       }
-      return { debit: resolveCashOrBankAccount(q, 'bank').account ?? bank(), credit: receivable() };
+      const resolved = resolveCashOrBankAccount(q, 'bank');
+      if (resolved.conflict) {
+        return {
+          credit: receivable(),
+          missing: [need('paymentMethod', 'Cash or bank account split', 'Both cash and bank transfer were mentioned. Please confirm whether the customer paid in cash or by bank transfer, or state the exact split amount for each.')]
+        };
+      }
+      return { debit: resolved.account ?? bank(), credit: receivable() };
     },
     rationale: 'Settlement of an existing receivable is not a second sale or second revenue recognition.'
   },
@@ -2343,11 +2482,28 @@ const templates: Template[] = [
       /\b(?:we|business|company)\s+(?:buy|buys|bought|purchase|purchases|purchased)\b(?:[^.!?;]|\.(?=\d))*?\b(?:inventory|goods|products|merchandise)\b[^.!?;]*?\bfrom\s+(?:(?:a|the|our|its)\s+)?(?:supplier|vendor)\b/i
     ],
     accounts: query => {
-      if (/\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance payment)\b/i.test(query)) {
+      if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) {
         return {
           debit: asset('Inventory', '1200'),
-          missing: [need('paymentTerms', 'Inventory purchase payment terms', 'How much is due immediately and how much remains payable to the supplier?')]
+          missing: [need('paymentTerms', 'Inventory purchase payment terms', 'How much is paid immediately (and by which method) and how much remains payable to the supplier?')]
         };
+      }
+      const laterSettlement = getSeparateLaterSettlementEvent(query);
+      if (laterSettlement?.kind === 'DELAYED_DATE_MISSING') {
+        return {
+          debit: asset('Inventory', '1200'),
+          missing: [need('settlementDate', 'Subsequent settlement date', 'The inventory was purchased on credit terms and paid later. Please confirm the exact payment date so both the purchase and settlement entries can be dated accurately.')]
+        };
+      }
+      if (laterSettlement?.kind === 'SEPARATE_DATED') {
+        const resolved = resolveCashOrBankAccount(query, 'missing');
+        if (resolved.conflict || !resolved.account) {
+          return {
+            debit: asset('Inventory', '1200'),
+            missing: [need('paymentMethod', 'Payment method', 'Was the subsequent supplier settlement made in cash or from a bank account?')]
+          };
+        }
+        return { debit: asset('Inventory', '1200'), credit: liability('Trade Payables', '2000') };
       }
       if (hasCompletedImmediateSettlement(query)) {
         const resolved = resolveCashOrBankAccount(query, 'missing');
@@ -2367,11 +2523,28 @@ const templates: Template[] = [
     id: 'CREDIT_SALE', title: 'Credit sale',
     patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:sale|terms?|period))\b/i],
     accounts: query => {
-      if (/\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance payment)\b/i.test(query)) {
+      if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) {
         return {
           debit: receivable(),
-          missing: [need('paymentTerms', 'Sale payment terms', 'How much was received immediately and how much remains receivable from the customer?')]
+          missing: [need('paymentTerms', 'Sale payment terms', 'How much was received immediately (and by which method) and how much remains receivable from the customer?')]
         };
+      }
+      const laterSettlement = getSeparateLaterSettlementEvent(query);
+      if (laterSettlement?.kind === 'DELAYED_DATE_MISSING') {
+        return {
+          credit: revenue(),
+          missing: [need('settlementDate', 'Subsequent receipt date', 'The sale was made on credit terms and collected later. Please confirm the exact receipt date so both the sale and collection entries can be dated accurately.')]
+        };
+      }
+      if (laterSettlement?.kind === 'SEPARATE_DATED') {
+        const resolved = resolveCashOrBankAccount(query, 'missing');
+        if (resolved.conflict || !resolved.account) {
+          return {
+            credit: revenue(),
+            missing: [need('paymentMethod', 'Receipt method', 'Was the subsequent customer payment received in physical cash or into a bank account?')]
+          };
+        }
+        return { debit: receivable(), credit: revenue() };
       }
       if (hasCompletedImmediateSettlement(query)) {
         const resolved = resolveCashOrBankAccount(query, 'missing');
@@ -2389,8 +2562,14 @@ const templates: Template[] = [
   },
   {
     id: 'CASH_SALE', title: 'Cash sale',
-    patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:cash sale|for cash|cash payment|paid in cash|received cash|paynow|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the\s+|our\s+)?(?:cash\s+)?till|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash)\b/i],
+    patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:cash sale|for cash|cash payment|paid in cash|received cash|paynow|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash)\b/i],
     accounts: query => {
+      if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) {
+        return {
+          credit: revenue(),
+          missing: [need('settlementStatus', 'Receipt status', 'Has the customer payment already been received, or is it deferred / receivable later?')]
+        };
+      }
       const resolved = resolveCashOrBankAccount(query, 'bank');
       if (resolved.conflict) {
         return {
@@ -2417,7 +2596,14 @@ const templates: Template[] = [
           };
         }
       }
-      return { debit: loan(), credit: bank() };
+      const resolved = resolveCashOrBankAccount(query, 'bank');
+      if (resolved.conflict) {
+        return {
+          debit: loan(),
+          missing: [need('paymentMethod', 'Cash or bank account split', 'Both cash and bank transfer were mentioned. Please confirm whether the loan repayment was paid from a bank account or in cash.')]
+        };
+      }
+      return { debit: loan(), credit: resolved.account ?? bank() };
     },
     rationale: 'Principal repayment decreases the loan liability; interest is recognized as interest expense.'
   },
@@ -2430,10 +2616,19 @@ const templates: Template[] = [
   {
     id: 'OFFICE_EQUIPMENT_PURCHASE', title: 'Office equipment purchase',
     patterns: officeEquipmentPurchasePatterns,
-    accounts: query => ({
-      debit: asset('Office Equipment', '1500'),
-      credit: resolveCashOrBankAccount(query, 'bank').account ?? bank()
-    }),
+    accounts: query => {
+      const resolved = resolveCashOrBankAccount(query, 'bank');
+      if (resolved.conflict) {
+        return {
+          debit: asset('Office Equipment', '1500'),
+          missing: [need('paymentMethod', 'Cash or bank account split', 'Both cash and bank transfer were mentioned. Please confirm whether the equipment was paid from a bank account or in cash.')]
+        };
+      }
+      return {
+        debit: asset('Office Equipment', '1500'),
+        credit: resolved.account ?? bank()
+      };
+    },
     rationale: 'Recognise office equipment at its purchase cost and credit the cash or bank account used for the full immediate payment; the query states that no GST applies.'
   },
   {
@@ -2567,7 +2762,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       (item.id !== 'PAYROLL_ACCRUAL' || isPayrollAccrual(query)) &&
       (item.id !== 'PAYROLL_NET_PAY_SETTLEMENT' || isPayrollNetPaySettlement(query)) &&
       (item.id !== 'SALARY_ACCRUAL' || (!hasStatutoryPayrollCalcCues(query) && isExpenseAccrualRecognition(query) && /\b(?:salar(?:y|ies)|wages?|payroll)\b/i.test(query))) &&
-      (item.id !== 'SALARY_PAYMENT' || (!hasStatutoryPayrollCalcCues(query) && !isExpenseAccrualRecognition(query) && /\b(?:paid|pay|disburse[ds]?)\b/i.test(query) && /\b(?:salar(?:y|ies)|wages?)\b/i.test(query) && /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid|from\s+petty\s+cash|physical\s+cash|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|our\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query) && !/\b(?:net\s+(?:salar(?:y|ies)|wages?|pay|payroll)|payable|accrue[ds]?|accrual|unpaid|outstanding|processing|administration|disbursement\s+fees?)\b/i.test(query))) &&
+      (item.id !== 'SALARY_PAYMENT' || (!hasStatutoryPayrollCalcCues(query) && !isExpenseAccrualRecognition(query) && /\b(?:paid|pay|disburse[ds]?)\b/i.test(query) && /\b(?:salar(?:y|ies)|wages?)\b/i.test(query) && (() => { const pm = resolveCashOrBankAccount(query, 'missing'); return Boolean(pm.account || pm.conflict); })() && !/\b(?:net\s+(?:salar(?:y|ies)|wages?|pay|payroll)|payable|accrue[ds]?|accrual|unpaid|outstanding|processing|administration|disbursement\s+fees?)\b/i.test(query))) &&
       (item.id !== 'CPF_REMITTANCE' || isCpfRemittance(query)) &&
       (item.id !== 'PREPAID_EXPENSE_RECOGNITION' || isPrepaidExpenseRecognition(query)) &&
       (item.id !== 'DEPRECIATION_CHARGE' || isDepreciationCharge(query)) &&
@@ -2576,7 +2771,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       (item.id !== 'CURRENT_TAX_PAYMENT' || isCurrentTaxPayment(query)) &&
       (item.id !== 'DEFERRED_TAX_MOVEMENT' || isDeferredTaxMovement(query)) &&
       (item.id !== 'INVENTORY_PURCHASE_ON_CREDIT' || (
-        (/\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:terms?|period))\b/i.test(query) || hasCompletedImmediateSettlement(query)) &&
+        (/\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:terms?|period))\b/i.test(query) || hasCompletedImmediateSettlement(query) || PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query) || Boolean(getSeparateLaterSettlementEvent(query))) &&
         !/\b(?:gst|input\s+tax|output\s+tax|tax\s+invoice|discount|rebate|trade[- ]?in|usd|eur|gbp|jpy|aud|myr|cny|foreign|fx|exchange\s+rate|return(?:ed|s)?|credit\s+note)\b/i.test(query)
       )) &&
       item.patterns.every(pattern => pattern.test(query)));
@@ -2699,6 +2894,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const totalCents = loanSplit.principalCents + loanSplit.interestCents;
     const totalAmount = Number(totalCents) / 100;
     const rationale = 'Principal repayment decreases loan liability; interest is recognized as interest expense.';
+    const loanCreditAccount = pair.credit ?? bank();
 
     const lines: JournalLine[] = isComplete ? [
       {
@@ -2721,12 +2917,12 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       },
       {
         id: 'basic-loan-bank',
-        accountCode: '1010',
-        accountName: 'Cash at Bank',
-        category: 'ASSET',
+        accountCode: loanCreditAccount.code,
+        accountName: loanCreditAccount.name,
+        category: loanCreditAccount.category,
         debit: 0,
         credit: totalAmount,
-        lineExplanation: 'Settlement of principal and interest from bank account.'
+        lineExplanation: `Settlement of principal and interest from ${loanCreditAccount.name}.`
       }
     ] : [];
 
@@ -3566,6 +3762,104 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 
   const rationale = dynamicRationale + (periodAdjustment?.note ? periodAdjustment.note : '');
 
+  const laterSettlement = (template.id === 'INVENTORY_PURCHASE_ON_CREDIT' || template.id === 'CREDIT_SALE')
+    ? getSeparateLaterSettlementEvent(query)
+    : undefined;
+
+  if (isComplete && amount !== undefined && laterSettlement?.kind === 'SEPARATE_DATED') {
+    const settlementAccount = resolveCashOrBankAccount(query, 'bank').account ?? bank();
+    const isPurchase = template.id === 'INVENTORY_PURCHASE_ON_CREDIT';
+    const recognitionTitle = isPurchase ? 'Inventory purchased on supplier credit' : 'Credit sale';
+    const settlementTitle = isPurchase ? 'Settlement of supplier payable' : 'Receipt of outstanding customer invoice';
+    const settlementRationale = isPurchase
+      ? `Subsequent settlement of Trade Payables from ${settlementAccount.name} on ${laterSettlement.settlementDate}.`
+      : `Subsequent collection of Trade Receivables into ${settlementAccount.name} on ${laterSettlement.settlementDate}.`;
+
+    const recognitionGroup: JournalEntryGroup = {
+      id: 'basic-' + template.id.toLowerCase() + '-recognition',
+      eventDate: laterSettlement.recognitionDate,
+      title: recognitionTitle,
+      summary: `${recognitionTitle} — SGD ${amount.toFixed(2)}`,
+      lines: [
+        {
+          id: 'basic-rec-debit',
+          accountCode: pair.debit!.code,
+          accountName: pair.debit!.name,
+          category: pair.debit!.category,
+          debit: amount,
+          credit: 0,
+          lineExplanation: rationale
+        },
+        {
+          id: 'basic-rec-credit',
+          accountCode: pair.credit!.code,
+          accountName: pair.credit!.name,
+          category: pair.credit!.category,
+          debit: 0,
+          credit: amount,
+          lineExplanation: rationale
+        }
+      ],
+      totalDebit: amount,
+      totalCredit: amount,
+      isBalanced: true,
+      citations: [],
+      rationalePoints: [rationale],
+      authorityStatus: 'DETERMINISTIC'
+    };
+
+    const settlementDebit = isPurchase ? liability('Trade Payables', '2000') : settlementAccount;
+    const settlementCredit = isPurchase ? settlementAccount : receivable();
+    const settlementGroup: JournalEntryGroup = {
+      id: 'basic-' + template.id.toLowerCase() + '-settlement',
+      eventDate: laterSettlement.settlementDate,
+      title: settlementTitle,
+      summary: `${settlementTitle} — SGD ${amount.toFixed(2)}`,
+      lines: [
+        {
+          id: 'basic-set-debit',
+          accountCode: settlementDebit.code,
+          accountName: settlementDebit.name,
+          category: settlementDebit.category,
+          debit: amount,
+          credit: 0,
+          lineExplanation: settlementRationale
+        },
+        {
+          id: 'basic-set-credit',
+          accountCode: settlementCredit.code,
+          accountName: settlementCredit.name,
+          category: settlementCredit.category,
+          debit: 0,
+          credit: amount,
+          lineExplanation: settlementRationale
+        }
+      ],
+      totalDebit: amount,
+      totalCredit: amount,
+      isBalanced: true,
+      citations: [],
+      rationalePoints: [settlementRationale],
+      authorityStatus: 'DETERMINISTIC'
+    };
+
+    return {
+      scenarioType: 'BASIC_BOOKKEEPING',
+      authorityStatus: 'DETERMINISTIC',
+      queryIntent: 'TRANSACTION',
+      primaryDomain: 'ACCOUNTING_SFRS',
+      rawQuery: query,
+      transactionTitle: `${recognitionTitle} and subsequent settlement`,
+      functionalCurrency: 'SGD',
+      transactionCurrency: 'SGD',
+      amount,
+      accountingTreatmentSummary: `${rationale} ${settlementRationale}`,
+      directGroups: [recognitionGroup, settlementGroup],
+      isComplete: true,
+      missingFields: []
+    };
+  }
+
   const lines: JournalLine[] = !isComplete || amount === undefined ? [] : [
     {
       id: 'basic-debit',
@@ -3655,9 +3949,15 @@ export function resolveBasicOwnerDrawingsFollowUp(
         }
       }
     }
-    const isAmendmentQuery = /\b(?:i\s+mean|actually|correction|correct(?:ed)?|rather|instead|(?:change|update|amend|revise)\s+(?:the\s+)?(?:transaction\s+)?(?:date|payment\s+method|account|cash|bank|amount))\b/i.test(query);
-    if (currentScenario.isComplete && isAmendmentQuery && currentScenario.directGroups?.length === 1) {
-      const dateCheck = extractExplicitTransactionDate(query);
+    const isAmendmentQuery = /\b(?:i\s+mean|actually|correction|correct(?:ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but|(?:change|update|amend|revise)\s+(?:the\s+)?(?:transaction\s+)?(?:date|payment\s+method|account|cash|bank|amount))\b/i.test(query);
+    const isHypotheticalAmendment = /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead)\b/i.test(query);
+    if (currentScenario.isComplete && (isAmendmentQuery || isHypotheticalAmendment) && currentScenario.directGroups?.length === 1) {
+      const targetText = query.replace(
+        /\b(?:instead\s+of|rather\s+than|not)\s+([^.!?;,]+?)(?=[.!?;,]|\b(?:but|it\s+(?:was|is)|they\s+(?:were|are)|and\s+(?:was|were|is|are|keep|kept|paid|received|put|deposited))\b|$)/gi,
+        ' '
+      );
+
+      const dateCheck = extractAllExplicitTransactionDates(targetText);
       if (dateCheck.invalid) {
         return {
           ...currentScenario,
@@ -3669,12 +3969,9 @@ export function resolveBasicOwnerDrawingsFollowUp(
         };
       }
 
-      const targetText = query.replace(
-        /\b(?:instead\s+of|rather\s+than|not)\s+([^.!?;,]+?)(?=[.!?;,]|\b(?:but|and\s+(?:was|were|is|are|keep|kept|paid|received|put|deposited))\b|$)/gi,
-        ' '
-      );
+      const uniqueDate = dateCheck.dates.length === 1 ? dateCheck.dates[0].date : undefined;
       const targetAccountRes = resolveCashOrBankAccount(targetText, 'missing');
-      const amendedAmounts = getAllAmounts(query);
+      const amendedAmounts = getAllAmounts(targetText);
       const canAmendAmount =
         currentScenario.directGroups!.length === 1 &&
         currentScenario.directGroups![0].lines.length === 2 &&
@@ -3684,23 +3981,48 @@ export function resolveBasicOwnerDrawingsFollowUp(
         grp.lines.some(line => line.accountCode === '1000' || line.accountCode === '1010')
       );
       const willUpdateAccount = Boolean(targetAccountRes.account && !targetAccountRes.conflict && hasCashOrBankLine);
-      const willUpdateDate = Boolean(dateCheck.date);
+      const willUpdateDate = Boolean(uniqueDate);
 
-      if (willUpdateDate || willUpdateAccount || canAmendAmount) {
-        const nowIso = new Date().toISOString();
-        const amendments = [...(currentScenario.factAmendments || [])];
-        let nextAmount = currentScenario.amount;
-        let nextGroups = currentScenario.directGroups!.map(grp => ({
-          ...grp,
-          lines: grp.lines.map(line => ({ ...line }))
-        }));
+      if (dateCheck.dates.length > 1 || amendedAmounts.length > 1 || targetAccountRes.conflict) {
+        return {
+          ...currentScenario,
+          rawQuery: query,
+          directGroups: [],
+          isComplete: false,
+          authorityStatus: 'CONDITIONAL',
+          missingFields: [need('amendmentValue', 'Replacement value', 'Multiple or conflicting replacement values were mentioned. Please state a single corrected date, amount, or payment account.')]
+        };
+      }
 
-        if (willUpdateDate && dateCheck.date) {
-          const priorDate = currentScenario.directGroups![0]?.eventDate ?? null;
-          nextGroups = nextGroups.map(grp => ({ ...grp, eventDate: dateCheck.date! }));
+      if (!willUpdateDate && !willUpdateAccount && !canAmendAmount) {
+        if (isAmendmentQuery && !isHypotheticalAmendment) {
+          return {
+            ...currentScenario,
+            rawQuery: query,
+            directGroups: [],
+            isComplete: false,
+            authorityStatus: 'CONDITIONAL',
+            missingFields: [need('amendmentValue', 'Replacement value', 'I recognised a correction, but no unique affirmative replacement date, amount, or payment account was provided. What should the corrected value be?')]
+          };
+        }
+        return undefined;
+      }
+
+      const nowIso = new Date().toISOString();
+      const amendments = [...(currentScenario.factAmendments || [])];
+      let nextAmount = currentScenario.amount;
+      let nextGroups = currentScenario.directGroups!.map(grp => ({
+        ...grp,
+        lines: grp.lines.map(line => ({ ...line }))
+      }));
+
+      if (willUpdateDate && uniqueDate) {
+        const priorDate = currentScenario.directGroups![0]?.eventDate ?? null;
+        nextGroups = nextGroups.map(grp => ({ ...grp, eventDate: uniqueDate }));
+        if (!isHypotheticalAmendment) {
           amendments.push({
             field: 'eventDate',
-            value: dateCheck.date,
+            value: uniqueDate,
             priorValue: priorDate,
             confidence: 0.95,
             evidence: query,
@@ -3708,24 +4030,26 @@ export function resolveBasicOwnerDrawingsFollowUp(
             timestamp: nowIso
           });
         }
+      }
 
-        if (willUpdateAccount && targetAccountRes.account) {
-          let oldAccountName: string | null = null;
-          nextGroups = nextGroups.map(grp => ({
-            ...grp,
-            lines: grp.lines.map(line => {
-              if (line.accountCode === '1000' || line.accountCode === '1010') {
-                if (!oldAccountName) oldAccountName = line.accountName;
-                return {
-                  ...line,
-                  accountCode: targetAccountRes.account!.code,
-                  accountName: targetAccountRes.account!.name,
-                  category: targetAccountRes.account!.category
-                };
-              }
-              return line;
-            })
-          }));
+      if (willUpdateAccount && targetAccountRes.account) {
+        let oldAccountName: string | null = null;
+        nextGroups = nextGroups.map(grp => ({
+          ...grp,
+          lines: grp.lines.map(line => {
+            if (line.accountCode === '1000' || line.accountCode === '1010') {
+              if (!oldAccountName) oldAccountName = line.accountName;
+              return {
+                ...line,
+                accountCode: targetAccountRes.account!.code,
+                accountName: targetAccountRes.account!.name,
+                category: targetAccountRes.account!.category
+              };
+            }
+            return line;
+          })
+        }));
+        if (!isHypotheticalAmendment) {
           amendments.push({
             field: 'paymentMethod',
             value: targetAccountRes.account.name,
@@ -3736,23 +4060,25 @@ export function resolveBasicOwnerDrawingsFollowUp(
             timestamp: nowIso
           });
         }
+      }
 
-        if (canAmendAmount) {
-          const newAmt = amendedAmounts[0].amount;
-          const priorAmt = currentScenario.amount ?? null;
-          nextAmount = newAmt;
-          nextGroups = nextGroups.map(grp => ({
-            ...grp,
-            summary: grp.title + ' — SGD ' + newAmt.toFixed(2),
-            lines: grp.lines.map(line => ({
-              ...line,
-              debit: line.debit > 0 ? newAmt : 0,
-              credit: line.credit > 0 ? newAmt : 0
-            })),
-            totalDebit: newAmt,
-            totalCredit: newAmt,
-            isBalanced: true
-          }));
+      if (canAmendAmount) {
+        const newAmt = amendedAmounts[0].amount;
+        const priorAmt = currentScenario.amount ?? null;
+        nextAmount = newAmt;
+        nextGroups = nextGroups.map(grp => ({
+          ...grp,
+          summary: grp.title + ' — SGD ' + newAmt.toFixed(2),
+          lines: grp.lines.map(line => ({
+            ...line,
+            debit: line.debit > 0 ? newAmt : 0,
+            credit: line.credit > 0 ? newAmt : 0
+          })),
+          totalDebit: newAmt,
+          totalCredit: newAmt,
+          isBalanced: true
+        }));
+        if (!isHypotheticalAmendment) {
           amendments.push({
             field: 'amount',
             value: newAmt,
@@ -3763,20 +4089,42 @@ export function resolveBasicOwnerDrawingsFollowUp(
             timestamp: nowIso
           });
         }
+      }
 
+      if (isHypotheticalAmendment) {
+        const priorCommitted = currentScenario.committedDirectGroups?.length
+          ? currentScenario.committedDirectGroups
+          : currentScenario.directGroups;
+        const projectedGroups = nextGroups.map(grp => ({
+          ...grp,
+          id: `${grp.id}-hypothetical`,
+          title: `Hypothetical ${grp.title}`,
+          isHypothetical: true
+        }));
         return {
           ...currentScenario,
           rawQuery: query,
-          amount: nextAmount,
-          directGroups: nextGroups,
-          committedDirectGroups: currentScenario.committedDirectGroups ? nextGroups : undefined,
-          actualEvents: undefined,
-          accountingEvents: undefined,
-          factAmendments: amendments,
+          isHypothetical: true,
+          directGroups: projectedGroups,
+          projectedGroups,
+          committedDirectGroups: priorCommitted,
           isComplete: true,
           missingFields: []
         };
       }
+
+      return {
+        ...currentScenario,
+        rawQuery: query,
+        amount: nextAmount,
+        directGroups: nextGroups,
+        committedDirectGroups: currentScenario.committedDirectGroups ? nextGroups : undefined,
+        actualEvents: undefined,
+        accountingEvents: undefined,
+        factAmendments: amendments,
+        isComplete: true,
+        missingFields: []
+      };
     }
   }
 
