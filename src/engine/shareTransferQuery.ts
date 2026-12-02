@@ -18,10 +18,26 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
       return { messageText: `### Share Structure Follow-up\n\nI cannot apply this trade because the active share structure does not show ${holder} holding at least ${fmt(surrendered)} ${sourceCompany} shares. Please confirm the pre-trade balance.`, scenarioState: currentScenario };
     }
     source.afterShares -= surrendered;
+    const sourceTotal = source.beforePercent > 0 && source.beforeShares > 0
+      ? source.beforeShares / (source.beforePercent / 100)
+      : 0;
+    source.afterPercent = sourceTotal > 0 ? (source.afterShares / sourceTotal) * 100 : 0;
+
     const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
-    if (destination) destination.afterShares += received;
-    else priorRows.push({ company: destinationCompany, holder, beforeShares: 0, afterShares: received, beforePercent: 0, afterPercent: 0 });
-    const analysis = { eventSummary: `${holder} trades ${fmt(surrendered)} ${sourceCompany} shares for ${fmt(received)} ${destinationCompany} shares.`, rows: priorRows, notes: [...currentScenario.shareTransferAnalysis.notes, `Follow-up applied: ${sourceCompany} decreases by ${fmt(surrendered)} and ${destinationCompany} increases by ${fmt(received)}. Percentages remain unavailable until issued shares and all holders are supplied.`] };
+    let destTotal = 0;
+    if (destination) {
+      destination.afterShares += received;
+      destTotal = destination.beforePercent > 0 && destination.beforeShares > 0
+        ? destination.beforeShares / (destination.beforePercent / 100)
+        : 0;
+      destination.afterPercent = destTotal > 0 ? (destination.afterShares / destTotal) * 100 : 0;
+    } else {
+      priorRows.push({ company: destinationCompany, holder, beforeShares: 0, afterShares: received, beforePercent: 0, afterPercent: 0 });
+    }
+    const pctSummary = sourceTotal > 0 && destTotal > 0 && destination
+      ? ` Updated percentages from established issued shares: ${sourceCompany} ${source.afterPercent.toFixed(2)}%, ${destinationCompany} ${destination.afterPercent.toFixed(2)}%.`
+      : ' Percentages remain unavailable where issued shares and all holders are not established.';
+    const analysis = { eventSummary: `${holder} trades ${fmt(surrendered)} ${sourceCompany} shares for ${fmt(received)} ${destinationCompany} shares.`, rows: priorRows, notes: [...currentScenario.shareTransferAnalysis.notes, `Follow-up applied: ${sourceCompany} decreases by ${fmt(surrendered)} and ${destinationCompany} increases by ${fmt(received)}.${pctSummary}`] };
     return { messageText: `### Share Structure Follow-up Applied\n\nThe trade has been added to the active group share structure. The updated holdings are shown in the Group Share-Transfer Calculator below.\n\nNo journal entry or statutory conclusion has been created.`, scenarioState: { ...currentScenario, rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', shareTransferAnalysis: analysis, scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS' } };
   }
   const directTransfer = /company\s+([a-z0-9]+)\s+holds?\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?,?\s*transfer\s+([\d,]+)\s+units?\s+of\s+company\s+\3['’]?s?\s+shares?\s+to\s+company\s+([a-z0-9]+).*?now\s+company\s+\1\s+holds?\s+([\d,]+)\s+units?\s+of\s+company\s+\3.*?and\s+([\d,]+)\s+units?\s+of\s+company\s+\5/i.exec(q);
@@ -41,16 +57,54 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
   }
   const holdingB = /company\s+([a-z0-9]+)\s+holds\s+(\d+(?:\.\d+)?)%\s*,?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?/i.exec(q);
   const holdingC = /company\s+([a-z0-9]+)\s+holds\s+(\d+(?:\.\d+)?)%\s*,?\s*([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?/i.exec(q.slice(holdingB?.index !== undefined ? holdingB.index + holdingB[0].length : 0));
-  const exchange = /trade\s+(?:company\s+(?:(?![\d,]+\s+units?\b)([a-z0-9]+)\s+)?)?([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?/i.exec(q);
+  const exchange = /(?:company\s+([a-z0-9]+)\s+)?trade\s+(?:company\s+(?:(?![\d,]+\s+units?\b)([a-z0-9]+)\s+)?)?([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?/i.exec(q);
   if (!holdingB || !holdingC || !exchange) return null;
 
-  const holder = `Company ${holdingB[1].toUpperCase()}`;
+  const holderBCode = holdingB[1].toUpperCase();
+  const holderCCode = holdingC[1].toUpperCase();
+  const traderCode = (exchange[1] || holderBCode).toUpperCase();
+  const holder = `Company ${holderBCode}`;
+  const holderC = `Company ${holderCCode}`;
+  const trader = `Company ${traderCode}`;
   const companyB = `Company ${holdingB[4].toUpperCase()}`;
   const companyC = `Company ${holdingC[4].toUpperCase()}`;
   const bBeforePct = number(holdingB[2]); const bBeforeUnits = number(holdingB[3]);
   const cBeforePct = number(holdingC[2]); const cBeforeUnits = number(holdingC[3]);
-  const cTransferred = number(exchange[2]); const bReceived = number(exchange[4]);
-  if (exchange[3].toUpperCase() !== holdingC[4].toUpperCase() || exchange[5].toUpperCase() !== holdingB[4].toUpperCase()) return null;
+  const cTransferred = number(exchange[3]); const bReceived = number(exchange[5]);
+  if (exchange[4].toUpperCase() !== holdingC[4].toUpperCase() || exchange[6].toUpperCase() !== holdingB[4].toUpperCase()) return null;
+
+  // Validate that the trading company actually holds the shares being surrendered.
+  if (holderBCode !== holderCCode || traderCode !== holderCCode || traderCode !== holderBCode) {
+    return {
+      messageText: `### Group Share Transfer — Clarification Required\n\n> ⚠️ **Holder mismatch:** ${trader} cannot surrender ${fmt(cTransferred)} ${companyC} shares because the prompt states ${holderC} holds ${companyC} (${fmt(cBeforeUnits)} shares) while ${holder} holds ${companyB} (${fmt(bBeforeUnits)} shares). Please confirm which company holds each shareholding and who is trading each leg.\n\nThis is a share-structure analysis only; no journal has been created.`,
+      scenarioState: {
+        scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+        rawQuery: query,
+        transactionTitle: 'Group Share Transfer and Holding Analysis',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        queryIntent: 'STATUTORY_ADVISORY',
+        primaryDomain: 'GENERAL',
+        directGroups: [],
+        keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }],
+        shareTransferAnalysis: {
+          eventSummary: `Clarification required: ${trader} asked to trade ${companyC} shares held by ${holderC}.`,
+          rows: [
+            { company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bBeforeUnits, beforePercent: bBeforePct, afterPercent: bBeforePct },
+            { company: companyC, holder: holderC, beforeShares: cBeforeUnits, afterShares: cBeforeUnits, beforePercent: cBeforePct, afterPercent: cBeforePct }
+          ],
+          notes: [`Holder mismatch: ${trader} is not listed as holding ${companyC} shares (${holderC} is).`]
+        },
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'shareholderIdentity',
+          fieldName: 'Shareholder holder identity',
+          prompt: `Please confirm which company holds the ${companyC} shares being traded by ${trader}.`,
+          whyNeeded: 'A company cannot transfer shares held by a different legal entity without establishing ownership or transfer authority.'
+        }]
+      }
+    };
+  }
   if (cTransferred > cBeforeUnits) return null;
 
   const bTotal = bBeforeUnits / (bBeforePct / 100);

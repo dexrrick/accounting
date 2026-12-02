@@ -7,6 +7,7 @@ import type {
 } from '../types/accounting';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
+import { hasAffirmativeCompletedSettlement, parseExactAmountToCents } from '../services/transactionUnderstandingService';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -71,36 +72,100 @@ export interface ExtractedDateCandidate {
   ymd: number;
   index: number;
   hasEventRole: boolean;
+  clauseRole: 'RECOGNITION' | 'SETTLEMENT' | 'ADMIN' | 'OTHER';
+}
+
+const MONTH_NAMES_SOURCE = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const NEGATED_DATE_PHRASE_REGEX = new RegExp(
+  `\\b(?:(?:was|were|is|are)\\s+not|(?:wasn't|weren't|isn't|aren't)|not|instead\\s+of|rather\\s+than)\\s+(?:on\\s+)?(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?(?:${MONTH_NAMES_SOURCE})\\s+\\d{4}|(?:${MONTH_NAMES_SOURCE})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4})\\b`,
+  'gi'
+);
+
+function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'RECOGNITION' | 'SETTLEMENT' | 'ADMIN' | 'OTHER' {
+  // Find the nearest sentence/clause span containing the date.
+  let start = 0;
+  let end = text.length;
+  for (let i = idx - 1; i >= 0; i--) {
+    if (/[.!?;]/.test(text[i]) && !(/\d/.test(text[i - 1] || '') && /\d/.test(text[i + 1] || ''))) {
+      start = i + 1;
+      break;
+    }
+  }
+  for (let i = idx + rawLen; i < text.length; i++) {
+    if (/[.!?;]/.test(text[i]) && !(/\d/.test(text[i - 1] || '') && /\d/.test(text[i + 1] || ''))) {
+      end = i;
+      break;
+    }
+  }
+  const sentence = text.slice(start, end);
+  const relIdx = idx - start;
+  // Further narrow around coordinating boundaries (" and ", " for ", " but ") so
+  // "On 01/11/2026 we received bank payment ... for goods we sold ... on 01/10/2026"
+  // separates the settlement clause from the recognition clause cleanly.
+  const boundaries = [...sentence.matchAll(/\b(?:and\s+(?:then\s+)?(?:paid|settled|remitted|received|collected|bought|purchased|sold|will)|for\s+(?:goods|inventory|products|merchandise|services)\s+(?:we\s+|that\s+we\s+)?(?:sold|bought|purchased)|but\s+(?:we\s+)?(?:paid|settled|received|collected))\b/gi)];
+  let subStart = 0;
+  let subEnd = sentence.length;
+  for (const b of boundaries) {
+    const bIdx = b.index ?? 0;
+    if (bIdx <= relIdx && bIdx >= subStart) subStart = bIdx;
+    if (bIdx > relIdx && bIdx < subEnd) {
+      subEnd = bIdx;
+      break;
+    }
+  }
+  const clause = sentence.slice(subStart, subEnd);
+  const beforeImmediate = text.slice(Math.max(0, idx - 35), idx);
+
+  if (/\b(?:invoice\s+(?:was\s+)?(?:entered|logged|keyed|recorded)|entered|logged|keyed|billed)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
+      !/\b(?:paid|settled|remitted|received|collected|bought|purchased|sold)\b/i.test(clause)) {
+    return 'ADMIN';
+  }
+  const hasRecVerb = /\b(?:bought|buy|buys|purchased|purchase|sold|sell|sells|delivered|credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit)\b/i.test(clause);
+  const hasSetVerb = /\b(?:paid|pay|pays|settled|settle|remitted|remit|received|receive|collected|collect)\b/i.test(clause);
+  if (hasSetVerb && !hasRecVerb) return 'SETTLEMENT';
+  if (hasRecVerb && !hasSetVerb) return 'RECOGNITION';
+  if (hasRecVerb && hasSetVerb) {
+    // If both appear in the same clause (e.g. "On 01/10/2026 we bought ... and paid immediately"),
+    // bind to whichever verb is closer to this date.
+    const recMatch = clause.match(/\b(?:bought|buy|buys|purchased|purchase|sold|sell|sells|delivered)\b/i);
+    const setMatch = clause.match(/\b(?:paid|pay|pays|settled|settle|remitted|remit|received|receive|collected|collect)\b/i);
+    const localPos = relIdx - subStart;
+    const recDist = recMatch?.index !== undefined ? Math.abs(localPos - recMatch.index) : Infinity;
+    const setDist = setMatch?.index !== undefined ? Math.abs(localPos - setMatch.index) : Infinity;
+    return setDist < recDist ? 'SETTLEMENT' : 'RECOGNITION';
+  }
+  return 'OTHER';
 }
 
 export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
-  const duePrefixPattern = /\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)\s+(?:on|by|date(?:\s+is)?)\s*$/i;
+  // Strip negated dates (e.g. "not 31 April 2026") before scanning/validating dates.
+  const sanitized = query.replace(NEGATED_DATE_PHRASE_REGEX, ' ');
+  const duePrefixPattern = /\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:on|by|date(?:\s+is)?|:))?\s*$/i;
   const dueSuffixPattern = /^\s*(?:is\s+(?:the\s+|its\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:due|maturity|expiry|payment\s+due|repayment\s+due)\s+date\b/i;
   const eventRolePrefixPattern = /\b(?:recorded|booked|posted|incurred|paid|received|settled|bought|purchased|sold|dated|transaction\s+date(?:\s+is|\s+was)?|event\s+date(?:\s+is|\s+was)?)\s+(?:on\s+|as\s+of\s+|:\s*)?$/i;
-  const monthNames = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
   const rawCandidates: Array<{ index: number; end: number; day: number; month: number; year: number }> = [];
 
   const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
-    const before = query.slice(Math.max(0, idx - 45), idx);
-    const after = query.slice(idx + rawLen, Math.min(query.length, idx + rawLen + 45));
+    const before = sanitized.slice(Math.max(0, idx - 45), idx);
+    const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 45));
     if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
     if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
     rawCandidates.push({ index: idx, end: idx + rawLen, day, month, year });
   };
 
-  for (const m of query.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
+  for (const m of sanitized.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
     pushCandidate(m.index ?? 0, m[0].length, Number(m[3]), Number(m[2]), Number(m[1]));
   }
-  for (const m of query.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)) {
+  for (const m of sanitized.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)) {
     pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), Number(m[2]), Number(m[3]));
   }
-  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${monthNames})\\s+(\\d{4})\\b`, 'gi');
-  for (const m of query.matchAll(dmyMonthRegex)) {
+  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_NAMES_SOURCE})\\s+(\\d{4})\\b`, 'gi');
+  for (const m of sanitized.matchAll(dmyMonthRegex)) {
     const monthNum = MONTH_NAME_TO_NUM[m[2].toLowerCase()];
     if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), monthNum, Number(m[3]));
   }
-  const mdyMonthRegex = new RegExp(`\\b(${monthNames})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'gi');
-  for (const m of query.matchAll(mdyMonthRegex)) {
+  const mdyMonthRegex = new RegExp(`\\b(${MONTH_NAMES_SOURCE})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'gi');
+  for (const m of sanitized.matchAll(mdyMonthRegex)) {
     const monthNum = MONTH_NAME_TO_NUM[m[1].toLowerCase()];
     if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[2]), monthNum, Number(m[3]));
   }
@@ -112,12 +177,13 @@ export function extractAllExplicitTransactionDates(query: string): { dates: Extr
     if (!isValidYmd(c.year, c.month, c.day)) {
       return { dates: [], invalid: true };
     }
-    const before = query.slice(Math.max(0, c.index - 45), c.index);
+    const before = sanitized.slice(Math.max(0, c.index - 45), c.index);
     dates.push({
       date: formatDmy(c.day, c.month, c.year),
       ymd: c.year * 10000 + c.month * 100 + c.day,
       index: c.index,
-      hasEventRole: eventRolePrefixPattern.test(before)
+      hasEventRole: eventRolePrefixPattern.test(before),
+      clauseRole: classifyDateClauseRole(sanitized, c.index, c.end - c.index)
     });
   }
   return { dates };
@@ -127,7 +193,9 @@ export function extractExplicitTransactionDate(query: string): { date?: string; 
   const res = extractAllExplicitTransactionDates(query);
   if (res.invalid) return { invalid: true };
   if (res.dates.length === 0) return {};
-  const preferred = res.dates.find(d => d.hasEventRole) ?? res.dates[0];
+  const nonAdmin = res.dates.filter(d => d.clauseRole !== 'ADMIN');
+  const pool = nonAdmin.length > 0 ? nonAdmin : res.dates;
+  const preferred = pool.find(d => d.hasEventRole) ?? pool[0];
   return { date: preferred.date };
 }
 
@@ -152,26 +220,47 @@ export function resolveCashOrBankAccount(
 
 const PARTIAL_OR_SPLIT_SETTLEMENT_REGEX = /\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance\s+payment|half|quarter|third|portion|split|balance\s+(?:due|payable|receivable|remaining|owed|owing)|remainder\s+(?:due|payable|receivable)|remaining\s+(?:balance|amount|portion)|rest\s+(?:due|payable|receivable|later|next)|with\s+the\s+(?:balance|remainder|rest)\b|\d+(?:\.\d+)?%\s+(?:upfront|immediately|now|deposit|down|in\s+cash|by\s+bank))\b/i;
 const DELAYED_SETTLEMENT_CUE_REGEX = /\b(?:(?:a|\d+|one|two|three|four|six)\s+(?:days?|weeks?|months?|years?)\s+later|later\s+(?:on|in|by|that)|subsequently\s+(?:paid|settled|received|collected)|following\s+(?:week|month|quarter|year)|afterwards|deferred\s+(?:to|until|till))\b/i;
-const NON_COMPLETED_SETTLEMENT_REGEX = /\b(?:(?:did|does|do|has|have|had)\s+not\s+(?:yet\s+)?(?:pay|paid|settle|settled|receive|received|collect|collected)|(?:didn't|doesn't|don't|hasn't|haven't|hadn't)\s+(?:yet\s+)?(?:pay|paid|settle|settled|receive|received|collect|collected)|not\s+(?:yet\s+)?(?:pay|paid|settled|paying|settling|received|collected)|unpaid|yet\s+to\s+(?:pay|be\s+paid|settle|be\s+settled|receive|be\s+received)|will\s+(?:pay|settle|receive|be\s+(?:paid|settled|received))|(?:to|scheduled\s+to|expected\s+to)\s+be\s+(?:paid|settled|received)|payable\s+(?:(?:by|via|through)\s+[\w\s]{1,25}?\s+)?(?:in|within|next|after|on|by)|paid\s+(?:in|within|after)\s+\d+\s*(?:days?|weeks?|months?)|paid\s+next\s+(?:week|month|quarter|year)|deferred\s+(?:to|until|till))\b/i;
-const COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX = /\b(?:but\s+|and\s+|then\s+)?(?:pays?|paid|settle[ds]?|remit(?:s|ted)?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b[^.!?;]{0,80}?\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b|from\s+petty\s+cash|physical\s+cash|cash\s+on\s+hand|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer)\b/i;
+const IMMEDIATE_SETTLEMENT_TIMING_REGEX = /\b(?:(?:pays?|paid|settle[ds]?|settling|receiv(?:e|es|ed|ing)|collect(?:s|ed|ing)?)\s+(?:(?:the\s+)?(?:full\s+amount|payment|proceeds|in\s+full|it|them)\s+)?(?:immediately|upfront|at\s+once|on\s+the\s+spot|upon\s+delivery|right\s+away)|(?:immediately|upfront)\s+(?:pays?|paid|settle[ds]?|receiv(?:e|es|ed)|collect(?:s|ed)?))\b/i;
+const COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX = /\b(?:but\s+|and\s+|then\s+)?(?:pays?|paid|settle[ds]?|remit(?:s|ted)?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b[^.!?;]{0,80}?\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|from\s+petty\s+cash|physical\s+cash|cash\s+on\s+hand|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer)\b/i;
 
 function getSeparateLaterSettlementEvent(query: string):
   | { kind: 'SEPARATE_DATED'; recognitionDate: string; settlementDate: string }
   | { kind: 'DELAYED_DATE_MISSING' }
   | undefined {
   if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return undefined;
-  if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) return undefined;
+  if (!hasAffirmativeCompletedSettlement(query)) return undefined;
   if (!COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query)) return undefined;
   const dateInfo = extractAllExplicitTransactionDates(query);
   if (dateInfo.invalid) return undefined;
-  if (dateInfo.dates.length >= 2 && dateInfo.dates[1].ymd > dateInfo.dates[0].ymd) {
+
+  // Bind recognition date and settlement date to their respective clauses rather than text order.
+  const recDate = dateInfo.dates.find(d => d.clauseRole === 'RECOGNITION');
+  const setDate = dateInfo.dates.find(d => d.clauseRole === 'SETTLEMENT');
+
+  // Explicit immediate payment ("paid immediately") is NOT a later settlement even if
+  // an unrelated administrative date ("invoice was entered on ...") appears later.
+  if (IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query) && !setDate) {
+    return undefined;
+  }
+
+  if (recDate && setDate && setDate.ymd > recDate.ymd) {
     return {
       kind: 'SEPARATE_DATED',
-      recognitionDate: dateInfo.dates[0].date,
-      settlementDate: dateInfo.dates[1].date
+      recognitionDate: recDate.date,
+      settlementDate: setDate.date
     };
   }
-  if (DELAYED_SETTLEMENT_CUE_REGEX.test(query)) {
+  if (!recDate && !setDate) {
+    const nonAdmin = dateInfo.dates.filter(d => d.clauseRole !== 'ADMIN');
+    if (nonAdmin.length >= 2 && nonAdmin[1].ymd > nonAdmin[0].ymd && !IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query)) {
+      return {
+        kind: 'SEPARATE_DATED',
+        recognitionDate: nonAdmin[0].date,
+        settlementDate: nonAdmin[1].date
+      };
+    }
+  }
+  if (DELAYED_SETTLEMENT_CUE_REGEX.test(query) && !IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query)) {
     return { kind: 'DELAYED_DATE_MISSING' };
   }
   return undefined;
@@ -179,37 +268,32 @@ function getSeparateLaterSettlementEvent(query: string):
 
 function hasCompletedImmediateSettlement(query: string): boolean {
   if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return false;
+  if (!hasAffirmativeCompletedSettlement(query)) return false;
+  if (getSeparateLaterSettlementEvent(query)) return false;
   if (DELAYED_SETTLEMENT_CUE_REGEX.test(query)) return false;
-  if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) return false;
-  const dateInfo = extractAllExplicitTransactionDates(query);
-  if (dateInfo.dates.length >= 2 && dateInfo.dates[1].ymd > dateInfo.dates[0].ymd) {
-    return false;
-  }
-  if (/\b(?:pays?|paid|settle[ds]?|settling|receiv(?:e|es|ed|ing)|collect(?:s|ed|ing)?)\s+(?:(?:the\s+)?(?:full\s+amount|payment|proceeds|in\s+full|it|them)\s+)?(?:immediately|upfront|at\s+once|on\s+the\s+spot|upon\s+delivery|right\s+away)\b/i.test(query)) {
-    return true;
-  }
-  if (/\b(?:immediately|upfront)\s+(?:pays?|paid|settle[ds]?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b/i.test(query)) {
+  if (IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query)) {
     return true;
   }
   return COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query);
 }
 
+const SGD_AMOUNT_CAPTURE_SOURCE = '(?:\\bSGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
+
+function parseMatchedSgdCents(whole?: string, frac?: string, unit?: string): bigint | undefined {
+  if (!whole) return undefined;
+  const cents = parseExactAmountToCents(whole, frac, unit);
+  return cents !== undefined ? BigInt(cents) : undefined;
+}
+
 function getAllAmounts(query: string) {
   const sanitized = stripReferenceIdsAndNegatedAmounts(query);
   const results: Array<{ raw: string; index: number; whole: string; fraction: string; cents: bigint; amount: number }> = [];
-  for (const m of sanitized.matchAll(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:\s*(k|m|thousand|million))?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/gi)) {
+  const regex = new RegExp(SGD_AMOUNT_CAPTURE_SOURCE, 'gi');
+  for (const m of sanitized.matchAll(regex)) {
+    const cents = parseMatchedSgdCents(m[1], m[2], m[3]);
+    if (cents === undefined) continue;
     const whole = m[1].replace(/,/g, '');
     const rawFrac = m[2] || '';
-    const unit = m[3]?.toLowerCase();
-    const scaleDigits = unit === 'k' || unit === 'thousand' ? 3 : unit === 'm' || unit === 'million' ? 6 : 0;
-    const totalPrecision = 2 + scaleDigits;
-    if (rawFrac.length > totalPrecision) {
-      const overflow = rawFrac.slice(totalPrecision);
-      if (/[1-9]/.test(overflow)) continue;
-    }
-    const scaledFrac = rawFrac.slice(0, totalPrecision).padEnd(totalPrecision, '0');
-    const cents = BigInt(whole) * (10n ** BigInt(totalPrecision)) + BigInt(scaledFrac || '0');
-    if (cents <= 0n || cents > BigInt(Number.MAX_SAFE_INTEGER)) continue;
     results.push({
       raw: m[0],
       index: m.index ?? 0,
@@ -230,37 +314,33 @@ function amountCents(query: string): bigint | undefined {
 }
 
 function extractLoanRepaymentAmounts(query: string): { principalCents: bigint; interestCents: bigint } | undefined {
-  const pMatch = query.match(/\bprincipal\s+(?:of\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i)
-    || query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:of\s+)?principal\b/i);
-  const iMatch = query.match(/\binterest\s+(?:of\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i)
-    || query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:of\s+)?interest\b/i);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const pMatch = sanitized.match(new RegExp(`\\bprincipal\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
+    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+)?principal\\b`, 'i'));
+  const iMatch = sanitized.match(new RegExp(`\\binterest\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
+    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+)?interest\\b`, 'i'));
 
   if (!pMatch || !iMatch) return undefined;
-  const pWhole = pMatch[1].replace(/,/g, '');
-  const pFrac = (pMatch[2] || '').padEnd(2, '0');
-  const pCents = BigInt(pWhole) * 100n + BigInt(pFrac || '0');
+  const pCents = parseMatchedSgdCents(pMatch[1], pMatch[2], pMatch[3]);
+  const iCents = parseMatchedSgdCents(iMatch[1], iMatch[2], iMatch[3]);
 
-  const iWhole = iMatch[1].replace(/,/g, '');
-  const iFrac = (iMatch[2] || '').padEnd(2, '0');
-  const iCents = BigInt(iWhole) * 100n + BigInt(iFrac || '0');
-
-  if (pCents <= 0n || iCents <= 0n) return undefined;
+  if (!pCents || !iCents || pCents <= 0n || iCents <= 0n) return undefined;
   return { principalCents: pCents, interestCents: iCents };
 }
 
 function extractSaleAndCostAmounts(query: string): { saleCents: bigint; costCents: bigint } | undefined {
   const all = getAllAmounts(query);
   if (all.length !== 2) return undefined;
-  const costRegex = /\b(?:cost(?:\s+of\s+goods\s+sold)?|carrying\s+(?:cost|amount))\s+(?:is\s+|of\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i;
-  const costMatch = query.match(costRegex);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const costRegex = new RegExp(`\\b(?:cost(?:\\s+of\\s+goods\\s+sold)?|carrying\\s+(?:cost|amount))\\s+(?:is\\s+|of\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i');
+  const costMatch = sanitized.match(costRegex);
   if (!costMatch) return undefined;
 
-  const cWhole = costMatch[1].replace(/,/g, '');
-  const cFrac = (costMatch[2] || '').padEnd(2, '0');
-  const costCents = BigInt(cWhole) * 100n + BigInt(cFrac || '0');
+  const costCents = parseMatchedSgdCents(costMatch[1], costMatch[2], costMatch[3]);
+  if (!costCents || costCents <= 0n) return undefined;
 
   const saleItem = all.find(a => a.cents !== costCents) || all[0];
-  if (!saleItem || saleItem.cents <= 0n || costCents <= 0n) return undefined;
+  if (!saleItem || saleItem.cents <= 0n) return undefined;
 
   return { saleCents: saleItem.cents, costCents };
 }
@@ -268,15 +348,14 @@ function extractSaleAndCostAmounts(query: string): { saleCents: bigint; costCent
 function extractCustomerReceiptDiscountAmounts(query: string): { grossCents: bigint; discountCents: bigint; netCents: bigint } | undefined {
   const all = getAllAmounts(query);
   if (all.length < 2 || all.length > 3) return undefined;
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
 
-  const dMatch = query.match(/\b(?:discount(?:\s+allowed)?|rebate)\s+(?:of\s+|is\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i)
-    || query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:settlement\s+|cash\s+|early\s+payment\s+)?(?:discount|rebate)\b/i);
+  const dMatch = sanitized.match(new RegExp(`\\b(?:discount(?:\\s+allowed)?|rebate)\\s+(?:of\\s+|is\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
+    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:settlement\\s+|cash\\s+|early\\s+payment\\s+)?(?:discount|rebate)\\b`, 'i'));
   if (!dMatch) return undefined;
 
-  const dWhole = dMatch[1].replace(/,/g, '');
-  const dFrac = (dMatch[2] || '').padEnd(2, '0');
-  const discountCents = BigInt(dWhole) * 100n + BigInt(dFrac || '0');
-  if (discountCents <= 0n) return undefined;
+  const discountCents = parseMatchedSgdCents(dMatch[1], dMatch[2], dMatch[3]);
+  if (!discountCents || discountCents <= 0n) return undefined;
 
   if (all.length === 3) {
     const sorted = [...all].map(a => a.cents).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -299,22 +378,11 @@ function extractCustomerReceiptDiscountAmounts(query: string): { grossCents: big
     const otherItem = all.find(a => a.cents !== discountCents) || all[0];
     const otherCents = otherItem.cents;
 
-    const invMatch = query.match(/\b(?:invoice|receivable|outstanding(?:\s+invoice|\s+balance)?|gross(?:\s+invoice|\s+amount)?)\s+(?:of\s+|for\s+|was\s+|is\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
-    const recMatch = query.match(/\b(?:received|collected|paid|net(?:\s+receipt|\s+cash|\s+amount)?)\s+(?:of\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+    const invMatch = sanitized.match(new RegExp(`\\b(?:invoice|receivable|outstanding(?:\\s+invoice|\\s+balance)?|gross(?:\\s+invoice|\\s+amount)?)\\s+(?:of\\s+|for\\s+|was\\s+|is\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'));
+    const recMatch = sanitized.match(new RegExp(`\\b(?:received|collected|paid|net(?:\\s+receipt|\\s+cash|\\s+amount)?)\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'));
 
-    let invCents: bigint | undefined;
-    if (invMatch) {
-      const whole = invMatch[1].replace(/,/g, '');
-      const frac = (invMatch[2] || '').padEnd(2, '0');
-      invCents = BigInt(whole) * 100n + BigInt(frac || '0');
-    }
-
-    let recCents: bigint | undefined;
-    if (recMatch) {
-      const whole = recMatch[1].replace(/,/g, '');
-      const frac = (recMatch[2] || '').padEnd(2, '0');
-      recCents = BigInt(whole) * 100n + BigInt(frac || '0');
-    }
+    const invCents = invMatch ? parseMatchedSgdCents(invMatch[1], invMatch[2], invMatch[3]) : undefined;
+    const recCents = recMatch ? parseMatchedSgdCents(recMatch[1], recMatch[2], recMatch[3]) : undefined;
 
     let grossCents: bigint;
     let netCents: bigint;
@@ -342,15 +410,14 @@ function extractCustomerReceiptDiscountAmounts(query: string): { grossCents: big
 function extractSupplierPaymentDiscountAmounts(query: string): { grossCents: bigint; discountCents: bigint; netCents: bigint } | undefined {
   const all = getAllAmounts(query);
   if (all.length < 2 || all.length > 3) return undefined;
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
 
-  const dMatch = query.match(/\b(?:discount(?:\s+received)?|rebate)\s+(?:of\s+|is\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i)
-    || query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:settlement\s+|cash\s+|early\s+(?:payment|settlement)\s+)?(?:discount|rebate)\b/i);
+  const dMatch = sanitized.match(new RegExp(`\\b(?:discount(?:\\s+received)?|rebate)\\s+(?:of\\s+|is\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
+    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:settlement\\s+|cash\\s+|early\\s+(?:payment|settlement)\\s+)?(?:discount|rebate)\\b`, 'i'));
   if (!dMatch) return undefined;
 
-  const dWhole = dMatch[1].replace(/,/g, '');
-  const dFrac = (dMatch[2] || '').padEnd(2, '0');
-  const discountCents = BigInt(dWhole) * 100n + BigInt(dFrac || '0');
-  if (discountCents <= 0n) return undefined;
+  const discountCents = parseMatchedSgdCents(dMatch[1], dMatch[2], dMatch[3]);
+  if (!discountCents || discountCents <= 0n) return undefined;
 
   if (all.length === 3) {
     const sorted = [...all].map(a => a.cents).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -373,22 +440,11 @@ function extractSupplierPaymentDiscountAmounts(query: string): { grossCents: big
     const otherItem = all.find(a => a.cents !== discountCents) || all[0];
     const otherCents = otherItem.cents;
 
-    const invMatch = query.match(/\b(?:invoice|payable|payables|outstanding(?:\s+invoice|\s+balance|\s+payable)?|gross(?:\s+invoice|\s+payable|\s+amount)?|owed)\s+(?:of\s+|for\s+|was\s+|is\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
-    const paidMatch = query.match(/\b(?:paid|remitted|transferred|net(?:\s+payment|\s+cash|\s+amount)?)\s+(?:of\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+    const invMatch = sanitized.match(new RegExp(`\\b(?:invoice|payable|payables|outstanding(?:\\s+invoice|\\s+balance|\\s+payable)?|gross(?:\\s+invoice|\\s+payable|\\s+amount)?|owed)\\s+(?:of\\s+|for\\s+|was\\s+|is\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'));
+    const paidMatch = sanitized.match(new RegExp(`\\b(?:paid|remitted|transferred|net(?:\\s+payment|\\s+cash|\\s+amount)?)\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'));
 
-    let invCents: bigint | undefined;
-    if (invMatch) {
-      const whole = invMatch[1].replace(/,/g, '');
-      const frac = (invMatch[2] || '').padEnd(2, '0');
-      invCents = BigInt(whole) * 100n + BigInt(frac || '0');
-    }
-
-    let paidCents: bigint | undefined;
-    if (paidMatch) {
-      const whole = paidMatch[1].replace(/,/g, '');
-      const frac = (paidMatch[2] || '').padEnd(2, '0');
-      paidCents = BigInt(whole) * 100n + BigInt(frac || '0');
-    }
+    const invCents = invMatch ? parseMatchedSgdCents(invMatch[1], invMatch[2], invMatch[3]) : undefined;
+    const paidCents = paidMatch ? parseMatchedSgdCents(paidMatch[1], paidMatch[2], paidMatch[3]) : undefined;
 
     let grossCents: bigint;
     let netCents: bigint;
@@ -934,13 +990,20 @@ const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
   'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday',
   'thursday', 'friday', 'saturday', 'sunday', 'singapore', 'company', 'business',
-  'payroll', 'transfer', 'account', 'cheque', 'check', 'giro', 'paynow', 'cashier'
+  'payroll', 'transfer', 'account', 'cheque', 'check', 'giro', 'paynow', 'cashier',
+  'the', 'our', 'my', 'a', 'an', 'this', 'that', 'all', 'each', 'every', 'by', 'in',
+  'via', 'on', 'at', 'from', 'with', 'of', 'and', 'or', 'month', 'monthly', 'period',
+  'quarter', 'year', 'annual', 'salary', 'salaries', 'wage', 'wages', 'services',
+  'work', 'workforce', 'operations', 'office', 'petty', 'till', 'hand', 'online',
+  'settlement', 'payment', 'expense', 'expenses', 'pay', 'net', 'gross', 'current',
+  'prior', 'last', 'next', 'recent', 'regular', 'full', 'part', 'casual', 'temp',
+  'temporary', 'daily', 'weekly', 'hourly', 'general', 'admin', 'sales', 'support'
 ]);
 
 /**
- * Recognises an individually addressed monthly salary payment (e.g. "monthly salary
- * of SGD 5,000 to Alice" or "to Mr Tan") while preserving aggregate payroll ("to staff",
- * "staff salaries") and casual/daily wages.
+ * Recognises an individually addressed monthly salary payment regardless of casing
+ * (e.g. "monthly salary of SGD 5,000 to Alice", "to alice", "to ALICE", "to Mr Tan")
+ * while preserving aggregate payroll ("to staff", "staff salaries") and casual wages.
  */
 export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   if (!/\b(?:monthly\s+)?salary\b/i.test(query)) return false;
@@ -948,11 +1011,10 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   if (/\b(?:to|for)\s+(?:our|an?|the|this|one|individual)\s+(?:employee|worker|staff\s+member)\b/i.test(query)) {
     return true;
   }
-  const matches = query.matchAll(/\b(?:to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/g);
+  const matches = query.matchAll(/\b(?:to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?([a-z][a-z'-]+)\b/gi);
   for (const m of matches) {
-    const candidate = m[1].toLowerCase();
-    const tokens = candidate.split(/\s+/);
-    if (tokens.length > 0 && !tokens.some(t => NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(t))) {
+    const token = m[1].toLowerCase();
+    if (token.length >= 2 && !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(token)) {
       return true;
     }
   }
@@ -1841,8 +1903,6 @@ const officeEquipmentPurchasePatterns = [
 ];
 const officeEquipmentNoGstStatement = /\b(?:no\s+gst\s+(?:applies?|is\s+(?:applicable|charged|payable))|gst\s+(?:(?:does\s+not|doesn't|doesnt)\s+apply|(?:(?:is\s+not|isn't|isnt)\s+(?:applicable|charged|payable))))\b/i;
 const officeEquipmentPurchaseExclusions = /\b(?:partial(?:ly)?|deposit|instal(?:l)?ments?|financ\w*|loan|trade[-\s]?in|exchange|on\s+credit|credit\s+terms?|unpaid|payable|deferred\s+payment|remaining\s+(?:amount|balance)|pay\s+later)\b/i;
-const officeEquipmentBankPayment = /\b(?:from|using|via|through)\s+(?:(?:the|its|our)\s+)?(?:business\s+)?bank(?:\s+account|\s+transfer)?\b|\b(?:by|via)\s+(?:bank(?:\s+transfer)?|cheque|check|giro|paynow)\b/i;
-const officeEquipmentCashPayment = /\b(?:in|with|using|by|from)\s+(?:the\s+)?(?:physical\s+)?cash(?:\s+(?:till|drawer|register|box|on\s+hand))?\b|\bphysical\s+cash\b|\bcash\s+(?:on\s+hand|till|drawer|register)\b/i;
 const officeEquipmentNegatedPayment = /\b(?:do|does|did|will|can)\s+not\s+pay\b|\b(?:don't|doesn't|didn't|won't|can't)\s+pay\b|\bnot\s+(?:paid|paying)\b|\bunpaid\b/i;
 const officeEquipmentSpecializedContext = /\b(?:CPF|central\s+provident\s+fund|payroll|salary|salaries|wages?|bonus|employee|employer|lease|leasing|tenancy|rental|share(?:s|holder)?|investment|invested|dividend|FVTPL|FVOCI|forex|foreign\s+exchange|FX|bond|GST)\b/i;
 const officeEquipmentConflictingGstContext = /\b(?:gst|goods\s+and\s+services\s+tax|input\s+tax|output\s+tax|taxable|exempt|zero[ -]?rated|out[ -]of[ -]scope|tax\s+invoice|invoic\w*|registration\s+threshold|taxable\s+turnover|reverse\s+charge)\b/i;
@@ -1850,11 +1910,10 @@ const officeEquipmentPurchaseCandidate = (query: string): boolean =>
   officeEquipmentPurchasePatterns.slice(0, 5).every(pattern => pattern.test(query));
 
 const isSimpleOfficeEquipmentPurchase = (query: string): boolean => {
-  const hasBankPayment = officeEquipmentBankPayment.test(query);
-  const hasCashPayment = officeEquipmentCashPayment.test(query);
+  const rail = resolveCashOrBankAccount(query, 'missing');
   const remainingAfterNoGstStatement = query.replace(officeEquipmentNoGstStatement, ' ');
   return officeEquipmentPurchasePatterns.every(pattern => pattern.test(query)) &&
-    hasBankPayment !== hasCashPayment &&
+    Boolean(rail.account || rail.conflict) &&
     !officeEquipmentPurchaseExclusions.test(query) &&
     !officeEquipmentNegatedPayment.test(query) &&
     !officeEquipmentSpecializedContext.test(remainingAfterNoGstStatement) &&
@@ -1983,7 +2042,7 @@ const templates: Template[] = [
       /\b(?:invoice|payable|payables|balance|owed|owing|account|bill)\b/i
     ],
     accounts: q => {
-      if (NON_COMPLETED_SETTLEMENT_REGEX.test(q)) {
+      if (!hasAffirmativeCompletedSettlement(q)) {
         return {
           debit: liability('Trade Payables', '2000'),
           missing: [need('settlementStatus', 'Completed settlement confirmation', 'Has this supplier payment actually been made, or is payment pending or scheduled for a future date?')]
@@ -2445,7 +2504,7 @@ const templates: Template[] = [
     id: 'CUSTOMER_RECEIPT', title: 'Receipt of outstanding customer invoice',
     patterns: [/\b(?:receipt|received|receives|receiving|receive|collect|collected|settle|settled|settles|settling|settlement|settlements|paid)\b/i, /\b(?:customer|client)\b/i, /\b(?:invoice|receivable|outstanding)\b/i],
     accounts: q => {
-      if (NON_COMPLETED_SETTLEMENT_REGEX.test(q)) {
+      if (!hasAffirmativeCompletedSettlement(q)) {
         return {
           credit: receivable(),
           missing: [need('settlementStatus', 'Completed receipt confirmation', 'Has the customer payment actually been received, or is receipt pending or scheduled for a future date?')]
@@ -2564,7 +2623,13 @@ const templates: Template[] = [
     id: 'CASH_SALE', title: 'Cash sale',
     patterns: [/\b(?:sold|sell|sells|selling|sale|sales)\b/i, /\b(?:goods|products|services|merchandise|inventory)\b/i, /\b(?:cash sale|for cash|cash payment|paid in cash|received cash|paynow|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash)\b/i],
     accounts: query => {
-      if (NON_COMPLETED_SETTLEMENT_REGEX.test(query)) {
+      if (
+        /\b(?:deferred|unpaid|not\s+(?:yet\s+)?(?:paid|received|put|kept|placed)|has\s+not\s+been|did\s+not|didn't|never|will\s+(?:[\w'-]+\s+){0,2}(?:pay|settle|put|keep|receive)|payable\s+later|scheduled\s+for\s+(?:payment|settlement))\b/i.test(query) ||
+        (
+          !hasAffirmativeCompletedSettlement(query) &&
+          !/\b(?:cash\s+sale|for\s+cash|paynow|(?:put|kept|placed)\s+(?:[\w'-]+\s+){0,4}(?:in|into)\s+(?:the|our|a|my|business)?\s*(?:cash\s+)?(?:till|register|drawer|box))\b/i.test(query)
+        )
+      ) {
         return {
           credit: revenue(),
           missing: [need('settlementStatus', 'Receipt status', 'Has the customer payment already been received, or is it deferred / receivable later?')]
@@ -2960,11 +3025,17 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const saleAmount = Number(saleAndCost.saleCents) / 100;
     const costAmount = Number(saleAndCost.costCents) / 100;
     const rationale = template.rationale;
+    const laterSaleSettlement = template.id === 'CREDIT_SALE' ? getSeparateLaterSettlementEvent(query) : undefined;
+    const saleRecognitionDate = laterSaleSettlement?.kind === 'SEPARATE_DATED'
+      ? laterSaleSettlement.recognitionDate
+      : eventDate;
+    const recognitionTxId = `tx-${template.id.toLowerCase()}-recognition`;
 
     const directGroups: JournalEntryGroup[] = isComplete ? [
       {
         id: 'basic-' + template.id.toLowerCase(),
-        eventDate,
+        transactionId: recognitionTxId,
+        eventDate: saleRecognitionDate,
         title: template.title,
         summary: template.title + ' — SGD ' + saleAmount.toFixed(2),
         lines: [
@@ -2996,7 +3067,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       },
       {
         id: 'basic-' + template.id.toLowerCase() + '-cost',
-        eventDate,
+        eventDate: saleRecognitionDate,
         title: 'Cost of goods sold',
         summary: 'Cost of goods sold — SGD ' + costAmount.toFixed(2),
         lines: [
@@ -3027,6 +3098,45 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
         authorityStatus: 'DETERMINISTIC'
       }
     ] : [];
+
+    if (isComplete && laterSaleSettlement?.kind === 'SEPARATE_DATED') {
+      const settlementAccount = resolveCashOrBankAccount(query, 'bank').account ?? bank();
+      const settlementRationale = `Subsequent collection of Trade Receivables into ${settlementAccount.name} on ${laterSaleSettlement.settlementDate}.`;
+      directGroups.push({
+        id: 'basic-' + template.id.toLowerCase() + '-settlement',
+        transactionId: `tx-${template.id.toLowerCase()}-settlement`,
+        targetTransactionId: recognitionTxId,
+        eventDate: laterSaleSettlement.settlementDate,
+        title: 'Settlement of customer receivable',
+        summary: `Settlement of customer receivable — SGD ${saleAmount.toFixed(2)}`,
+        lines: [
+          {
+            id: 'basic-set-debit',
+            accountCode: settlementAccount.code,
+            accountName: settlementAccount.name,
+            category: settlementAccount.category,
+            debit: saleAmount,
+            credit: 0,
+            lineExplanation: settlementRationale
+          },
+          {
+            id: 'basic-set-credit',
+            accountCode: receivable().code,
+            accountName: receivable().name,
+            category: receivable().category,
+            debit: 0,
+            credit: saleAmount,
+            lineExplanation: settlementRationale
+          }
+        ],
+        totalDebit: saleAmount,
+        totalCredit: saleAmount,
+        isBalanced: true,
+        citations: [],
+        rationalePoints: [settlementRationale],
+        authorityStatus: 'DETERMINISTIC'
+      });
+    }
 
     return {
       scenarioType: 'BASIC_BOOKKEEPING',
@@ -3770,13 +3880,16 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const settlementAccount = resolveCashOrBankAccount(query, 'bank').account ?? bank();
     const isPurchase = template.id === 'INVENTORY_PURCHASE_ON_CREDIT';
     const recognitionTitle = isPurchase ? 'Inventory purchased on supplier credit' : 'Credit sale';
-    const settlementTitle = isPurchase ? 'Settlement of supplier payable' : 'Receipt of outstanding customer invoice';
+    const settlementTitle = isPurchase ? 'Settlement of supplier payable' : 'Settlement of customer receivable';
     const settlementRationale = isPurchase
       ? `Subsequent settlement of Trade Payables from ${settlementAccount.name} on ${laterSettlement.settlementDate}.`
       : `Subsequent collection of Trade Receivables into ${settlementAccount.name} on ${laterSettlement.settlementDate}.`;
+    const recognitionTxId = `tx-${template.id.toLowerCase()}-recognition`;
+    const settlementTxId = `tx-${template.id.toLowerCase()}-settlement`;
 
     const recognitionGroup: JournalEntryGroup = {
       id: 'basic-' + template.id.toLowerCase() + '-recognition',
+      transactionId: recognitionTxId,
       eventDate: laterSettlement.recognitionDate,
       title: recognitionTitle,
       summary: `${recognitionTitle} — SGD ${amount.toFixed(2)}`,
@@ -3812,6 +3925,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const settlementCredit = isPurchase ? settlementAccount : receivable();
     const settlementGroup: JournalEntryGroup = {
       id: 'basic-' + template.id.toLowerCase() + '-settlement',
+      transactionId: settlementTxId,
+      targetTransactionId: recognitionTxId,
       eventDate: laterSettlement.settlementDate,
       title: settlementTitle,
       summary: `${settlementTitle} — SGD ${amount.toFixed(2)}`,
@@ -3843,6 +3958,36 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       authorityStatus: 'DETERMINISTIC'
     };
 
+    const linkedActualEvents = [
+      {
+        id: recognitionGroup.id,
+        transactionId: recognitionTxId,
+        type: 'initial_transaction' as const,
+        description: recognitionTitle,
+        amount,
+        currency: 'SGD',
+        affectedAccounts: recognitionGroup.lines.map(l => l.accountName),
+        journalLines: recognitionGroup.lines,
+        isHypothetical: false,
+        timestamp: laterSettlement.recognitionDate,
+        eventDate: laterSettlement.recognitionDate
+      },
+      {
+        id: settlementGroup.id,
+        transactionId: settlementTxId,
+        targetTransactionId: recognitionTxId,
+        type: 'settlement' as const,
+        description: settlementTitle,
+        amount,
+        currency: 'SGD',
+        affectedAccounts: settlementGroup.lines.map(l => l.accountName),
+        journalLines: settlementGroup.lines,
+        isHypothetical: false,
+        timestamp: laterSettlement.settlementDate,
+        eventDate: laterSettlement.settlementDate
+      }
+    ];
+
     return {
       scenarioType: 'BASIC_BOOKKEEPING',
       authorityStatus: 'DETERMINISTIC',
@@ -3855,6 +4000,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       amount,
       accountingTreatmentSummary: `${rationale} ${settlementRationale}`,
       directGroups: [recognitionGroup, settlementGroup],
+      actualEvents: linkedActualEvents,
+      accountingEvents: linkedActualEvents,
       isComplete: true,
       missingFields: []
     };
@@ -3950,10 +4097,26 @@ export function resolveBasicOwnerDrawingsFollowUp(
       }
     }
     const isAmendmentQuery = /\b(?:i\s+mean|actually|correction|correct(?:ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but|(?:change|update|amend|revise)\s+(?:the\s+)?(?:transaction\s+)?(?:date|payment\s+method|account|cash|bank|amount))\b/i.test(query);
-    const isHypotheticalAmendment = /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead)\b/i.test(query);
+    const isHypotheticalAmendment = /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be)\b|^\s*if\b/i.test(query);
+    const isFutureDeferredAmendment = !isHypotheticalAmendment && /\b(?:will\s+be|next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?))\b/i.test(query);
     if (currentScenario.isComplete && (isAmendmentQuery || isHypotheticalAmendment) && currentScenario.directGroups?.length === 1) {
+      const priorCommittedSnapshot = currentScenario.committedDirectGroups?.length
+        ? currentScenario.committedDirectGroups
+        : currentScenario.directGroups;
+      if (isFutureDeferredAmendment) {
+        return {
+          ...currentScenario,
+          rawQuery: query,
+          directGroups: [],
+          committedDirectGroups: priorCommittedSnapshot,
+          isComplete: false,
+          authorityStatus: 'CONDITIONAL',
+          missingFields: [need('amendmentValue', 'Confirmed historical correction', 'This appears to describe a future or conditional change rather than a correction to the historical transaction. Please confirm if you want to amend the recorded entry and state the replacement value.')]
+        };
+      }
+
       const targetText = query.replace(
-        /\b(?:instead\s+of|rather\s+than|not)\s+([^.!?;,]+?)(?=[.!?;,]|\b(?:but|it\s+(?:was|is)|they\s+(?:were|are)|and\s+(?:was|were|is|are|keep|kept|paid|received|put|deposited))\b|$)/gi,
+        /\b(?:instead\s+of|rather\s+than|(?:was|were|is|are|did|do|does|has|have|had)\s+not|(?:wasn't|weren't|isn't|aren't|didn't|doesn't|don't|hasn't|haven't|hadn't)|never|not)\s+([^.!?;,]+?)(?=[.!?;,]|\b(?:but|it\s+(?:was|is)|they\s+(?:were|are)|and\s+(?:was|were|is|are|keep|kept|paid|received|put|deposited))\b|$)/gi,
         ' '
       );
 
@@ -3963,6 +4126,7 @@ export function resolveBasicOwnerDrawingsFollowUp(
           ...currentScenario,
           rawQuery: query,
           directGroups: [],
+          committedDirectGroups: priorCommittedSnapshot,
           isComplete: false,
           authorityStatus: 'CONDITIONAL',
           missingFields: [need('eventDate', 'Valid transaction date', 'Please provide a valid calendar date in DD/MM/YYYY format.')]
@@ -3988,6 +4152,7 @@ export function resolveBasicOwnerDrawingsFollowUp(
           ...currentScenario,
           rawQuery: query,
           directGroups: [],
+          committedDirectGroups: priorCommittedSnapshot,
           isComplete: false,
           authorityStatus: 'CONDITIONAL',
           missingFields: [need('amendmentValue', 'Replacement value', 'Multiple or conflicting replacement values were mentioned. Please state a single corrected date, amount, or payment account.')]
@@ -4000,6 +4165,7 @@ export function resolveBasicOwnerDrawingsFollowUp(
             ...currentScenario,
             rawQuery: query,
             directGroups: [],
+            committedDirectGroups: priorCommittedSnapshot,
             isComplete: false,
             authorityStatus: 'CONDITIONAL',
             missingFields: [need('amendmentValue', 'Replacement value', 'I recognised a correction, but no unique affirmative replacement date, amount, or payment account was provided. What should the corrected value be?')]

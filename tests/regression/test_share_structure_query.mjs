@@ -38,4 +38,39 @@ assert.equal(nonFixture.messageText.includes('800 units'), false, 'Must not hard
 assert.equal(nonFixture.scenarioState.shareTransferAnalysis.notes.some(n => n.includes('Stated 49% control conflicts')), true);
 assert.equal(nonFixture.scenarioState.shareTransferAnalysis.notes.some(n => n.includes('Stated 75%')), false);
 
+// R3-F11a: Follow-up trade recomputes afterPercent from established total issued shares instead of reusing stale percentages
+const nonFixtureFollowUp = answerShareStructureQuery(
+  "company A then trade 50 units of company C's share for 25 units of company B's share",
+  nonFixture.scenarioState
+);
+assert.ok(nonFixtureFollowUp);
+assert.match(nonFixtureFollowUp.messageText, /Follow-up Applied/);
+const followRowB = nonFixtureFollowUp.scenarioState.shareTransferAnalysis.rows.find(row => row.company === 'Company B');
+const followRowC = nonFixtureFollowUp.scenarioState.shareTransferAnalysis.rows.find(row => row.company === 'Company C');
+assert.equal(followRowB.afterShares, 500);
+assert.ok(Math.abs(followRowB.afterPercent - 50.0) < 0.01, `Expected 50.00% for Company B (500/1000), got ${followRowB.afterPercent}`);
+assert.equal(followRowC.afterShares, 110);
+assert.ok(Math.abs(followRowC.afterPercent - 27.5) < 0.01, `Expected 27.50% for Company C (110/400), got ${followRowC.afterPercent}`);
+assert.equal(
+  nonFixtureFollowUp.scenarioState.shareTransferAnalysis.notes.some(n => n.includes('Company C 27.50%') && n.includes('Company B 50.00%')),
+  true,
+  'R3-F11a: follow-up notes must report updated percentages 27.50% and 50.00%'
+);
+
+// R3-F11b: Cross-holder mismatch (Company A holds B, Company D holds C, Company A trades C for B) must fail closed
+const crossHolder = answerShareStructureQuery(
+  "company A holds 40%, 400 units of company B's share; company D holds 50%, 200 units of company C's share; company A trade 40 units of company C's share for 75 units of company B's share"
+);
+assert.ok(crossHolder);
+assert.equal(crossHolder.scenarioState.isComplete, false, 'R3-F11b: cross-holder share trade must not complete');
+assert.equal(crossHolder.scenarioState.missingFields.some(f => f.fieldKey === 'shareholderIdentity'), true);
+const crossRowB = crossHolder.scenarioState.shareTransferAnalysis.rows.find(r => r.company === 'Company B');
+const crossRowC = crossHolder.scenarioState.shareTransferAnalysis.rows.find(r => r.company === 'Company C');
+assert.equal(crossRowB.holder, 'Company A');
+assert.equal(crossRowB.afterShares, 400, 'R3-F11b: Company A B-shares must remain unmutated at 400');
+assert.equal(crossRowC.holder, 'Company D', 'R3-F11b: Company C shares must remain attributed to Company D, not reassigned to Company A');
+assert.equal(crossRowC.afterShares, 200, 'R3-F11b: Company D C-shares must remain unmutated at 200');
+assert.match(crossHolder.messageText, /Company A/);
+assert.match(crossHolder.messageText, /Company D/);
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

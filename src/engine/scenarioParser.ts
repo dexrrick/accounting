@@ -972,7 +972,34 @@ async function parseAccountingQueryCore(
   let hasOpenBalanceFollowUpSettlement = false;
   if (currentScenario && !isForeignEquityInvestmentQuery(query)) {
     const activeConvContext = extractAccountingContext(currentScenario);
-    if (activeConvContext.outstandingBalances.length > 0) {
+    const openBalances = activeConvContext.outstandingBalances.filter(b => b.remainingAmount > 0);
+    const settledBalances = activeConvContext.outstandingBalances.filter(b => b.settledAmount > 0 && b.remainingAmount === 0);
+    if (
+      openBalances.length === 0 &&
+      settledBalances.length > 0 &&
+      hasAffirmativeCompletedSettlement(query) &&
+      /\b(?:remaining|above|that|this|the)\b[^.!?;]{0,50}\b(?:supplier\s+payable|customer\s+receivable|trade\s+payable|trade\s+receivable|payable|receivable|balance|invoice|owed|owing)\b/i.test(query)
+    ) {
+      const priorCommitted = currentScenario.committedDirectGroups?.length
+        ? currentScenario.committedDirectGroups
+        : currentScenario.directGroups;
+      return {
+        ...currentScenario,
+        rawQuery: query,
+        directGroups: [],
+        committedDirectGroups: priorCommitted,
+        projectedGroups: undefined,
+        isComplete: false,
+        authorityStatus: 'CONDITIONAL',
+        missingFields: [{
+          fieldKey: 'openBalance',
+          fieldName: 'Open balance confirmation',
+          prompt: 'The prior payable or receivable balance has already been settled in full (remaining balance is SGD 0.00). Please confirm if this payment or receipt relates to a separate new transaction.',
+          whyNeeded: 'An already-settled balance cannot be settled a second time.'
+        }]
+      };
+    }
+    if (openBalances.length > 0) {
       const followUpCheck = defaultTransactionUnderstandingService.understandTransactionSync(
         query,
         functionalCurrency,
@@ -4526,19 +4553,38 @@ async function parseAccountingQueryCore(
     const unit = match?.[2]?.toLowerCase();
     if (unit === 'k' || unit === 'thousand') amount = (amount || 0) * 1000;
     if (unit === 'm' || unit === 'million') amount = (amount || 0) * 1000000;
-    const paidImmediately = /\b(paid|cash|bank transfer|paid by bank)\b/i.test(equipmentClause);
+    const equipRail = resolveCashOrBankAccount(equipmentClause, 'missing');
+    const paidImmediately = Boolean(equipRail.account || equipRail.conflict || /\b(paid|cash|bank transfer|paid by bank)\b/i.test(equipmentClause));
+    if (equipRail.conflict) {
+      return {
+        scenarioType: 'BUSINESS_EQUIPMENT_ACQUISITION', authorityStatus: 'CONDITIONAL', queryIntent: 'HYBRID', primaryDomain: 'IRAS_TAX', rawQuery: query,
+        transactionTitle: 'Business Equipment Acquisition', functionalCurrency, transactionCurrency: functionalCurrency, amount,
+        accountingTreatmentSummary: 'Both physical cash and bank transfer were mentioned for this equipment acquisition. Confirm the payment account or exact split before posting.',
+        singaporeTaxTreatmentSummary: 'The acquisition is capital expenditure, not an immediate Section 14 revenue-expense deduction. Review eligibility for capital allowances under Sections 19 and 19A instead of claiming accounting depreciation.',
+        uncertaintyDisclaimer: 'Confirm whether the quoted amount is GST-exclusive, whether the supplier is GST-registered, and how payment was settled.',
+        directGroups: [],
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'paymentMethod',
+          fieldName: 'Cash or bank account split',
+          prompt: 'Both cash and bank transfer were mentioned. Please confirm whether the equipment was paid from a bank account or in cash, or state the exact split amount for each.',
+          whyNeeded: 'An equipment acquisition cannot credit both Cash and Cash at Bank without rail-specific amounts.'
+        }]
+      };
+    }
     const complete = Boolean(amount && amount > 0);
-    const creditAccount = paidImmediately ? 'Cash at Bank' : 'Trade Payables';
+    const creditAccount = paidImmediately ? (equipRail.account?.name || 'Cash at Bank') : 'Trade Payables';
+    const creditAccountCode = paidImmediately ? (equipRail.account?.code || '1010') : '2000';
     return {
       scenarioType: 'BUSINESS_EQUIPMENT_ACQUISITION', authorityStatus: complete ? 'CONDITIONAL' : 'CONDITIONAL', queryIntent: 'HYBRID', primaryDomain: 'IRAS_TAX', rawQuery: query,
       transactionTitle: 'Business Equipment Acquisition', functionalCurrency, transactionCurrency: functionalCurrency, amount,
-      accountingTreatmentSummary: `Recognise the equipment as property, plant and equipment at cost. ${paidImmediately ? 'The stated payment is credited to bank.' : 'As payment timing was not stated, this entry assumes the supplier invoice remains payable.'}`,
+      accountingTreatmentSummary: `Recognise the equipment as property, plant and equipment at cost. ${paidImmediately ? `The stated payment is credited to ${creditAccount}.` : 'As payment timing was not stated, this entry assumes the supplier invoice remains payable.'}`,
       singaporeTaxTreatmentSummary: 'The acquisition is capital expenditure, not an immediate Section 14 revenue-expense deduction. Review eligibility for capital allowances under Sections 19 and 19A instead of claiming accounting depreciation.',
       uncertaintyDisclaimer: 'Confirm whether the quoted amount is GST-exclusive, whether the supplier is GST-registered, and whether the equipment has been paid. Input GST and capital-allowance eligibility depend on those facts.',
       assumptions: paidImmediately ? [] : [{ id: 'equipment-payment-status', field: 'payment timing', assumedValue: 'Unpaid supplier invoice', basisOrRationale: 'The query says the cost was incurred but does not state that it was paid.', materiality: 'HIGH', userClarificationPrompt: 'Was the equipment paid immediately, or is it still payable to the supplier?' }],
       directGroups: complete ? [{ id: 'grp-business-equipment', eventDate: formatSingaporeDate(new Date()), title: 'Business Equipment Acquisition', summary: `Capitalise equipment of ${functionalCurrency} ${amount!.toLocaleString()}`, totalDebit: amount!, totalCredit: amount!, isBalanced: true, authorityStatus: 'CONDITIONAL', citations: [convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC15_PROHIBITED_DEDUCTIONS), convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC19_19A_CAPITAL_ALLOWANCES)], rationalePoints: ['Equipment with enduring business use is capitalised under SFRS(I); tax relief is considered through capital allowances rather than a direct expense deduction.'], lines: [
         { id: 'dr-equipment', accountCode: '1500', accountName: 'Property, Plant and Equipment — Equipment', category: 'ASSET', debit: amount!, credit: 0, lineExplanation: 'Capitalise the business equipment at cost.' },
-        { id: paidImmediately ? 'cr-bank' : 'cr-payable', accountCode: paidImmediately ? '1010' : '2000', accountName: creditAccount, category: paidImmediately ? 'ASSET' : 'LIABILITY', debit: 0, credit: amount!, lineExplanation: paidImmediately ? 'Immediate payment for the equipment.' : 'Supplier invoice assumed unpaid pending confirmation.', ...(paidImmediately ? {} : { assumptionId: 'equipment-payment-status', assumptionMateriality: 'HIGH' as const }) }
+        { id: paidImmediately ? (creditAccountCode === '1000' ? 'cr-cash' : 'cr-bank') : 'cr-payable', accountCode: creditAccountCode, accountName: creditAccount, category: paidImmediately ? 'ASSET' : 'LIABILITY', debit: 0, credit: amount!, lineExplanation: paidImmediately ? 'Immediate payment for the equipment.' : 'Supplier invoice assumed unpaid pending confirmation.', ...(paidImmediately ? {} : { assumptionId: 'equipment-payment-status', assumptionMateriality: 'HIGH' as const }) }
       ] }] : [],
       isComplete: complete, missingFields: complete ? [] : [{ fieldKey: 'amount', fieldName: 'Equipment cost', prompt: 'What is the equipment cost?', whyNeeded: 'The acquisition journal cannot be measured without the cost.' }]
     };

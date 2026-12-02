@@ -1201,6 +1201,454 @@ async function withMockedFetch(handler, fn) {
   );
   assert.equal(recallRes.scenarioState.directGroups?.length, 1, 'R2-F9c: "Show the journal entry" must recall valid multi-turn AI_PROPOSED journal');
   assert.equal(recallRes.scenarioState.directGroups[0].authorityStatus, 'AI_PROPOSED');
+
+  // -------------------------------------------------------------------------
+  // 9. External Review Round-3 Regressions (Findings 1–10)
+  // -------------------------------------------------------------------------
+
+  // R3-F1a: Completed two-date inventory credit purchase leaves zero open balance and blocks duplicate settlement
+  const twoDatePurchaseParsed = await parseAccountingQuery(
+    'On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms and paid by bank transfer a month later on 01/11/2026.',
+    null
+  );
+  const committedTwoDatePurchase = updateCommittedJournalScenario(null, twoDatePurchaseParsed, 'SFRS_I');
+  assert.ok(committedTwoDatePurchase);
+  assert.equal(committedTwoDatePurchase.directGroups.length, 2);
+  assert.ok(committedTwoDatePurchase.directGroups[0].transactionId, 'R3-F1a: recognition group must carry transactionId');
+  assert.equal(
+    committedTwoDatePurchase.directGroups[1].targetTransactionId,
+    committedTwoDatePurchase.directGroups[0].transactionId,
+    'R3-F1a: settlement group must link targetTransactionId to recognition group'
+  );
+  const ctxTwoDatePurchase = extractAccountingContext(committedTwoDatePurchase);
+  assert.equal(
+    ctxTwoDatePurchase.outstandingBalances.every(b => b.remainingAmount === 0),
+    true,
+    'R3-F1a: replayed two-date purchase must leave zero outstanding payable'
+  );
+  const dupPayParsed = await parseAccountingQuery(
+    'We paid SGD 1,800 of the remaining supplier payable balance by bank transfer.',
+    committedTwoDatePurchase
+  );
+  assert.equal(dupPayParsed.isComplete, false, 'R3-F1a: duplicate settlement on already-settled two-date purchase must be blocked');
+  assert.equal(dupPayParsed.missingFields.some(f => f.fieldKey === 'openBalance'), true, 'R3-F1a: must ask for openBalance clarification');
+  assert.equal(dupPayParsed.directGroups?.length ?? 0, 0, 'R3-F1a: must not emit duplicate bank credit');
+  assert.equal(
+    updateCommittedJournalScenario(committedTwoDatePurchase, dupPayParsed, 'SFRS_I'),
+    committedTwoDatePurchase,
+    'R3-F1a: committed journal state must remain untouched on duplicate settlement attempt'
+  );
+
+  // R3-F1b: Completed two-date credit sale leaves zero open balance and blocks duplicate receipt
+  const twoDateSaleParsed = await parseAccountingQuery(
+    'On 01/10/2026 we sold goods for SGD 1,800 to a customer on 30-day credit terms and received payment by bank transfer a month later on 01/11/2026.',
+    null
+  );
+  const committedTwoDateSale = updateCommittedJournalScenario(null, twoDateSaleParsed, 'SFRS_I');
+  assert.ok(committedTwoDateSale);
+  assert.equal(committedTwoDateSale.directGroups.length, 2);
+  const ctxTwoDateSale = extractAccountingContext(committedTwoDateSale);
+  assert.equal(
+    ctxTwoDateSale.outstandingBalances.every(b => b.remainingAmount === 0),
+    true,
+    'R3-F1b: replayed two-date credit sale must leave zero outstanding receivable'
+  );
+  const dupReceiptParsed = await parseAccountingQuery(
+    'We received SGD 1,800 of the remaining customer receivable balance by bank transfer.',
+    committedTwoDateSale
+  );
+  assert.equal(dupReceiptParsed.isComplete, false, 'R3-F1b: duplicate receipt on already-settled two-date credit sale must be blocked');
+  assert.equal(dupReceiptParsed.missingFields.some(f => f.fieldKey === 'openBalance'), true);
+  assert.equal(dupReceiptParsed.directGroups?.length ?? 0, 0);
+
+  // R3-F2a: Immediate bank settlement + later administrative invoice entry date must NOT book a November settlement
+  const adminInvoiceDatePurchase = matchBasicTransaction(
+    'On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms and paid immediately by bank transfer. The supplier invoice was entered on 01/11/2026.'
+  );
+  assert.equal(adminInvoiceDatePurchase?.isComplete, true, 'R3-F2a: immediate purchase with later invoice-entry admin date must complete');
+  assert.equal(adminInvoiceDatePurchase?.directGroups?.length, 1, 'R3-F2a: must emit a single immediate-settlement group, not a November settlement');
+  assert.equal(adminInvoiceDatePurchase.directGroups[0].eventDate, '01/10/2026');
+  assert.deepEqual(adminInvoiceDatePurchase.directGroups[0].lines.map(l => [l.accountName, l.debit, l.credit]), [
+    ['Inventory', 1800, 0],
+    ['Cash at Bank', 0, 1800]
+  ]);
+
+  // R3-F2b: Settlement-first prose order binds recognition date (01/10) and settlement date (01/11) by event clause
+  const receiptFirstSale = matchBasicTransaction(
+    'On 01/11/2026 we received bank payment from a customer for goods we sold for SGD 1,800 on 30-day credit terms on 01/10/2026.'
+  );
+  assert.equal(receiptFirstSale?.isComplete, true, 'R3-F2b: settlement-first credit sale must complete');
+  assert.equal(receiptFirstSale?.directGroups?.length, 2, 'R3-F2b: must preserve both recognition and later receipt groups');
+  assert.equal(receiptFirstSale.directGroups[0].eventDate, '01/10/2026');
+  assert.deepEqual(receiptFirstSale.directGroups[0].lines.map(l => [l.accountName, l.debit, l.credit]), [
+    ['Trade Receivables', 1800, 0],
+    ['Revenue', 0, 1800]
+  ]);
+  assert.equal(receiptFirstSale.directGroups[1].eventDate, '01/11/2026');
+  assert.deepEqual(receiptFirstSale.directGroups[1].lines.map(l => [l.accountName, l.debit, l.credit]), [
+    ['Cash at Bank', 1800, 0],
+    ['Trade Receivables', 0, 1800]
+  ]);
+
+  // R3-F2c: Two-date credit sale WITH carrying cost preserves revenue, COGS, AND linked later receipt (zero open balance)
+  const twoDateSaleWithCogs = await parseAccountingQuery(
+    'On 01/10/2026 we sold goods for SGD 1,800 with carrying cost of SGD 1,200 to a customer on 30-day credit terms and received payment by bank transfer a month later on 01/11/2026.',
+    null
+  );
+  assert.equal(twoDateSaleWithCogs.isComplete, true, 'R3-F2c: two-date credit sale with COGS must complete');
+  assert.equal(twoDateSaleWithCogs.directGroups?.length, 3, 'R3-F2c: must emit sale (01/10), COGS (01/10), and linked receipt (01/11)');
+  assert.equal(twoDateSaleWithCogs.directGroups[0].eventDate, '01/10/2026');
+  assert.equal(twoDateSaleWithCogs.directGroups[1].eventDate, '01/10/2026');
+  assert.deepEqual(twoDateSaleWithCogs.directGroups[1].lines.map(l => [l.accountName, l.debit, l.credit]), [
+    ['Cost of Goods Sold', 1200, 0],
+    ['Inventory', 0, 1200]
+  ]);
+  assert.equal(twoDateSaleWithCogs.directGroups[2].eventDate, '01/11/2026');
+  assert.equal(
+    twoDateSaleWithCogs.directGroups[2].targetTransactionId,
+    twoDateSaleWithCogs.directGroups[0].transactionId,
+    'R3-F2c: COGS branch receipt group must link to sale transactionId'
+  );
+  const committedSaleCogs = updateCommittedJournalScenario(null, twoDateSaleWithCogs, 'SFRS_I');
+  const ctxSaleCogs = extractAccountingContext(committedSaleCogs);
+  assert.equal(
+    ctxSaleCogs.outstandingBalances.every(b => b.remainingAmount === 0),
+    true,
+    'R3-F2c: two-date credit sale with COGS must replay to zero open receivable'
+  );
+
+  // R3-F3a: Interrogative follow-up ("How do we settle the remaining balance by bank transfer?") must NOT commit payment
+  const howToSettleParsed = await parseAccountingQuery(
+    'How do we settle the remaining balance by bank transfer?',
+    committedPurchaseR2
+  );
+  assert.equal(
+    howToSettleParsed.directGroups?.some(g => g.id.startsWith('grp-settle-') || g.lines.some(l => l.accountCode === '1010' && l.credit > 0)),
+    false,
+    'R3-F3a: interrogative "How do we settle..." must not commit a settlement payment'
+  );
+
+  // R3-F3b: Passive negation and scheduled future payment must NOT recover a committable settlement
+  const passiveNegQ = 'The remaining supplier payable balance has not been settled by bank transfer. When is GST F5 due?';
+  const passiveNegParsed = await parseAccountingQuery(passiveNegQ, committedPurchaseR2);
+  const passiveNegRecovery = createGroundedSynthesisFailureResponse(
+    { messageText: 'Failed', scenarioState: passiveNegParsed },
+    { deterministicScenario: passiveNegParsed, userInput: passiveNegQ, standard: 'SFRS_I', priorScenario: committedPurchaseR2 }
+  );
+  assert.equal(passiveNegRecovery.deterministicJournalScenario, undefined, 'R3-F3b: passive negation must not recover a committable settlement');
+
+  const scheduledQ = 'The remaining supplier payable balance is scheduled for settlement next month by bank transfer. When is GST F5 due?';
+  const scheduledParsed = await parseAccountingQuery(scheduledQ, committedPurchaseR2);
+  const scheduledRecovery = createGroundedSynthesisFailureResponse(
+    { messageText: 'Failed', scenarioState: scheduledParsed },
+    { deterministicScenario: scheduledParsed, userInput: scheduledQ, standard: 'SFRS_I', priorScenario: committedPurchaseR2 }
+  );
+  assert.equal(scheduledRecovery.deterministicJournalScenario, undefined, 'R3-F3b: scheduled future settlement must not recover a committable settlement');
+
+  // R3-F3c: Initial credit purchase with adverb-inserted future payment ("will promptly pay ... on 31/12/2026") stays Trade Payables
+  const futureAdverbPurchase = matchBasicTransaction(
+    'On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms and will promptly pay by bank transfer on 31/12/2026.'
+  );
+  assert.equal(futureAdverbPurchase?.isComplete, true, 'R3-F3c: credit purchase with future payment intention must complete as Trade Payables');
+  assert.equal(futureAdverbPurchase?.directGroups?.length, 1, 'R3-F3c: must not emit a future December bank payment');
+  assert.equal(futureAdverbPurchase.directGroups[0].eventDate, '01/10/2026');
+  assert.deepEqual(futureAdverbPurchase.directGroups[0].lines.map(l => [l.accountName, l.debit, l.credit]), [
+    ['Inventory', 1800, 0],
+    ['Trade Payables', 0, 1800]
+  ]);
+
+  // R3-F3d: Completed supplier settlement followed by an unrelated GST question MUST still commit the settlement
+  const completedPlusGstQ = await parseAccountingQuery(
+    'We settled the supplier payable of SGD 1,800 by bank transfer. Should we pay GST next month?',
+    committedPurchaseR2
+  );
+  assert.equal(
+    completedPlusGstQ.directGroups?.some(g => g.lines.some(l => l.accountCode === '2000' && l.debit === 1800) && g.lines.some(l => l.accountCode === '1010' && l.credit === 1800)),
+    true,
+    'R3-F3d: trailing unrelated GST question must not suppress a genuinely completed supplier settlement'
+  );
+
+  // R3-F4a: Free-form AI gate rejects swapped Bank/Cash credit accounts
+  const swappedRailRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-swapped-rails',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1800, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 600 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 1200 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'r3-f4a', sender: 'user', timestamp: '', text: 'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(
+    swappedRailRes.scenarioState.directGroups?.length ?? 0,
+    0,
+    'R3-F4a: AI proposal swapping Bank (600) and Cash (1,200) must be rejected'
+  );
+
+  // R3-F4b: Free-form AI gate rejects mixed foreign currency (SGD 1,200 + EUR 600) summed as SGD 1,800 without FX rate
+  const mixedCurrencyRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-mixed-currency',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1800, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 600 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Paid SGD 1,200 by bank and EUR 600 in cash for workspace membership. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'r3-f4b', sender: 'user', timestamp: '', text: 'Paid SGD 1,200 by bank and EUR 600 in cash for workspace membership. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(
+    mixedCurrencyRes.scenarioState.directGroups?.length ?? 0,
+    0,
+    'R3-F4b: mixed SGD 1,200 + EUR 600 must not validate an unverified SGD 1,800 journal'
+  );
+
+  // R3-F4c: Three-turn ("expense totals SGD 1,800" -> "We paid SGD 1,200 by bank" -> "Prepare the journal entry")
+  // must REJECT understated SGD 1,200 AND ACCEPT full SGD 1,800 (Cr Bank 1,200 / Cr Payable 600)
+  const threeTurnPaidPrior = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'We paid SGD 1,200 by bank transfer.',
+    transactionTitle: 'Workspace membership',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    amount: 1200,
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  const threeTurnPaidHistory = [
+    { id: 'r3-t1', sender: 'user', timestamp: '', text: 'Our workspace membership expense totals SGD 1,800.' },
+    { id: 'r3-t1a', sender: 'assistant', timestamp: '', text: 'Noted. How was it settled?' },
+    { id: 'r3-t2', sender: 'user', timestamp: '', text: 'We paid SGD 1,200 by bank transfer.' },
+    { id: 'r3-t2a', sender: 'assistant', timestamp: '', text: 'Noted, SGD 1,200 paid by bank.' },
+    { id: 'r3-t3', sender: 'user', timestamp: '', text: 'Prepare the journal entry for that expense.' }
+  ];
+  const threeTurnUnderstatedRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-3turn-understated',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 1,200.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1200, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 }
+      ],
+      rationalePoints: []
+    }], 1200),
+    () => processAccountingQuery(
+      'Prepare the journal entry for that expense.',
+      threeTurnPaidPrior,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      threeTurnPaidHistory,
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(
+    threeTurnUnderstatedRes.scenarioState.directGroups?.length ?? 0,
+    0,
+    'R3-F4c: understated SGD 1,200 proposal must be rejected when earlier turn stated expense totals SGD 1,800'
+  );
+
+  const threeTurnFullValidRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-3turn-full',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 1800, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+        { id: 'l3', accountName: 'Accrued Expenses', category: 'LIABILITY', debit: 0, credit: 600 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Prepare the journal entry for that expense.',
+      threeTurnPaidPrior,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      threeTurnPaidHistory,
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(
+    threeTurnFullValidRes.scenarioState.directGroups?.length,
+    1,
+    'R3-F4c: full SGD 1,800 proposal (Cr Bank 1,200 / Cr Accrued Expenses 600) must be accepted'
+  );
+
+  // R3-F5a: Loan repayment compact principal + decimal interest ("SGD1k and interest of SGD 10.50 from the cash till")
+  const compactLoan = matchBasicTransaction(
+    'We repaid the bank loan principal of SGD1k and interest of SGD 10.50 from the cash till.'
+  );
+  assert.equal(compactLoan?.isComplete, true, 'R3-F5a: compact principal SGD1k + interest SGD 10.50 must complete');
+  assert.deepEqual(compactLoan.directGroups[0].lines.map(l => [l.accountCode, l.accountName, l.debit, l.credit]), [
+    ['2100', 'Bank Loan', 1000, 0],
+    ['5400', 'Interest Expense', 10.5, 0],
+    ['1000', 'Cash', 0, 1010.5]
+  ]);
+
+  // R3-F5b: Spaced reference ID, contracted negation, and sub-cent precision rejected as monetary evidence
+  for (const [label, q, mockAmt] of [
+    ['spaced invoice number SGD 12345', 'Paid workspace membership under invoice number SGD 12345 by bank transfer. Prepare the journal entry.', 12345],
+    ['contracted negation wasn\'t SGD 250', 'For workspace membership, the amount wasn\'t SGD 250. Prepare the journal entry.', 250],
+    ['sub-cent SGD 10.005', 'Paid SGD 10.005 by bank transfer for workspace membership. Prepare the journal entry.', 10.01]
+  ]) {
+    const res = await withMockedFetch(
+      buildProposalMockFetch([{
+        id: 'ai-r3-f5',
+        eventDate: '28/11/2026',
+        title: 'Workspace membership',
+        summary: `Workspace membership — SGD ${mockAmt}`,
+        lines: [
+          { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: mockAmt, credit: 0 },
+          { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: mockAmt }
+        ],
+        rationalePoints: []
+      }], mockAmt),
+      () => processAccountingQuery(
+        q,
+        null,
+        'SFRS_I',
+        mockedOpenAiProvider,
+        undefined,
+        [{ id: 'r3-f5', sender: 'user', timestamp: '', text: q }],
+        { journal: true, statutory: false }
+      )
+    );
+    assert.equal(res.scenarioState.directGroups?.length ?? 0, 0, `R3-F5b (${label}): must not validate unsupported/sub-cent amount`);
+  }
+
+  // R3-F6: Conditional/hypothetical, negated ("never received"), and future ("would be ... next month") amendments preserve committed SGD 850 cash sale
+  const baseSaleR3 = await parseAccountingQuery('We sold goods for SGD 850 and received cash in the cash till.', null);
+  const committedSaleR3 = updateCommittedJournalScenario(null, baseSaleR3, 'SFRS_I');
+  assert.ok(committedSaleR3);
+
+  const condHypo = await parseAccountingQuery('If the customer paid by bank transfer instead, how would it change?', committedSaleR3);
+  assert.equal(condHypo.isHypothetical, true, 'R3-F6a: conditional "If ... how would it change?" must stay hypothetical');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, condHypo, 'SFRS_I'), committedSaleR3, 'R3-F6a: must not mutate committed Cash sale');
+
+  const neverRecv = await parseAccountingQuery('Actually, we never received SGD 250.', committedSaleR3);
+  assert.equal(neverRecv.isComplete, false, 'R3-F6b: "Actually, we never received SGD 250." must not commit SGD 250');
+  assert.equal(neverRecv.committedDirectGroups?.[0]?.lines[0]?.debit, 850, 'R3-F6b: must preserve committed SGD 850 snapshot');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, neverRecv, 'SFRS_I'), committedSaleR3);
+
+  const wouldBeNextMonth = await parseAccountingQuery('Actually, the amount would be SGD 250 next month.', committedSaleR3);
+  assert.notEqual(wouldBeNextMonth.isComplete && !wouldBeNextMonth.isHypothetical, true, 'R3-F6c: "would be SGD 250 next month" must not commit as an actual amendment');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, wouldBeNextMonth, 'SFRS_I'), committedSaleR3);
+
+  // R3-F7a: Unrelated incoming receipt ("received SGD 500 from a charity") after credit purchase must NOT debit Trade Payables
+  const charityAfterPurchase = await parseAccountingQuery(
+    'We received SGD 500 from a charity by bank transfer. Prepare the journal entry.',
+    committedPurchaseR2
+  );
+  assert.equal(
+    charityAfterPurchase.directGroups?.some(g => g.lines.some(l => l.accountCode === '2000' && l.debit === 500)),
+    false,
+    'R3-F7a: incoming receipt from unrelated charity must never settle prior Trade Payables'
+  );
+
+  // R3-F7b: Standalone "What is the double entry for platform membership on 28/11/2026?" must NOT inherit incomplete coworking-membership SGD 1,800
+  const incompleteCoworkingPrior = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'We paid SGD 1,800 for coworking membership, waiting for confirmation.',
+    transactionTitle: 'Coworking membership',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    directGroups: [],
+    missingFields: [{ fieldKey: 'paymentMethod', label: 'Payment method', question: 'Cash or bank?' }],
+    isComplete: false
+  };
+  const platformMembershipCandidate = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'What is the double entry for platform membership on 28/11/2026?',
+    transactionTitle: 'Platform membership',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  assert.equal(
+    hasSameTransactionPriorMonetaryEvidence(incompleteCoworkingPrior, platformMembershipCandidate, platformMembershipCandidate.rawQuery),
+    false,
+    'R3-F7b: standalone "What is the double entry for platform membership..." must not inherit incomplete coworking SGD 1,800'
+  );
+
+  // R3-F8: Case-insensitive named individual salary ("to alice" / "to ALICE") routes to PAYROLL_CPF_SALARY while aggregate staff salaries still pass
+  for (const q of [
+    'We paid monthly salary of SGD 5,000 to alice by bank transfer.',
+    'We paid monthly salary of SGD 5,000 to ALICE by bank transfer.'
+  ]) {
+    assert.equal(matchBasicTransaction(q), undefined, `R3-F8 (${q}): lowercase/uppercase named individual must not bypass CPF`);
+    const parsed = await parseAccountingQuery(q, null);
+    assert.equal(parsed.scenarioType, 'PAYROLL_CPF_SALARY');
+    assert.equal(parsed.isComplete, false);
+  }
+  const aggStaffSalary = matchBasicTransaction('We paid monthly staff salaries of SGD 12,000 by bank transfer.');
+  assert.equal(aggStaffSalary?.isComplete, true, 'R3-F8: aggregate "staff salaries" must still complete');
+  const casualWages = matchBasicTransaction('We paid casual wages of SGD 800 in cash.');
+  assert.equal(casualWages?.isComplete, true, 'R3-F8: aggregate "casual wages" must still complete');
+
+  // R3-F9: Office equipment conflicting rails fail closed; "from the till" credits Cash (1000)
+  const conflictEquip = await parseAccountingQuery(
+    'We bought office equipment for SGD 1,800 and paid the full amount immediately in cash and by bank transfer. No GST applies.',
+    null
+  );
+  assert.equal(conflictEquip.isComplete, false, 'R3-F9a: conflicting "in cash and by bank transfer" on office equipment must fail closed');
+  assert.deepEqual(conflictEquip.directGroups, []);
+  assert.equal(conflictEquip.missingFields.some(f => f.fieldKey === 'paymentMethod'), true);
+
+  const tillEquip = await parseAccountingQuery(
+    'We bought office equipment for SGD 1,800 and paid the full amount immediately from the till. No GST applies.',
+    null
+  );
+  assert.equal(tillEquip.isComplete, true, 'R3-F9b: office equipment paid "from the till" must complete');
+  assert.deepEqual(tillEquip.directGroups[0].lines.map(l => [l.accountCode, l.accountName, l.debit, l.credit]), [
+    ['1500', 'Office Equipment', 1800, 0],
+    ['1000', 'Cash', 0, 1800]
+  ]);
+
+  // R3-F10a: Bare "Due 30/11/2026." sentence is treated as due date, not booking date
+  const bareDueRent = matchBasicTransaction('We paid rent of SGD 75 by bank transfer. Due 30/11/2026.');
+  assert.equal(bareDueRent?.isComplete, true, 'R3-F10a: rent with trailing "Due 30/11/2026." must complete');
+  assert.notEqual(bareDueRent?.directGroups[0]?.eventDate, '30/11/2026', 'R3-F10a: must not book due date 30/11/2026 as eventDate');
+
+  // R3-F10b: Negated invalid date ("not 31 April 2026 but 30 April 2026") commits valid 30/04/2026
+  const negInvalidDateAmend = await parseAccountingQuery(
+    'Actually, the sale date was not 31 April 2026 but 30 April 2026.',
+    committedSaleR3
+  );
+  assert.equal(negInvalidDateAmend.isComplete, true, 'R3-F10b: negated invalid date "not 31 April 2026 but 30 April 2026" must commit 30/04/2026');
+  assert.equal(negInvalidDateAmend.directGroups?.[0]?.eventDate, '30/04/2026');
 }
 
 console.log('PASS | Phase 1 bookkeeping stability & multi-turn context suite passed.');

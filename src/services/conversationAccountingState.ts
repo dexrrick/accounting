@@ -194,6 +194,15 @@ export function resolveSettlementTarget(
     if (criteria.transactionId && b.transactionId?.toLowerCase().trim() !== criteria.transactionId.toLowerCase().trim()) continue;
     if (criteria.currency && b.currency.toUpperCase() !== criteria.currency.toUpperCase()) continue;
     if (b.remainingAmount <= 0) continue;
+    // Conflicting payment direction (RECEIVABLE/ASSET vs PAYABLE/LIABILITY) is a hard disqualifier.
+    const rawNature = String(b.nature || '').toUpperCase();
+    const effectiveNature: 'RECEIVABLE' | 'PAYABLE' | undefined =
+      (rawNature === 'RECEIVABLE' || rawNature === 'ASSET' || (!rawNature && b.category === 'ASSET'))
+        ? 'RECEIVABLE'
+        : (rawNature === 'PAYABLE' || rawNature === 'LIABILITY' || (!rawNature && b.category === 'LIABILITY'))
+          ? 'PAYABLE'
+          : undefined;
+    if (criteria.nature && effectiveNature && criteria.nature !== effectiveNature) continue;
     let score = 0;
     const rationales: string[] = [];
 
@@ -237,13 +246,10 @@ export function resolveSettlementTarget(
     }
 
     // 3. Nature match (RECEIVABLE vs PAYABLE)
-    if (criteria.nature) {
-      if (criteria.nature === b.nature) {
+    if (criteria.nature && effectiveNature) {
+      if (criteria.nature === effectiveNature) {
         score += 5;
         rationales.push(`Account nature match [${b.nature}] (+5)`);
-      } else {
-        score -= 10;
-        rationales.push(`Opposite account nature [${criteria.nature} vs ${b.nature}] (-10)`);
       }
     }
 
@@ -358,7 +364,7 @@ export function extractAccountingContext(
       id: grp.id || `evt-init-${idx + 1}`,
       transactionId: grp.transactionId || grp.id || `tx-init-${idx + 1}`,
       targetTransactionId: grp.targetTransactionId,
-      type: (grp.title && grp.title.toLowerCase().includes('settle')) ? 'settlement' : 'initial_transaction',
+      type: (Boolean(grp.targetTransactionId) || (grp.title && grp.title.toLowerCase().includes('settle'))) ? 'settlement' : 'initial_transaction',
       description: grp.title || 'Initial transaction',
       amount: grp.totalDebit,
       currency: currentScenario?.transactionCurrency || currentScenario?.functionalCurrency || 'SGD',
