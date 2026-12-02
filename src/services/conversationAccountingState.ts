@@ -17,6 +17,7 @@ import type {
 } from '../types/conversationState';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { isMeasurementBasisApplicable } from '../engine/projectionBuilder';
+import { extractObligationReference } from './obligationIdentity';
 
 export type { TargetResolutionCriteria, EquityMeasurementBasis, UnderlyingTransactionState };
 
@@ -55,6 +56,7 @@ export function deriveAccountingStateFromEvents(
   for (const ev of events) {
     const lines = ev.journalLines || [];
     const eventCurrency = ev.currency || functionalCurrency;
+    const documentReference = typeof ev.metadata?.documentReference === 'string' ? ev.metadata.documentReference : undefined;
 
     // Process journal lines for initial transactions and recognitions
     for (const line of lines) {
@@ -84,6 +86,7 @@ export function deriveAccountingStateFromEvents(
             nature: 'RECEIVABLE',
             counterpartyRole: role,
             transactionId: txId,
+            documentReference,
             originalAmount: line.debit,
             settledAmount: 0,
             remainingAmount: line.debit,
@@ -120,6 +123,7 @@ export function deriveAccountingStateFromEvents(
             nature: 'PAYABLE',
             counterpartyRole: role,
             transactionId: txId,
+            documentReference,
             originalAmount: line.credit,
             settledAmount: 0,
             remainingAmount: line.credit,
@@ -192,6 +196,7 @@ export function resolveSettlementTarget(
 
   for (const b of context.outstandingBalances) {
     if (criteria.transactionId && b.transactionId?.toLowerCase().trim() !== criteria.transactionId.toLowerCase().trim()) continue;
+    if (criteria.documentReference && b.documentReference?.toUpperCase() !== criteria.documentReference.toUpperCase()) continue;
     if (criteria.currency && b.currency.toUpperCase() !== criteria.currency.toUpperCase()) continue;
     if (b.remainingAmount <= 0) continue;
     // Conflicting payment direction (RECEIVABLE/ASSET vs PAYABLE/LIABILITY) is a hard disqualifier.
@@ -204,7 +209,7 @@ export function resolveSettlementTarget(
           : undefined;
     if (criteria.nature && effectiveNature && criteria.nature !== effectiveNature) continue;
     let score = 0;
-    let hasExplicitLinkage = false;
+    let hasExplicitLinkage = Boolean(criteria.documentReference);
     const rationales: string[] = [];
 
     // 0. Authoritative Transaction ID match
@@ -285,7 +290,6 @@ export function resolveSettlementTarget(
     // 6. Amount match (exact amount match to remaining balance)
     if (criteria.amount && criteria.amount > 0 && Math.abs(b.remainingAmount - criteria.amount) < 0.01) {
       score += 3;
-      hasExplicitLinkage = true;
       rationales.push(`Settlement amount matches exact outstanding balance (${criteria.amount}) (+3)`);
     }
 
@@ -347,6 +351,15 @@ export function resolveSettlementTarget(
       reason: `Ambiguous match: top candidate (${topCandidateScore.accountName}, score ${topCandidateScore.score}) and second candidate (${secondCandidateScore.accountName}, score ${secondCandidateScore.score}) have margin of ${margin} (< 2.0)`
     };
   }
+  if (!topCandidateScore.hasExplicitLinkage) {
+    return {
+      resolutionStatus: 'NOT_FOUND',
+      confidence: 0,
+      margin,
+      candidateScores,
+      reason: 'No specific item reference supports the highest-ranked balance'
+    };
+  }
 
   return {
     targetBalance: topBalance,
@@ -375,6 +388,9 @@ export function extractAccountingContext(
   if (currentScenario?.actualEvents && currentScenario.actualEvents.length > 0) {
     actualEvents = currentScenario.actualEvents.filter(e => !e.isHypothetical);
   } else if (priorJournals.length > 0) {
+    const documentReference = priorJournals.length === 1
+      ? extractObligationReference(currentScenario?.rawQuery || '')
+      : undefined;
     actualEvents = priorJournals.map((grp, idx) => ({
       id: grp.id || `evt-init-${idx + 1}`,
       transactionId: grp.transactionId || grp.id || `tx-init-${idx + 1}`,
@@ -385,6 +401,7 @@ export function extractAccountingContext(
       currency: currentScenario?.transactionCurrency || currentScenario?.functionalCurrency || 'SGD',
       affectedAccounts: grp.lines.map(l => l.accountName),
       journalLines: grp.lines,
+      ...(documentReference ? { metadata: { documentReference } } : {}),
       isHypothetical: false,
       timestamp: grp.eventDate,
       eventDate: grp.eventDate
@@ -784,8 +801,9 @@ export function calculateAccountingDelta(
     counterpartyRole,
     nature: eventAnalysis.targetCriteria?.nature || 'RECEIVABLE',
     transactionId: eventAnalysis.targetTransactionId || eventAnalysis.targetCriteria?.transactionId,
+    documentReference: eventAnalysis.targetCriteria?.documentReference,
     queryTokens,
-    currency,
+    currency: eventAnalysis.targetCriteria?.currency || currency,
     amount: eventAnalysis.settlementAmount
   };
 

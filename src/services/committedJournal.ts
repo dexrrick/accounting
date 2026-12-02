@@ -10,6 +10,7 @@ import {
   startsNewAccountingScenario
 } from './conversationBoundary';
 import { extractAccountingContext } from './conversationAccountingState';
+import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { defaultTransactionUnderstandingService } from './transactionUnderstandingService';
 
 export interface JournalValidationContext {
@@ -65,6 +66,15 @@ export function hasSameTransactionPriorMonetaryEvidence(
   rawQuery?: string
 ): boolean {
   if (!prior || !hasVerifiedPriorMonetaryFacts(prior)) return false;
+  const effectiveQuery = (rawQuery ?? candidate.rawQuery ?? '').trim();
+  if (!effectiveQuery || startsNewAccountingScenario(effectiveQuery, prior)) return false;
+  const obligation = detectObligationIdentity(effectiveQuery);
+  if (obligation.declaresSeparateNewObligation) return false;
+  const reference = extractObligationReference(effectiveQuery);
+  if (reference && reference !== extractObligationReference(prior.rawQuery || '') &&
+      !extractAccountingContext(prior).outstandingBalances.some(balance => balance.documentReference === reference)) {
+    return false;
+  }
 
   // Conflicting explicit transactionIds are strictly separate transactions.
   if (prior.transactionId && candidate.transactionId) {
@@ -84,9 +94,6 @@ export function hasSameTransactionPriorMonetaryEvidence(
     if (candidateTargetsPrior) return true;
   }
 
-  const effectiveQuery = (rawQuery ?? candidate.rawQuery ?? '').trim();
-  if (effectiveQuery && startsNewAccountingScenario(effectiveQuery, prior)) return false;
-
   // Shared verified image evidence linkage.
   const priorImageIds = new Set((prior.imageEvidence || []).map(img => img.imageId).filter(Boolean));
   if (priorImageIds.size > 0 && hasVerifiedImageMonetaryEvidence(prior)) {
@@ -94,54 +101,13 @@ export function hasSameTransactionPriorMonetaryEvidence(
     if (sharesImage) return true;
   }
 
-  if (!effectiveQuery) return false;
   if (isJournalDisplayRequest(effectiveQuery)) return true;
 
   const relation = assessConversationRelation(effectiveQuery, prior, prior);
   if (relation !== 'RELATED') return false;
 
-  // 1. Completing a pending incomplete transaction via clarification reply.
-  // Do not let an unrelated standalone "prepare the journal entry for <new subject>" or
-  // "What are the journal entries for <new subject>?" request inherit an incomplete
-  // prior scenario's monetary amount without referencing the prior transaction.
-  const declaresSeparateSubject = /\b(?:separate|new|different|another|unrelated|other)\s+(?:[a-z]+\s+){0,2}(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|asset|equipment|item|subscription|service)\b/i.test(effectiveQuery);
-  const priorLower = (prior.rawQuery || '').toLowerCase();
-  const SUBJECT_MODIFIER_STOPWORDS = new Set([
-    'this', 'that', 'these', 'those', 'same', 'above', 'prior', 'previous', 'earlier',
-    'existing', 'said', 'the', 'our', 'my', 'your', 'their', 'his', 'her', 'its',
-    'new', 'separate', 'different', 'another', 'other', 'unrelated', 'monthly', 'annual',
-    'yearly', 'weekly', 'daily', 'total', 'full', 'paid', 'unpaid', 'cash', 'bank',
-    'outstanding', 'remaining', 'current', 'initial', 'final', 'business', 'company',
-    'journal', 'accounting', 'double', 'entry', 'entries'
-  ]);
-  const subjectModMatches = [...effectiveQuery.matchAll(/\b([a-z]{4,})\s+(?:space\s+)?(?:membership|expense|fee|fees|cost|charge|subscription|service|purchase|sale|invoice|bill|rent|asset|equipment|item)\b/gi)];
-  const introducesUnmatchedSubjectModifier = subjectModMatches.some(m => {
-    const mod = m[1].toLowerCase();
-    if (SUBJECT_MODIFIER_STOPWORDS.has(mod)) return false;
-    const stem = mod.endsWith('s') && mod.length > 4 ? mod.slice(0, -1) : mod;
-    return !priorLower.includes(stem);
-  });
-  const hasDemonstrativePriorReference =
-    !declaresSeparateSubject &&
-    !introducesUnmatchedSubjectModifier &&
-    /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|amount|asset|equipment|item)\b/i.test(effectiveQuery);
-  if (!prior.isComplete && ((prior.missingFields?.length ?? 0) > 0 || (prior.scenarioType === 'UNRECOGNIZED' && hasDemonstrativePriorReference))) {
-    const standaloneNewJournalRequest =
-      (/\b(?:prepare|record|post|book|pass|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?(?:journal|accounting)\s+entr(?:y|ies)|double[- ]entr(?:y|ies)|journal|entr(?:y|ies))\s+for\b/i.test(effectiveQuery) ||
-        /\b(?:what(?:'s|’s|\s+are|\s+is)?\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?(?:journal|accounting)\s+)?entr(?:y|ies)(?:\s+(?:should|do|would|can|to)\s+(?:i|we|you)\s+(?:book|record|post|prepare|make|pass))?\s+for|how\s+(?:do|should|would|can)\s+(?:i|we|you)\s+(?:record|book|post|journalis[ez]|journaliz[ez]|account\s+for))\b/i.test(effectiveQuery) ||
-        /\bhow\s+(?:should|do|would|can|to)\s+[^?]{1,70}\b(?:be\s+)?(?:record(?:ed)?|book(?:ed)?|post(?:ed)?|journalis(?:e|ed)|journaliz(?:e|ed)|account(?:ed)?\s+for)\b/i.test(effectiveQuery)) &&
-      (declaresSeparateSubject || introducesUnmatchedSubjectModifier || (
-        !hasDemonstrativePriorReference &&
-        !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
-        !hasExplicitPriorFactReference(effectiveQuery, prior) &&
-        !(prior.scenarioType && prior.scenarioType !== 'UNRECOGNIZED' && candidate.scenarioType === prior.scenarioType)
-      ));
-    if (!standaloneNewJournalRequest) {
-      return true;
-    }
-  }
-
   const priorContext = extractAccountingContext(prior);
+  const hasOpenBalance = priorContext.outstandingBalances.some(balance => balance.remainingAmount > 0);
   const isAmendmentRequest =
     Boolean(candidate.factAmendments?.length) ||
     resolveFactAmendment(effectiveQuery, prior).intent === 'FACT_AMENDMENT';
@@ -149,8 +115,16 @@ export function hasSameTransactionPriorMonetaryEvidence(
   // A settlement inquiry targeting a complete transaction that has zero open balance
   // (e.g. already paid in full) must not inherit prior monetary evidence as a settlement.
   const isSettlementInquiry = /\b(?:settle|settling|settlement|pay\s+off|clear(?:ing)?)\b/i.test(effectiveQuery);
-  if (isSettlementInquiry && !isAmendmentRequest && prior.isComplete && priorContext.outstandingBalances.length === 0) {
+  if (isSettlementInquiry && !isAmendmentRequest && prior.isComplete && !hasOpenBalance) {
     return false;
+  }
+
+  if (!prior.isComplete) {
+    const hasDirectReference = /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|amount|asset|equipment|item)\b/i.test(effectiveQuery);
+    const suppliesPendingFact = Boolean(prior.missingFields?.length) &&
+      /^(?:yes|no|cash|bank transfer|paynow|giro|cheque|credit|unpaid|paid|(?:by|via|in)\s+(?:bank transfer|paynow|giro|cheque|cash)|(?:sgd\s*|s\$\s*|\$\s*)?\d[\d,.]*(?:\s*(?:%|days?|months?|years?))?|(?:on\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{4})[.!]?$/i.test(effectiveQuery);
+    return Boolean(reference || isAmendmentRequest || hasDirectReference ||
+      hasExplicitPriorFactReference(effectiveQuery, prior) || suppliesPendingFact);
   }
 
   // 2. Fact amendment or explicit reference to the prior transaction's facts.
@@ -165,7 +139,7 @@ export function hasSameTransactionPriorMonetaryEvidence(
   const isSupportedFollowUp = (analysis?: { isFollowUp?: boolean; eventType?: string }): boolean => {
     if (!analysis?.isFollowUp) return false;
     if (analysis.eventType === 'settlement' || analysis.eventType === 'partial_settlement') {
-      return priorContext.outstandingBalances.length > 0;
+      return hasOpenBalance;
     }
     return true;
   };

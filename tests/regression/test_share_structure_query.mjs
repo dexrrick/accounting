@@ -181,4 +181,29 @@ assert.equal(followUpAfter150.scenarioState.isComplete, false, 'R7-F11: follow-u
 assert.equal(followUpAfter150.scenarioState.shareTransferAnalysis?.rows?.find(r => r.company === 'Company B')?.afterShares, 400, 'R7-F11: Company B holdings must remain unmutated');
 assert.equal(followUpAfter150.scenarioState.shareTransferAnalysis?.rows?.find(r => r.company === 'Company C')?.afterShares, 200, 'R7-F11: Company C holdings must remain unmutated');
 
+const validFollowUp = "Company A then trade 50 units of Company C's shares for 25 units of Company B's shares.";
+const retriedTrade = answerShareStructureQuery(validFollowUp, over100FollowUp.scenarioState);
+assert.ok(retriedTrade);
+assert.equal(retriedTrade.scenarioState.isComplete, true);
+assert.deepEqual(retriedTrade.scenarioState.missingFields, []);
+assert.deepEqual(retriedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [500, 110]);
+
+const projectedTrade = answerShareStructureQuery(
+  "What if Company A trade 50 units of Company C's shares for 25 units of Company B's shares?",
+  nonFixture.scenarioState
+);
+assert.ok(projectedTrade);
+assert.match(projectedTrade.messageText, /110 Company C shares and 500 Company B shares/);
+assert.equal(projectedTrade.scenarioState, nonFixture.scenarioState);
+const postedTrade = answerShareStructureQuery(validFollowUp, projectedTrade.scenarioState);
+assert.deepEqual(postedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [500, 110]);
+
+const restatedTrade = answerShareStructureQuery(
+  "Company A holds 60%, 600 units of Company B's shares; Company A holds 75%, 300 units of Company C's shares; Company A trade 40 units of Company C's shares for 75 units of Company B's shares.",
+  failed150Initial.scenarioState
+);
+assert.ok(restatedTrade);
+assert.equal(restatedTrade.scenarioState.isComplete, true);
+assert.deepEqual(restatedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [675, 260]);
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

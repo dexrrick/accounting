@@ -179,6 +179,7 @@ export interface OutstandingAccountBalance {
   counterpartyRole?: string;
   counterpartyName?: string;
   transactionId?: string;
+  documentReference?: string;
   originalAmount: number;
   settledAmount: number;
   remainingAmount: number;
@@ -190,6 +191,7 @@ export interface TargetResolutionCriteria {
   counterpartyRole?: CounterpartyRole | string;
   counterpartyName?: string;
   transactionId?: string;
+  documentReference?: string;
   nature?: 'RECEIVABLE' | 'PAYABLE' | 'DEPOSIT';
   queryTokens?: string[];
   currency?: string;

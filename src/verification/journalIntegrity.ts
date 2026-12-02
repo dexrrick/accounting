@@ -179,11 +179,11 @@ const MONETARY_IMAGE_FIELD_REGEX = /\b(?:amount|amt|total|sub\s*total|subtotal|p
  * "instead of SGD 250") before extracting or validating monetary evidence.
  */
 export function stripReferenceIdsAndNegatedAmounts(text: string): string {
-  return text
+  return text.replace(/[‘’]/g, "'")
     // Explicit reference numbers/IDs that may include a space before digits (e.g. "invoice number SGD 12345", "ref no. SGD 99")
-    .replace(/\b(?:inv(?:oice)?|receipt|rcpt|ref(?:erence)?|po|gl|acct|account|doc|voucher|cheque|check|order|serial|batch)\s+(?:number|no\.?|id|#)\s*[:#=-]?\s*[a-z]*\s*\d+[a-z0-9./-]*\b/gi, ' ')
+    .replace(/\b(?:inv(?:oice)?|receipt|rcpt|ref(?:erence)?|po|gl|acct|account|doc|voucher|cheque|check|order|serial|batch)\s+(?:(?:ref(?:erence)?)\s+)?(?:number|no\.?|id|code|#)\s*[:#=-]?\s*["'“”]?\s*[a-z]*\s*\d+[a-z0-9./-]*\b\s*["'“”]?/gi, ' ')
     // Glued reference / invoice / receipt / PO / voucher / cheque / order / serial / batch / doc codes (e.g. "invoice SGD2026-11-27", "invoice SGD12345")
-    .replace(/(?:\b(?:inv(?:oice)?|receipt|rcpt|ref(?:erence)?|po|gl|acct|account(?:\s+code)?|code|doc|voucher|cheque|check|order|serial|batch|no\.?)\s*[:#=-]?\s*|#\s*)[a-z]+\d+[a-z0-9./-]*\b/gi, ' ')
+    .replace(/(?:\b(?:inv(?:oice)?|receipt|rcpt|ref(?:erence)?|po|gl|acct|account(?:\s+code)?|code|doc|voucher|cheque|check|order|serial|batch|no\.?)\s*[:#=-]?\s*|#\s*)[a-z]+\d+[a-z0-9/-]*\b(?![,.]\d)/gi, ' ')
     // Currency-glued dates or hyphenated reference codes (e.g. SGD2026-11-27, USD2026-01)
     .replace(/\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)\d+[-/][a-z0-9./-]+\b/gi, ' ')
     // Negated or replaced monetary values ("did not pay SGD 250", "did not make a payment of SGD 250", "no bank payment of SGD 250", "was not SGD 250", "wasn't SGD 250", "never received SGD 250", "instead of SGD 250")

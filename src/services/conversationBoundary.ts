@@ -2,6 +2,7 @@ import type { AccountingScenarioState } from '../types/accounting';
 import type { ChatMessage } from '../types/accounting';
 import type { ConversationAccountingContext } from '../types/conversationState';
 import { isSingleMonthlySalaryAmendment, resolveFactAmendment } from './factAmendmentService';
+import { detectObligationIdentity } from './obligationIdentity';
 
 export type ConversationRelation = 'RELATED' | 'NEW' | 'AMBIGUOUS';
 
@@ -574,6 +575,18 @@ export function startsNewAccountingScenario(
   const q = query.toLowerCase();
   const activeDomains = resolveActiveScenarioDomains(currentScenario, context);
   const { affirmativeActions, hypotheticalActions } = analyzeTransactionActions(q);
+  const firstRecognition = affirmativeActions[0]?.action.index;
+  if (firstRecognition !== undefined && activeDomains.has('trade_payable_receivable')) {
+    const settlementLead = q.slice(0, firstRecognition);
+    const { referencesSameClosedOrPriorItem, declaresSeparateNewObligation } = detectObligationIdentity(settlementLead);
+    // A recognition verb describing the subject of a linked settlement is not
+    // a second transaction, e.g. "settled that invoice for the goods sold ...".
+    if (
+      referencesSameClosedOrPriorItem && !declaresSeparateNewObligation &&
+      /\b(?:paid|received|settled|collected|remitted|transferred)\b/i.test(settlementLead) &&
+      /\b(?:for|covering|relating\s+to)\s+(?:the\s+)?(?:goods|products|services|inventory|equipment)\s+(?:(?:that|which)\s+)?(?:(?:we|they|the\s+company)\s+)?$/i.test(settlementLead)
+    ) return false;
+  }
   // "$2,000" begins with a non-word character, so it cannot have a word
   // boundary immediately before it. Keep currency codes word-bounded while
   // accepting the standalone dollar symbol as an amount marker.

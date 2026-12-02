@@ -7,7 +7,7 @@ import type {
 } from '../types/accounting';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
-import { hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import { hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -102,7 +102,7 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   // Further narrow around coordinating boundaries (" and ", " for ", " but ") so
   // "On 01/11/2026 we received bank payment ... for goods we sold ... on 01/10/2026"
   // separates the settlement clause from the recognition clause cleanly.
-  const boundaries = [...sentence.matchAll(/\b(?:and\s+(?:then\s+)?(?:paid|settled|remitted|received|collected|bought|purchased|sold|will)|for\s+(?:goods|inventory|products|merchandise|services)\s+(?:we\s+|that\s+we\s+)?(?:sold|bought|purchased)|but\s+(?:we\s+)?(?:paid|settled|received|collected))\b/gi)];
+  const boundaries = [...sentence.matchAll(/\b(?:(?:and|but)\s+(?:then\s+)?(?:(?:we|i|they|the\s+company)\s+)?(?:paid|settled|remitted|received|collected|bought|purchased|sold|will)|for\s+(?:goods|inventory|products|merchandise|services)\s+(?:we\s+|that\s+we\s+)?(?:sold|bought|purchased))\b/gi)];
   let subStart = 0;
   let subEnd = sentence.length;
   for (const b of boundaries) {
@@ -125,12 +125,13 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   // modify document handling/receipt, NOT payment/settlement timing — even when "paid" modifies "invoice".
   const docNounPattern = '(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)';
   const docHandlingVerbPattern = '(?:received|delivered|arrived|mailed|forwarded|dispatched|entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)';
+  const receiptObjectPattern = String.raw`\breceiv(?:e|es|ed|ing)\s+(?:(?!\b(?:payment|cash|funds|transfer|money|proceeds)\b)[\w'-]+\s+){0,8}${docNounPattern}\b`;
   const docPassiveInBeforeRegex = new RegExp(
     `\\b${docNounPattern}\\b[^.!?;]*?\\b(?:was|were|is|are|has\\s+been|had\\s+been)\\s+(?:[\\w'-]+ly\\s+|just\\s+|only\\s+|later\\s+|subsequently\\s+|then\\s+){0,2}${docHandlingVerbPattern}\\b`,
     'i'
   );
   const docActiveReceiptInBeforeRegex = new RegExp(
-    `\\breceiv(?:e|es|ed|ing)\\s+(?:the\\s+|a\\s+|an?\\s+|our\\s+|a\\s+copy\\s+of\\s+(?:the\\s+)?)?(?:paid\\s+|supplier\\s+|tax\\s+)?${docNounPattern}\\b(?![^.!?;]*\\b(?:payment|cash|funds|transfer)\\b)`,
+    receiptObjectPattern,
     'i'
   );
   const docPassiveBeforeRegex = /\b(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)\s+(?:(?:was|were|is|are|has\s+been|had\s+been)\s+)?(?:[\w'-]+ly\s+|just\s+|only\s+|later\s+|subsequently\s+|then\s+){0,2}(?:received|delivered|arrived|mailed|forwarded|dispatched|entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)(?:\s+(?:by|via|through|from|in|into|to)\s+(?:the\s+|an?\s+|our\s+)?[\w'-]+(?:\s+[\w'-]+)?)?\s+(?:on|in|as\s+of)?\s*$/i;
@@ -151,6 +152,8 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   ) {
     return 'ADMIN';
   }
+  if (/\b(?:recognition|transaction)\s+date\b/i.test(clause)) return 'RECOGNITION';
+  if (/\b(?:payment|settlement)\s+date\b/i.test(clause)) return 'SETTLEMENT';
   const hasRecVerb = /\b(?:bought|buy|buys|purchased|purchase|sold|sell|sells|delivered|credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit)\b/i.test(clause);
   const hasSetVerb = /\b(?:paid|pay|pays|settled|settle|remitted|remit|received|receive|collected|collect)\b/i.test(clause);
   if (hasSetVerb && !hasRecVerb) return 'SETTLEMENT';
@@ -179,7 +182,9 @@ export function extractAllExplicitTransactionDates(query: string): { dates: Extr
   const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
     const before = sanitized.slice(Math.max(0, idx - 90), idx);
     const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 60));
-    if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
+    const isPaymentDeadline = /\b(?:expected\s+(?:the\s+)?payment|payment\s+(?:was\s+)?expected|payment\s+(?:must|should|has\s+to)\s+(?:reach|arrive|be\s+received)(?:\s+[\w'-]+){0,5})\s+(?:by|before)\s*$/i.test(before) ||
+      /^\s*(?:is\s+|was\s+)?(?:the\s+)?(?:last|final|latest)\s+(?:[\w'-]+\s+){0,3}(?:day|date)\s+(?:to\s+pay|for\s+payment)\b/i.test(after);
+    if (duePrefixPattern.test(before) || dueSuffixPattern.test(after) || isPaymentDeadline) return;
     if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
     rawCandidates.push({ index: idx, end: idx + rawLen, day, month, year });
   };
@@ -1058,16 +1063,15 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   const normalizedQuery = query.normalize('NFC');
   if (!/\b(?:monthly\s+)?salary\b/i.test(normalizedQuery)) return false;
   if (/\bsalaries\b/i.test(normalizedQuery)) return false;
-  if (
-    /\b(?:casual|daily|weekly|hourly|temp(?:orary)?)\s+(?:wage|wages|pay|salary|salaries|worker|workers|staff|labour|labor|contractor|contractors|rate|basis)\b/i.test(normalizedQuery) ||
-    (/\b(?:casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(normalizedQuery) && !/\bmonthly\s+salary\b/i.test(normalizedQuery))
-  ) {
+  // A named monthly salary remains payroll even if the employee's hours are
+  // reconciled weekly or the query describes another periodic activity.
+  if (!/\bmonthly\s+salary\b/i.test(normalizedQuery) &&
+      /\b(?:casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(normalizedQuery)) {
     return false;
   }
   if (/\b(?:to|for)\s+(?:our|my|his|her|their|an?|the|this|one|each|individual)\s+(?:employee|worker|staff\s+member|team\s+member|intern|manager|director|assistant|clerk|engineer|designer|developer|accountant|cashier|driver|cleaner|technician|consultant)\b/i.test(normalizedQuery)) {
     return true;
   }
-  const queryHasUppercase = /\p{Lu}/u.test(normalizedQuery);
   const matches = normalizedQuery.matchAll(/\b(to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?(\p{L}[\p{L}\p{M}'’-]{0,24})(?![\p{L}\p{M}\d])(?:\s+(\p{L}[\p{L}\p{M}'’-]{0,24})(?![\p{L}\p{M}\d]))?/giu);
   for (const m of matches) {
     const prep = m[1].toLowerCase();
@@ -1085,7 +1089,6 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
         rawSecond &&
         secondLower &&
         (secondLower.length >= 2 || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
-        (!queryHasUppercase || /^\p{Lu}/u.test(rawSecond) || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
         !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(secondLower) &&
         !MONTH_AND_DAY_TOKENS.has(secondLower)
       );
@@ -2931,6 +2934,22 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       item.patterns.every(pattern => pattern.test(query)));
   if (!template) return undefined;
 
+  if (hasUnresolvedMonetaryAmount(query)) {
+    return {
+      scenarioType: 'BASIC_BOOKKEEPING',
+      authorityStatus: 'CONDITIONAL',
+      queryIntent: 'TRANSACTION',
+      primaryDomain: 'ACCOUNTING_SFRS',
+      rawQuery: query,
+      transactionTitle: template.title,
+      functionalCurrency: 'SGD',
+      transactionCurrency: 'SGD',
+      directGroups: [],
+      isComplete: false,
+      missingFields: [need('amount', 'Confirmed transaction amount', 'Please confirm the amount and currency of each leg. An ambiguous amount or range cannot be posted.')]
+    };
+  }
+
   const allAmounts = getAllAmounts(query);
   const pair = template.accounts(query);
 
@@ -4251,10 +4270,22 @@ export function resolveBasicOwnerDrawingsFollowUp(
       const uniqueDate = dateCheck.dates.length === 1 ? dateCheck.dates[0].date : undefined;
       const targetAccountRes = resolveCashOrBankAccount(targetText, 'missing');
       const amendedAmounts = getAllAmounts(targetText);
+      // A mentioned cash movement is not a replacement for the original gross
+      // transaction. Require a statement of the revised amount itself.
+      const amountMention = amendedAmounts[0];
+      const amountPrefix = amountMention ? targetText.slice(0, targetText.lastIndexOf(amountMention.raw)) : '';
+      const amountLabel = /\b(?:amount|total|price|cost|value)\s+(?:actually\s+)?(?:is|was|equals?|should\s+be|should\s+have\s+been|to)\s*$/i;
+      const bareCorrection = /^\s*(?:actually|correction|i\s+mean)[\s,:-]*(?:(?:it\s+(?:was|is)\s+)?)$/i;
+      const amountSuffix = amountMention
+        ? targetText.slice(targetText.lastIndexOf(amountMention.raw) + amountMention.raw.length).trim()
+        : '';
+      const affirmsReplacement = (amountLabel.test(amountPrefix) || bareCorrection.test(amountPrefix)) &&
+        /^[.!?]*$/.test(amountSuffix);
       const canAmendAmount =
         currentScenario.directGroups!.length === 1 &&
         currentScenario.directGroups![0].lines.length === 2 &&
-        amendedAmounts.length === 1;
+        amendedAmounts.length === 1 &&
+        affirmsReplacement;
 
       const hasCashOrBankLine = currentScenario.directGroups!.some(grp =>
         grp.lines.some(line => line.accountCode === '1000' || line.accountCode === '1010')
@@ -4262,7 +4293,9 @@ export function resolveBasicOwnerDrawingsFollowUp(
       const willUpdateAccount = Boolean(targetAccountRes.account && !targetAccountRes.conflict && hasCashOrBankLine);
       const willUpdateDate = Boolean(uniqueDate);
 
-      if (dateCheck.dates.length > 1 || amendedAmounts.length > 1 || targetAccountRes.conflict) {
+      if (dateCheck.dates.length > 1 || amendedAmounts.length > 1 || targetAccountRes.conflict ||
+          hasForeignCurrencyMention(targetText) || hasUnresolvedMonetaryAmount(targetText) ||
+          (amountMention && !canAmendAmount && !isHypotheticalAmendment)) {
         return {
           ...currentScenario,
           rawQuery: query,
@@ -4270,7 +4303,7 @@ export function resolveBasicOwnerDrawingsFollowUp(
           committedDirectGroups: priorCommittedSnapshot,
           isComplete: false,
           authorityStatus: 'CONDITIONAL',
-          missingFields: [need('amendmentValue', 'Replacement value', 'Multiple or conflicting replacement values were mentioned. Please state a single corrected date, amount, or payment account.')]
+          missingFields: [need('amendmentValue', 'Replacement value', 'Please affirm one corrected posting date, original transaction amount in SGD, or payment account. A separate payment or tentative amount does not replace the original transaction.')]
         };
       }
 
@@ -4483,35 +4516,40 @@ export function resolveBasicOwnerDrawingsFollowUp(
 
   // recognitionDate / settlementDate follow-up
   if (missingKeys.has('recognitionDate') || missingKeys.has('settlementDate')) {
+    const requestsRecognition = missingKeys.has('recognitionDate');
+    const targetKey = requestsRecognition ? 'recognitionDate' : 'settlementDate';
+    const targetLabel = requestsRecognition ? 'Transaction recognition date' : 'Payment/settlement date';
     const dateCheck = extractAllExplicitTransactionDates(query);
     if (dateCheck.invalid) {
       return {
         ...currentScenario,
-        rawQuery: query,
         directGroups: [],
         isComplete: false,
         authorityStatus: 'CONDITIONAL',
-        missingFields: [need('eventDate', 'Valid transaction date', 'Please provide a valid calendar date in DD/MM/YYYY format.')]
+        missingFields: [need(targetKey, targetLabel, 'Please provide a valid calendar date in DD/MM/YYYY format.')]
       };
     }
-    const substantiveDates = dateCheck.dates.filter(d => d.clauseRole !== 'ADMIN');
-    if (dateCheck.dates.length > 0 && substantiveDates.length === 0) {
-      const targetKey = missingKeys.has('recognitionDate') ? 'recognitionDate' : 'settlementDate';
-      const targetLabel = targetKey === 'recognitionDate' ? 'Transaction recognition date' : 'Payment/settlement date';
+    const expectedRole = requestsRecognition ? 'RECOGNITION' : 'SETTLEMENT';
+    const bareDateReply = /^(?:(?:on|as\s+of|it\s+was)\s+)?(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?[a-z]+\s+\d{4}|[a-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})$/i.test(answer);
+    const matchingDates = dateCheck.dates.filter(d =>
+      d.clauseRole === expectedRole || (bareDateReply && d.clauseRole === 'OTHER')
+    );
+    if (dateCheck.dates.length > 0 && matchingDates.length !== 1) {
       return {
         ...currentScenario,
-        rawQuery: query,
         directGroups: [],
         isComplete: false,
         authorityStatus: 'CONDITIONAL',
-        missingFields: [need(targetKey, targetLabel, 'The date provided appears to be a document recording, filing, or receipt date rather than the actual transaction recognition or settlement date. Please confirm the actual transaction recognition or settlement date in DD/MM/YYYY format.')]
+        missingFields: [need(targetKey, targetLabel, requestsRecognition
+          ? 'Please confirm the date the purchase or sale was recognised. Document and payment dates do not establish this date.'
+          : 'Please confirm the date the payment or receipt was completed. Document and recognition dates do not establish this date.')]
       };
     }
-    if (substantiveDates.length === 1) {
-      if (missingKeys.has('recognitionDate')) {
-        return matchBasicTransaction(`On ${substantiveDates[0].date}, ${baseQuery}`);
+    if (matchingDates.length === 1) {
+      if (requestsRecognition) {
+        return matchBasicTransaction(`On ${matchingDates[0].date}, ${baseQuery}`);
       }
-      return matchBasicTransaction(`${baseQuery}; settled on ${substantiveDates[0].date}`);
+      return matchBasicTransaction(`${baseQuery}; settled on ${matchingDates[0].date}`);
     }
   }
 

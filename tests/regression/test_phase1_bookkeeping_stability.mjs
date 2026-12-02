@@ -2673,6 +2673,157 @@ async function withMockedFetch(handler, fn) {
   }
   assert.equal(explicitMixedFalse.scenarioState.directGroups?.length || 0, 0, 'R7-Bonus (journal:false): explicit opt-out omits directGroups even when query asks for journal');
   assert.equal(explicitMixedFalse.deterministicJournalScenario, undefined, 'R7-Bonus (journal:false): explicit opt-out omits deterministicJournalScenario');
+
+  const openCreditSale = updateCommittedJournalScenario(null, await parseAccountingQuery(
+    'On 01/11/2026 we sold goods to a customer for SGD 850 on 30-day credit terms.', null
+  ), 'SFRS_I');
+  const closedCreditSale = updateCommittedJournalScenario(openCreditSale, await parseAccountingQuery(
+    'We received the remaining customer receivable of SGD 850 by bank transfer.', openCreditSale
+  ), 'SFRS_I');
+  assert.ok(extractAccountingContext(closedCreditSale).outstandingBalances.some(balance => balance.settledAmount === 850 && balance.remainingAmount === 0));
+  for (const [prior, query] of [
+    [committedTwoDatePurchase, 'We paid SGD 1,800 on the closed-out supplier invoice via the new supplier settlement instructions by bank transfer.'],
+    [closedCreditSale, 'We received SGD 850 again to settle the same customer invoice for the goods sold in November by bank transfer.']
+  ]) {
+    const duplicate = await parseAccountingQuery(query, prior);
+    assert.equal(duplicate.isComplete, false, query);
+    assert.equal(duplicate.directGroups?.length ?? 0, 0, query);
+    assert.equal(updateCommittedJournalScenario(prior, duplicate, 'SFRS_I'), prior, query);
+  }
+
+  const scannedInvoice = matchBasicTransaction('On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms and paid immediately by bank transfer. We received a scanned duplicate of the paid invoice on 01/11/2026.');
+  assert.equal(scannedInvoice?.isComplete, true);
+  assert.deepEqual(scannedInvoice.directGroups.map(group => group.eventDate), ['01/10/2026']);
+
+  const coordinatedInvoice = matchBasicTransaction('On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms. The supplier invoice was received on 03/10/2026 and we paid it by bank transfer on 01/11/2026.');
+  assert.equal(coordinatedInvoice?.isComplete, true);
+  assert.deepEqual(coordinatedInvoice.directGroups.map(group => group.eventDate), ['01/10/2026', '01/11/2026']);
+
+  const wrongDateRole = await parseAccountingQuery('We actually paid the invoice by bank transfer on 15/10/2026.', missingRecDatePending);
+  assert.equal(wrongDateRole.isComplete, false);
+  assert.ok(wrongDateRole.missingFields.some(field => field.fieldKey === 'recognitionDate'));
+  const recognitionDateReply = await parseAccountingQuery('The original purchase recognition date was 01/10/2026.', wrongDateRole);
+  assert.deepEqual(recognitionDateReply.directGroups.map(group => group.eventDate), ['01/10/2026', '01/11/2026']);
+
+  for (const query of [
+    'Our bookkeeper prepared an SGD 3,500 payment instruction to settle the remaining supplier payable via bank transfer. Prepare the journal entry.',
+    'The SGD 3,500 bank transfer for the remaining supplier payable is awaiting sign-off. Prepare the journal entry.',
+    'We paid SGD 3,500 against the remaining supplier payable by bank transfer. The bank declined the payment. A separate transfer succeeded. Prepare the journal entry.'
+  ]) {
+    const parsed = await parseAccountingQuery(query, committedPurchaseR2);
+    assert.equal(updateCommittedJournalScenario(committedPurchaseR2, parsed, 'SFRS_I'), committedPurchaseR2, query);
+    const recovered = createGroundedSynthesisFailureResponse(
+      { messageText: 'Offline', scenarioState: parsed },
+      { deterministicScenario: parsed, userInput: query, standard: 'SFRS_I', priorScenario: committedPurchaseR2 }
+    );
+    assert.equal(recovered.deterministicJournalScenario, undefined, query);
+  }
+
+  for (const [query, amount, lines] of [
+    ['Our client has just paid SGD 1,200 by bank and SGD 600 in cash for a workspace membership. Prepare the journal entry.', 1800, [
+      { accountName: 'Sales Revenue', category: 'REVENUE', debit: 1800, credit: 0 },
+      { accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1200 },
+      { accountName: 'Cash', category: 'ASSET', debit: 0, credit: 600 }
+    ]],
+    ['There is an SGD 1,800 workspace membership bill; we paid SGD 2,400. Prepare the journal entry.', 4200, [
+      { accountName: 'Operating Expense', category: 'EXPENSE', debit: 4200, credit: 0 },
+      { accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 2400 },
+      { accountName: 'Cash', category: 'ASSET', debit: 0, credit: 1800 }
+    ]],
+    ['Paid SGD 200 by bank and $500 (CAD) in cash for workspace membership. Prepare the journal entry.', 700, [
+      { accountName: 'Operating Expense', category: 'EXPENSE', debit: 700, credit: 0 },
+      { accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 200 },
+      { accountName: 'Cash', category: 'ASSET', debit: 0, credit: 500 }
+    ]],
+    ['Paid SGD 200 by bank and RM500 in cash for workspace membership. Prepare the journal entry.', 200, [
+      { accountName: 'Operating Expense', category: 'EXPENSE', debit: 200, credit: 0 },
+      { accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 200 }
+    ]],
+    ['Paid SGD 250–500 by bank for workspace membership. Prepare the journal entry.', 250, [
+      { accountName: 'Operating Expense', category: 'EXPENSE', debit: 250, credit: 0 },
+      { accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 250 }
+    ]]
+  ]) {
+    const result = await withMockedFetch(
+      buildProposalMockFetch([{
+        id: 'adversarial-proposal', eventDate: '28/11/2026', title: 'Workspace membership', summary: 'Workspace membership',
+        lines: lines.map((line, index) => ({ id: 'l' + index, ...line })), rationalePoints: []
+      }], amount),
+      () => processAccountingQuery(query, null, 'SFRS_I', mockedOpenAiProvider, undefined,
+        [{ id: 'adversarial-proposal', sender: 'user', timestamp: '', text: query }], { journal: true, statutory: false })
+    );
+    assert.equal(result.scenarioState.directGroups?.length ?? 0, 0, query);
+  }
+
+  for (const query of [
+    'Actually, the customer paid SGD 250 of the sale total.',
+    'Actually, the amount of SGD 250 is tentative pending approval.',
+    'Actually, the bank declined the SGD 250 transaction.',
+    'Actually, the sale amount was $500 (CAD).'
+  ]) {
+    const amendment = await parseAccountingQuery(query, committedSaleR3);
+    assert.equal(updateCommittedJournalScenario(committedSaleR3, amendment, 'SFRS_I'), committedSaleR3, query);
+  }
+  const acceptedCorrection = await parseAccountingQuery('Actually, the sale amount was SGD 900.', committedSaleR3);
+  assert.ok(acceptedCorrection.directGroups?.some(group => group.lines.some(line => line.credit === 900)));
+
+  const newInvoice = await parseAccountingQuery('We paid SGD 500 to the supplier for a new invoice number INV-999 by bank transfer. Prepare the journal entry.', committedPurchaseR2);
+  assert.ok(newInvoice.isComplete);
+  assert.ok(newInvoice.directGroups.every(group => !group.targetTransactionId && !group.id.startsWith('grp-settle-')));
+  assert.ok(extractAccountingContext(committedPurchaseR2).outstandingBalances.some(balance => balance.remainingAmount === 3500));
+  const standaloneAccounts = 'Which ledger accounts would you use for a platform membership on 28/11/2026?';
+  assert.equal(hasSameTransactionPriorMonetaryEvidence(incompleteCoworkingPrior, { ...passivePlatformCandidate, rawQuery: standaloneAccounts }, standaloneAccounts), false);
+
+  for (const query of [
+    'We paid monthly salary of SGD 5,000 for may tan by bank transfer.',
+    'We paid monthly salary of SGD 5,000 to Élodie and reconcile her hours on a weekly basis, by bank transfer.'
+  ]) {
+    assert.equal((await parseAccountingQuery(query, null)).scenarioType, 'PAYROLL_CPF_SALARY', query);
+  }
+
+  for (const [outcome, bankCredit, payableCredit] of [
+    ['The bank declined the payment. A separate transfer succeeded.', 0, 1800],
+    ['The equipment warranty registration is pending.', 1800, 0]
+  ]) {
+    const equipment = await parseAccountingQuery('We bought office equipment for SGD 1,800 and paid the full amount immediately by bank transfer. ' + outcome + ' No GST applies.', null);
+    const journalLines = equipment.directGroups?.flatMap(group => group.lines) ?? [];
+    assert.equal(journalLines.filter(line => line.accountCode === '1010').reduce((sum, line) => sum + line.credit, 0), bankCredit, outcome);
+    assert.equal(journalLines.filter(line => /trade payables/i.test(line.accountName)).reduce((sum, line) => sum + line.credit, 0), payableCredit, outcome);
+  }
+
+  for (const deadline of ['Payment must reach the landlord by 30/11/2026.', '30/11/2026 is the last Singapore business day to pay.']) {
+    assert.deepEqual(extractExplicitTransactionDate('We paid rent of SGD 75 by bank transfer. ' + deadline), {}, deadline);
+  }
+
+  const mixedGstClaim = 'We settled the remaining supplier payable balance by bank transfer. Is input GST claimable? Please prepare the journal entry.';
+  for (const options of [undefined, { journal: true, statutory: true }, { journal: false, statutory: true }]) {
+    const result = await withMockedFetch(
+      async () => new Response('offline', { status: 503 }),
+      () => processAccountingQuery(mixedGstClaim, committedPurchaseR2, 'SFRS_I', undefined, undefined, [], options)
+    );
+    if (options?.journal === false) {
+      assert.equal(result.scenarioState.directGroups?.length ?? 0, 0);
+      assert.equal(result.deterministicJournalScenario, undefined);
+    } else {
+      assert.ok(result.scenarioState.hasCompleteDeterministicJournal);
+      assert.ok(result.deterministicJournalScenario?.isComplete);
+      for (const candidate of [result.scenarioState, result.deterministicJournalScenario]) {
+        const committed = updateCommittedJournalScenario(committedPurchaseR2, candidate, 'SFRS_I');
+        assert.ok(extractAccountingContext(committed).outstandingBalances.every(balance => balance.remainingAmount === 0));
+      }
+    }
+  }
+
+  const mixedWithTaxAmount = 'We settled the remaining supplier payable balance by bank transfer, and can you explain if the SGD 250 input GST is claimable? Please prepare the journal entry.';
+  const mixedWithTaxAmountResult = await withMockedFetch(
+    async () => new Response('offline', { status: 503 }),
+    () => processAccountingQuery(mixedWithTaxAmount, committedPurchaseR2, 'SFRS_I')
+  );
+  for (const candidate of [mixedWithTaxAmountResult.scenarioState, mixedWithTaxAmountResult.deterministicJournalScenario]) {
+    assert.ok(candidate?.directGroups?.some(group => group.targetTransactionId && group.totalDebit === 3500));
+    const committed = updateCommittedJournalScenario(committedPurchaseR2, candidate, 'SFRS_I');
+    assert.ok(extractAccountingContext(committed).outstandingBalances.every(balance => balance.remainingAmount === 0));
+  }
 }
 
 console.log('PASS | Phase 1 bookkeeping stability & multi-turn context suite passed.');

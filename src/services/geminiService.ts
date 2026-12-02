@@ -783,7 +783,7 @@ export function createGroundedSynthesisFailureResponse(
     messageText = '### Statutory evidence unresolved\n\nThe available evidence did not support a verified answer to the statutory question.' +
       (balancedJournalAvailable ? '\n\nThe deterministic journal remains available in the Double Entry Journal tab.' : '');
   }
-  return {
+  const fallbackResponse: GeminiResponse = {
     ...response,
     ...(deterministicJournalScenario ? { deterministicJournalScenario } : {}),
     messageText,
@@ -802,6 +802,36 @@ export function createGroundedSynthesisFailureResponse(
       officialAnswerLinks: [...new Map(officialAnswerLinks.map(link => [link.url, link])).values()]
     },
     clarifications: engineMissingFields
+  };
+  const admittedSettlement = response.deterministicJournalScenario;
+  return admittedSettlement?.hasCompleteDeterministicJournal
+    ? attachVerifiedSettlementJournal(fallbackResponse, admittedSettlement)
+    : fallbackResponse;
+}
+
+function attachVerifiedSettlementJournal(
+  response: GeminiResponse,
+  journal: AccountingScenarioState
+): GeminiResponse {
+  return {
+    ...response,
+    deterministicJournalScenario: journal,
+    scenarioState: {
+      ...response.scenarioState,
+      scenarioType: journal.scenarioType,
+      queryIntent: 'HYBRID',
+      transactionId: journal.transactionId,
+      functionalCurrency: journal.functionalCurrency,
+      transactionCurrency: journal.transactionCurrency,
+      directGroups: journal.directGroups,
+      committedDirectGroups: journal.committedDirectGroups,
+      projectedGroups: undefined,
+      isHypothetical: false,
+      actualEvents: journal.actualEvents,
+      accountingEvents: journal.accountingEvents,
+      missingFields: journal.missingFields,
+      hasCompleteDeterministicJournal: true
+    }
   };
 }
 
@@ -1070,10 +1100,12 @@ async function processAccountingQueryCore(
   let authorityEvidenceQueryIntent: AccountingScenarioState['queryIntent'];
   let requestCompletenessContext: RequestCompletenessContext | undefined;
   let advisoryFailureStatus: AdvisoryFailureStatus | undefined;
+  let verifiedSettlementJournal: AccountingScenarioState | undefined;
   const attachAdvisoryFailureStatus = (response: GeminiResponse): GeminiResponse => advisoryFailureStatus
     ? { ...response, advisoryFailureStatus }
     : response;
   const attachAmendmentProvenance = (response: GeminiResponse): GeminiResponse => {
+    if (verifiedSettlementJournal) response = attachVerifiedSettlementJournal(response, verifiedSettlementJournal);
     if (!amendmentResolution.amendments?.length && !authorityEvidencePresentation && !requestCompletenessContext) return attachAdvisoryFailureStatus(response);
     const balancedJournalAvailable = Boolean(response.scenarioState.directGroups?.some(group =>
       group.isBalanced && group.lines?.length > 0 && group.totalDebit > 0 && group.totalCredit > 0
@@ -1198,8 +1230,11 @@ async function processAccountingQueryCore(
   // before the generic journal clarification gate can discard the chronology.
   const journalIntentQuery = removeNegatedJournalDirectives(userInput);
   const outputJournalRequested = Boolean(outputPreference?.journal);
+  const asksToRecordSettlement = Boolean(activeScenario &&
+    /(?:^|[.!?;]\s*)(?:please\s+)?(?:record|book|post)\s+(?:it|this|that)\s*(?:[.!?]|$)/i.test(journalIntentQuery) &&
+    hasAffirmativeCompletedSettlement(userInput));
   let semanticAccountingJournalRequest = false;
-  let journalRequested = Boolean(outputJournalRequested || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
+  let journalRequested = Boolean(outputJournalRequested || asksToRecordSettlement || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
   const deterministicClassification = classifyQuestion(userInput);
   const explicitNewQuestion = /\b(?:new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(userInput) ||
     hasAffirmativeResetDirective(userInput);
@@ -1276,7 +1311,7 @@ async function processAccountingQueryCore(
     singleRail?: 'BANK' | 'CASH';
   };
 
-  const analyzeTurnMentions = (text: string, mentions: ExplicitMonetaryMention[]): TurnAmountAnalysis => {
+  const analyzeTurnMentions = (text: string, mentions: ExplicitMonetaryMention[]): TurnAmountAnalysis | undefined => {
     const allSgd = mentions.every(m => m.currency === 'SGD');
     const hasTotalLabel = mentions.some(m => m.isTotalLabel) ||
       /\b(?:total(?:s|ing|led)?|incurred|expense\s+(?:is|was|of)|invoice\s+(?:is|was|of)|cost\s+(?:is|was|of))\b/i.test(text);
@@ -1295,11 +1330,13 @@ async function processAccountingQueryCore(
         singleRail: mentions[0].rail
       };
     }
-    const explicitTotalMention = mentions.find(m => m.isTotalLabel);
-    if (explicitTotalMention) {
-      const rest = mentions.filter(m => m !== explicitTotalMention);
+    const labeledTotals = mentions.filter(m => m.isTotalLabel);
+    if (labeledTotals.length > 1) return undefined;
+    if (labeledTotals.length === 1) {
+      const [explicitTotal] = labeledTotals;
+      const rest = mentions.filter(m => m !== explicitTotal);
       return {
-        totalCents: explicitTotalMention.valueCents,
+        totalCents: explicitTotal.valueCents,
         statedParts: rest.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
         isExplicitSubPart: false,
         hasTotalLabel: true,
@@ -1325,53 +1362,18 @@ async function processAccountingQueryCore(
         };
       }
     }
-    const unrailedMentions = mentions.filter(m => !m.rail);
-    const railedMentions = mentions.filter(m => Boolean(m.rail));
-    if (
-      mentions.length >= 2 &&
-      unrailedMentions.length === 1 &&
-      railedMentions.length === mentions.length - 1 &&
-      !/\b(?:plus|and\s+another|in\s+addition)\b/i.test(text)
-    ) {
-      return {
-        totalCents: unrailedMentions[0].valueCents,
-        statedParts: railedMentions.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
-        isExplicitSubPart: false,
-        hasTotalLabel: true,
-        isPaymentTurn,
-        allSgd
-      };
-    }
-    const sumAll = mentions.reduce((a, m) => a + m.valueCents, 0);
-    let maxIdx = 0;
-    for (let i = 1; i < mentions.length; i++) {
-      if (mentions[i].valueCents > mentions[maxIdx].valueCents) maxIdx = i;
-    }
-    const maxVal = mentions[maxIdx].valueCents;
-    const others = mentions.filter((_, idx) => idx !== maxIdx);
-    const othersSum = others.reduce((a, m) => a + m.valueCents, 0);
-    if (maxVal === othersSum) {
-      return {
-        totalCents: maxVal,
-        statedParts: others.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
-        isExplicitSubPart: false,
-        hasTotalLabel: true,
-        isPaymentTurn,
-        allSgd
-      };
-    }
-    if (/\b(?:total(?:s|ing)?|of\s+(?:which|that|this)|balance|remainder|remaining|rest|out\s+of|including|inclusive)\b/i.test(text)) {
-      return {
-        totalCents: maxVal,
-        statedParts: others.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
-        isExplicitSubPart: false,
-        hasTotalLabel: true,
-        isPaymentTurn,
-        allSgd
-      };
-    }
+    // A single journal total can be calculated from coordinated components of
+    // one payment. Independent mentions (e.g. an invoice and a payment) are
+    // not addends merely because they occur in the same turn.
+    if (!hasAffirmativeCompletedSettlement(text) || mentions.some((mention, index) => {
+      if (!mention.rail || mention.start < 0) return true;
+      if (index === 0) return false;
+      const between = text.slice(mentions[index - 1].end, mention.start);
+      return /[.!?;\n]|\b(?:or|but|however|whereas|while)\b/i.test(between) ||
+        !/\b(?:and|plus)\s*(?:another\s*)?$/i.test(between.trim());
+    })) return undefined;
     return {
-      totalCents: sumAll,
+      totalCents: mentions.reduce((sum, m) => sum + m.valueCents, 0),
       statedParts: mentions.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
       isExplicitSubPart: false,
       hasTotalLabel,
@@ -1388,24 +1390,21 @@ async function processAccountingQueryCore(
   };
 
   const inferExpectedCashSide = (text: string): 'CREDIT' | 'DEBIT' | undefined => {
-    // Strip non-cash document/goods receipt phrasing ("received the invoice", "received a copy of the invoice", "received goods")
-    // so it does not cancel an explicit cash outflow ("Paid SGD 1,200 by bank...").
-    const cleaned = text.replace(
-      /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+|supplier(?:'s)?\s+|vendor(?:'s)?\s+)?(?:(?:hard|soft|pdf|digital|electronic|scanned|signed|stamped|revised|final|updated|original|duplicate|tax)\s+)*(?:(?:cop(?:y|ies)|scan|photo|pdf|confirmation|acknowledg(?:e)?ment)\s+of\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+)?)?(?:tax\s+)?(?:invoice|bill|statement|quote|quotation|receipt|goods|inventory|equipment|delivery|order|services?|notice|confirmation|document|pdf|voucher)\b/gi,
-      ' '
-    );
-    const hasCustomerInflowActor = /\b(?:our\s+|the\s+|a\s+)?(?:customer|client|debtor|buyer|tenant|shareholder|subscriber)s?\s+(?:has\s+|have\s+|had\s+)?(?:paid|remitted|transferred|settled|deposited)\b/i.test(cleaned);
-    const hasEntityOutflowActor = /\b(?:we|i|the\s+company|our\s+company|the\s+business)\s+(?:has\s+|have\s+|had\s+)?(?:paid|remitted|transferred|disbursed|spent)\b|^\s*(?:paid|remitted|transferred|disbursed|spent)\b/i.test(cleaned);
-    if (hasCustomerInflowActor && !hasEntityOutflowActor) return 'DEBIT';
-    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(cleaned);
-    const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(cleaned);
+    // Bind direction to the payer's verb phrase or an affirmative monetary
+    // receipt before considering the generic vocabulary of the transaction.
+    const customerRole = /\b(?:customer|client|debtor|buyer|tenant|shareholder|subscriber)s?\b/i;
+    const payerActions = [...text.matchAll(/\b(we|i|(?:the|our)\s+(?:company|business)|(?:customer|client|debtor|buyer|tenant|shareholder|subscriber)s?)\s+(?:(?:has|have|had|just|already|in\s+fact|[a-z]+ly)\s+){0,3}(?:paid|remitted|transferred|settled|deposited|disbursed|spent)\b/gi)];
+    const customerPayment = payerActions.some(action => customerRole.test(action[1]));
+    const entityPayment = payerActions.some(action => !customerRole.test(action[1]));
+    // Document or goods receipts are not evidence of a cash inflow.
+    const monetaryReceipt = /\b(?:received|collected)\s+(?:sgd(?=\s*\d)|s?\$|\d|(?:(?:a|the|our)\s+)?(?:(?:membership|subscription|service)\s+fees?|payment|cash|funds|money|monies|transfer|deposit|proceeds|refund|settlement|remittance)\b)/i.test(text);
+    if (customerPayment || monetaryReceipt) return entityPayment ? undefined : 'DEBIT';
+    if (entityPayment) return 'CREDIT';
+    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(text);
+    const hasInflow = /\b(?:sold|sell|proceeds|revenue|sales\s+income|refund\s+received)\b/i.test(text);
+    if (customerRole.test(text) && hasOutflow && !/^\s*(?:paid|remitted|spent|disbursed)\b/i.test(text)) return undefined;
     if (hasOutflow && !hasInflow) return 'CREDIT';
     if (hasInflow && !hasOutflow) return 'DEBIT';
-    if (hasOutflow && hasInflow) {
-      const hasExplicitPaymentActionOutflow = /\b(?:paid|remitted|transferred|disbursed|spent)\s+(?:sgd|s\$|\$|\d)/i.test(cleaned);
-      const hasExplicitMonetaryOrCustomerInflow = /\b(?:received|collected)\s+(?:sgd|s\$|\$|\d|(?:a\s+|the\s+)?(?:payment|cash|funds|money|monies|transfer|deposit|proceeds|refund|settlement|remittance))|\b(?:customer|client)\s+(?:paid|remitted|transferred|settled)\b/i.test(cleaned);
-      if (hasExplicitPaymentActionOutflow && !hasExplicitMonetaryOrCustomerInflow) return 'CREDIT';
-    }
     return undefined;
   };
 
@@ -1473,6 +1472,7 @@ async function processAccountingQueryCore(
     const usedLineIndices = new Set<number>();
     for (const part of statedParts) {
       if (!part.rail) continue;
+      if (!expectedCashSide) return false;
       const match = availableLines.find(
         item => !usedLineIndices.has(item.idx) && item.cents === part.valueCents && lineMatchesPaymentRail(item.line, part.rail!, expectedCashSide)
       );
@@ -1531,6 +1531,7 @@ async function processAccountingQueryCore(
       const pushPriorTurn = (text: string, mentions: ExplicitMonetaryMention[]) => {
         if (mentions.length === 0) return;
         const analysis = analyzeTurnMentions(text, mentions);
+        if (!analysis) return;
         const key = `${analysis.totalCents}:${analysis.statedParts.map(p => `${p.valueCents}${p.rail || ''}`).join(',')}:${analysis.isExplicitSubPart ? '1' : '0'}:${analysis.allSgd ? '1' : '0'}`;
         if (!seenPriorKeys.has(key)) {
           seenPriorKeys.add(key);
@@ -1597,9 +1598,9 @@ async function processAccountingQueryCore(
         );
         if (currentMentions.length >= 2) {
           const currentAnalysis = analyzeTurnMentions(userInput, currentMentions);
-          amountSupported =
+          amountSupported = Boolean(currentAnalysis &&
             debitCents === currentAnalysis.totalCents &&
-            areLineAllocationsSupported(proposalLines, debitLineCents, creditLineCents, currentAnalysis.totalCents, currentAnalysis.statedParts, expectedCashSide);
+            areLineAllocationsSupported(proposalLines, debitLineCents, creditLineCents, currentAnalysis.totalCents, currentAnalysis.statedParts, expectedCashSide));
         } else if (currentMentions.length === 1) {
           const currentSingle = currentMentions[0];
           const currentAnalysis = analyzeTurnMentions(userInput, currentMentions);
@@ -1608,11 +1609,11 @@ async function processAccountingQueryCore(
           );
           const hasLargerPriorTotal = priorTurnAnalyses.some(
             p => p.allSgd && !p.isExplicitSubPart && p.totalCents > currentSingle.valueCents &&
-              (p.hasTotalLabel || currentAnalysis.isExplicitSubPart)
+              (p.hasTotalLabel || currentAnalysis?.isExplicitSubPart)
           );
           const currentIsPartialPaymentOfPriorTotal =
             hasLargerPriorTotal &&
-            (currentAnalysis.isExplicitSubPart || (currentAnalysis.isPaymentTurn && !currentAnalysis.hasTotalLabel));
+            (currentAnalysis?.isExplicitSubPart || (currentAnalysis?.isPaymentTurn && !currentAnalysis.hasTotalLabel));
           if (matchingLargerPrior) {
             amountSupported = areLineAllocationsSupported(
               proposalLines,
@@ -1784,9 +1785,11 @@ async function processAccountingQueryCore(
     onConversationScope?.(relevantChatHistory);
   }
   const explicitIrasEvidenceRequest = usesIrasEvidencePolicy(classification, userInput);
+  const suppressJournalForStatutoryOptOut = explicitIrasEvidenceRequest && outputPreference?.journal === false;
   semanticAccountingJournalRequest = !hasImages && !explicitIrasEvidenceRequest &&
     hasExclusiveAccountingJournalScope(questionUnderstanding, classification, reconciledQuestionUnderstanding.issuePlan);
   if (semanticAccountingJournalRequest) journalRequested = true;
+  if (suppressJournalForStatutoryOptOut) journalRequested = false;
   const unsupportedAccountingRuleExplanationRuntimeEnabled = shouldUseUnmappedAccountingRuleExplanationRuntime({
     issuePlan: reconciledQuestionUnderstanding.issuePlan,
     classification,
@@ -1809,10 +1812,8 @@ async function processAccountingQueryCore(
     questionUnderstanding,
     rawQuery: userInput
   }) || unsupportedAccountingRuleExplanationRuntimeEnabled);
-  const explicitJournalOptOut = Boolean(outputPreference && outputPreference.journal === false);
-  const effectiveJournalIntentForSettlement = !explicitJournalOptOut && (outputJournalRequested || journalRequested);
   const hasActiveOpenSettlementFollowUp = Boolean(
-    effectiveJournalIntentForSettlement &&
+    (outputJournalRequested || journalRequested) &&
     activeScenario &&
     hasAffirmativeCompletedSettlement(userInput) &&
     (() => {
@@ -1909,22 +1910,15 @@ async function processAccountingQueryCore(
     imageAttachments = currentUserTurn?.images || [];
     hasImages = imageAttachments.length > 0;
   }
-  const irasEvidenceRequired = usesIrasEvidencePolicy(classification, userInput);
-  const governedOfflineResponse = async (scenario: AccountingScenarioState): Promise<GeminiResponse> => {
-    if (!irasEvidenceRequired) return renderStructuredOfflineResponse(scenario, standard);
+  const irasEvidenceRequired = explicitIrasEvidenceRequest;
+  const governedOfflineResponse = async (scenario: AccountingScenarioState | null): Promise<GeminiResponse> => {
+    if (!irasEvidenceRequired && scenario) return renderStructuredOfflineResponse(scenario, standard);
     const context = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
       questionUnderstanding, requestCompletenessContext, signal,
       fetchOptions: signal ? { signal } : undefined
     });
     throwIfRequestAborted(signal);
-    const isHybridSettlement = Boolean(
-      effectiveJournalIntentForSettlement &&
-      hasActiveOpenSettlementFollowUp &&
-      scenario.isComplete &&
-      (scenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
-    );
-    const suppressJournalForStatutoryOptOut = Boolean(explicitJournalOptOut && outputPreference?.statutory);
-    const effectiveContext: GroundedReasoningContext = isHybridSettlement
+    const effectiveContext: GroundedReasoningContext = verifiedSettlementJournal
       ? {
           ...context,
           classification: {
@@ -1947,34 +1941,18 @@ async function processAccountingQueryCore(
         : context;
     if (effectiveContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(effectiveContext.sourceMapFallbackTrace);
     diagnostics?.onGroundedContext?.(effectiveContext);
-    const irasResponse = renderIrasEvidenceResponse(
-      suppressJournalForStatutoryOptOut ? {} : { treatment: scenario.accountingTreatmentSummary },
+    return renderIrasEvidenceResponse(
+      suppressJournalForStatutoryOptOut ? {} : { treatment: scenario?.accountingTreatmentSummary },
       effectiveContext,
       userInput,
       suppressJournalForStatutoryOptOut ? null : scenario,
       standard,
       effectiveContext.evidenceQuality?.eligibleRecords.some(record => record.provenance !== 'LIVE_EXTERNAL') ? 'LOCAL' : 'BLOCKED'
     );
-    if (isHybridSettlement) {
-      const committedDeterministic = updateCommittedJournalScenario(
-        activeScenario,
-        scenario,
-        standard,
-        false,
-        {
-          rawQuery: userInput,
-          evidenceTexts: relevantChatHistory.filter(m => m.sender === 'user').map(m => m.text)
-        }
-      );
-      if (committedDeterministic && committedDeterministic !== activeScenario && committedDeterministic.directGroups?.length) {
-        return {
-          ...irasResponse,
-          deterministicJournalScenario: committedDeterministic
-        };
-      }
-    }
-    return irasResponse;
   };
+  if (suppressJournalForStatutoryOptOut) {
+    return attachAmendmentProvenance(await governedOfflineResponse(null));
+  }
   if (journalRequested && !hasImages) {
     let aiCandidate: AccountingEventSequence | undefined;
     let aiExtractionRequired = false;
@@ -2056,6 +2034,15 @@ async function processAccountingQueryCore(
   throwIfRequestAborted(signal);
   deterministicScenario = await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal);
   throwIfRequestAborted(signal);
+  if (irasEvidenceRequired && hasActiveOpenSettlementFollowUp && deterministicScenario.directGroups?.some(group =>
+    group.targetTransactionId && !activeScenario?.directGroups?.some(prior => prior.id === group.id)
+  ) && !deterministicScenario.directGroups.some(group => group.lines.some(line => /\bgst\b|input tax|output tax/i.test(line.accountName)))) {
+    const admittedJournal = createCurrentDeterministicJournalScenario(
+      userInput, deterministicScenario, standard, activeScenario,
+      relevantChatHistory.filter(message => message.sender === 'user').map(message => message.text)
+    );
+    if (admittedJournal) verifiedSettlementJournal = { ...admittedJournal, hasCompleteDeterministicJournal: true };
+  }
   onDeterministicScenario?.(deterministicScenario);
   profiler.recordStage('deterministic_engine', Date.now() - tDet0);
 
@@ -2222,10 +2209,6 @@ async function processAccountingQueryCore(
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
-  const hybridActiveSettlementRequest = !semanticAccountingJournalRequest &&
-    hasActiveOpenSettlementFollowUp &&
-    deterministicScenario.isComplete &&
-    (deterministicScenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0);
   const groundedContext: GroundedReasoningContext = semanticAccountingJournalRequest ? {
     ...builtGroundedContext,
     classification: {
@@ -2235,7 +2218,7 @@ async function processAccountingQueryCore(
       accountingAnalysisRequired: true,
       journalEntryRequired: true
     }
-  } : hybridActiveSettlementRequest ? {
+  } : verifiedSettlementJournal ? {
     ...builtGroundedContext,
     classification: {
       ...builtGroundedContext.classification,
@@ -2366,47 +2349,15 @@ async function processAccountingQueryCore(
   profiler.recordFallback();
   profiler.recordFirstVisibleResponse();
   if (groundedContext.evidenceQuality) {
-    const suppressJournalForStatutoryOptOut = Boolean(explicitJournalOptOut && outputPreference?.statutory);
-    const fallbackContext: GroundedReasoningContext = suppressJournalForStatutoryOptOut
-      ? {
-          ...groundedContext,
-          classification: {
-            ...groundedContext.classification,
-            intent: 'STATUTORY_ADVISORY',
-            accountingAnalysisRequired: false,
-            journalEntryRequired: false
-          }
-        }
-      : groundedContext;
     const response: GeminiResponse = renderIrasEvidenceResponse(
-      suppressJournalForStatutoryOptOut ? {} : { treatment: deterministicScenario.accountingTreatmentSummary },
-      fallbackContext,
+      { treatment: deterministicScenario.accountingTreatmentSummary },
+      groundedContext,
       userInput,
-      suppressJournalForStatutoryOptOut ? null : deterministicScenario,
+      deterministicScenario,
       standard,
       apiErrorMessage ? 'PROVIDER_FAILURE' : 'BLOCKED'
     );
     if (apiErrorMessage) response.providerStatus = 'FAILED';
-    if (
-      effectiveJournalIntentForSettlement &&
-      hybridActiveSettlementRequest &&
-      deterministicScenario.isComplete &&
-      (deterministicScenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
-    ) {
-      const committedDeterministic = updateCommittedJournalScenario(
-        activeScenario,
-        deterministicScenario,
-        standard,
-        false,
-        {
-          rawQuery: userInput,
-          evidenceTexts: relevantChatHistory.filter(m => m.sender === 'user').map(m => m.text)
-        }
-      );
-      if (committedDeterministic && committedDeterministic !== activeScenario && committedDeterministic.directGroups?.length) {
-        response.deterministicJournalScenario = committedDeterministic;
-      }
-    }
     profiler.logSummary();
     return attachAmendmentProvenance(response);
   }

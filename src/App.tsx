@@ -155,6 +155,9 @@ export const App: React.FC = () => {
         history,
         requestBoundaryMessageId
       );
+      const requestedOutput = outputPreference.journal || outputPreference.statutory || outputPreference.shareStructure
+        ? outputPreference
+        : undefined;
       const response = await processAccountingQuery(
         text,
         requestScenario,
@@ -162,7 +165,7 @@ export const App: React.FC = () => {
         providerSettings,
         providerSettings.gemini.model,
         relevantChatHistory,
-        outputPreference,
+        requestedOutput,
         undefined,
         journalRecallProposal,
         requestController.signal

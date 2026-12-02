@@ -1,20 +1,32 @@
 import type { AccountingScenarioState } from '../types/accounting';
 
-const number = (raw: string) => Number(raw.replace(/,/g, ''));
+const number = (raw: string) => /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(raw)
+  ? Number(raw.replace(/,/g, ''))
+  : NaN;
 const fmt = (value: number) => new Intl.NumberFormat('en-SG', { maximumFractionDigits: 2 }).format(value);
 
 /** Parses the common group-exchange phrasing into an ownership analysis. */
 export function answerShareStructureQuery(query: string, currentScenario?: AccountingScenarioState | null): { messageText: string; scenarioState: AccountingScenarioState } | null {
   const q = query.replace(/\s+/g, ' ').trim();
-  const followUp = /company\s+([a-z0-9]+)\s+(?:then\s+)?trade\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?/i.exec(q);
+  const followUp = /^(?:(what\s+if|if|could|would|should|suppose(?:\s+that)?|assuming(?:\s+that)?)\s+)?(?:then\s+)?company\s+([a-z0-9]+)\s+(?:then\s+)?trade\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?[.!?]?$/i.exec(q);
   if (followUp && currentScenario?.shareTransferAnalysis) {
-    const holder = `Company ${followUp[1].toUpperCase()}`;
-    const sourceCompany = `Company ${followUp[3].toUpperCase()}`;
-    const destinationCompany = `Company ${followUp[5].toUpperCase()}`;
-    const surrendered = number(followUp[2]); const received = number(followUp[4]);
+    const [, hypotheticalLead, holderCode, rawSurrendered, sourceCode, rawReceived, destinationCode] = followUp;
+    const isProjection = Boolean(hypotheticalLead) || q.endsWith('?');
+    const holder = `Company ${holderCode.toUpperCase()}`;
+    const sourceCompany = `Company ${sourceCode.toUpperCase()}`;
+    const destinationCompany = `Company ${destinationCode.toUpperCase()}`;
+    const surrendered = number(rawSurrendered);
+    const received = number(rawReceived);
+    if (!Number.isSafeInteger(surrendered) || !Number.isSafeInteger(received) || surrendered <= 0 || received <= 0) {
+      return {
+        messageText: '### Share Structure Follow-up\n\nPlease state positive whole-share counts for both legs of the exchange.',
+        scenarioState: currentScenario
+      };
+    }
     const priorRows = currentScenario.shareTransferAnalysis.rows.map(row => ({ ...row }));
-    const hasUnresolvedPriorStructure =
-      currentScenario.isComplete === false && (currentScenario.missingFields?.length ?? 0) > 0;
+    // An excessive trade leaves the prior rows untouched. A corrected trade
+    // can be checked against those same rows, including their issuer totals.
+    const hasUnresolvedPriorStructure = currentScenario.missingFields?.some(field => field.fieldKey !== 'issuedShares');
     const isUnitsOnlyDirectTransfer =
       currentScenario.isComplete === false &&
       (currentScenario.missingFields?.length ?? 0) === 0 &&
@@ -30,13 +42,13 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     if (hasUnresolvedPriorStructure || hasInvalidStartingPercent) {
       return {
         messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Unresolved pre-transfer ownership percentages / issued-share denominators:** Pre-transfer ownership percentages and issued-share denominators for both ${sourceCompany} and ${destinationCompany} must be resolved before applying a follow-up trade.\n\nNo journal entry or statutory conclusion has been created.`,
-        scenarioState: {
+        scenarioState: isProjection ? currentScenario : {
           ...currentScenario,
           rawQuery: query,
           transactionTitle: 'Group Share Transfer and Holding Analysis',
           scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
           isComplete: false,
-          missingFields: [{
+          missingFields: hasUnresolvedPriorStructure ? currentScenario.missingFields : [{
             fieldKey: 'ownershipPercentage',
             fieldName: 'Pre-transfer ownership percentages and issued-share denominators',
             prompt: `Confirm valid pre-transfer ownership percentages (greater than 0% and at most 100% for positive shareholdings) and issued-share denominators for both ${sourceCompany} and ${destinationCompany} before applying this follow-up trade.`,
@@ -46,17 +58,15 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
       };
     }
     const findEstablishedIssuerTotal = (companyName: string): { total: number; conflict: boolean } => {
-      const validRows = priorRows.filter(
-        r =>
-          r.company.toLowerCase() === companyName.toLowerCase() &&
-          r.beforePercent > 0 &&
-          r.beforePercent <= 100 &&
-          r.beforeShares > 0
-      );
+      const rows = priorRows.filter(row => row.company.toLowerCase() === companyName.toLowerCase());
+      const validRows = rows.filter(row => row.beforeShares > 0 && row.beforePercent > 0 && row.beforePercent <= 100);
+      if (new Set(rows.map(row => row.holder.toLowerCase())).size !== rows.length) {
+        return { total: NaN, conflict: true };
+      }
       if (validRows.length === 0) return { total: 0, conflict: false };
       const impliedTotals = validRows.map(r => r.beforeShares / (r.beforePercent / 100));
       const firstTotal = impliedTotals[0];
-      if (impliedTotals.some(t => Math.abs(t - firstTotal) > 1e-4)) {
+      if (impliedTotals.some(t => !Number.isFinite(t) || Math.abs(t - firstTotal) > 1e-4)) {
         return { total: NaN, conflict: true };
       }
       return { total: firstTotal, conflict: false };
@@ -69,11 +79,11 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
     const destTotalInfo = findEstablishedIssuerTotal(destinationCompany);
     const sourceTotalInfo = findEstablishedIssuerTotal(sourceCompany);
-    if (destTotalInfo.conflict || sourceTotalInfo.conflict) {
+    if (sourceCompany === destinationCompany || destTotalInfo.conflict || sourceTotalInfo.conflict) {
       const conflictedCompany = destTotalInfo.conflict ? destinationCompany : sourceCompany;
       return {
         messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Conflicting issued-share denominator:** Prior rows for ${conflictedCompany} imply conflicting total issued shares. Please confirm the reconciled issued-share total and share classes for ${conflictedCompany} before applying any follow-up transfer.\n\nNo journal entry or statutory conclusion has been created.`,
-        scenarioState: {
+        scenarioState: isProjection ? currentScenario : {
           ...currentScenario,
           rawQuery: query,
           transactionTitle: 'Group Share Transfer and Holding Analysis',
@@ -101,7 +111,7 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
       const attemptedTotal = Math.max(currentDestHolderShares + received, currentDestAllHoldersShares + received);
       return {
         messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Issued-share total exceeded:** Adding ${fmt(received)} ${destinationCompany} shares would result in ${fmt(attemptedTotal)} shares held against ${destinationCompany}'s established issued total of ${fmt(destTotal)} shares (>100%). Please confirm whether ${destinationCompany} is issuing new shares (changing total issued shares) or identify which existing holder transferred those shares.\n\nNo journal entry or statutory conclusion has been created.`,
-        scenarioState: {
+        scenarioState: isProjection ? currentScenario : {
           ...currentScenario,
           rawQuery: query,
           transactionTitle: 'Group Share Transfer and Holding Analysis',
@@ -137,8 +147,25 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const pctSummary = sourceTotal > 0 && destTotal > 0 && updatedDestRow
       ? ` Updated percentages from established issued shares: ${sourceCompany} ${source.afterPercent.toFixed(2)}%, ${destinationCompany} ${updatedDestRow.afterPercent.toFixed(2)}%.`
       : ' Percentages remain unavailable where issued shares and all holders are not established.';
+    if (isProjection) {
+      return {
+        messageText: `### Hypothetical Group Share Transfer\n\n${holder} would hold ${fmt(source.afterShares)} ${sourceCompany} shares and ${fmt(updatedDestRow?.afterShares ?? received)} ${destinationCompany} shares after the exchange.${pctSummary}`,
+        scenarioState: currentScenario
+      };
+    }
     const analysis = { eventSummary: `${holder} trades ${fmt(surrendered)} ${sourceCompany} shares for ${fmt(received)} ${destinationCompany} shares.`, rows: priorRows, notes: [...currentScenario.shareTransferAnalysis.notes, `Follow-up applied: ${sourceCompany} decreases by ${fmt(surrendered)} and ${destinationCompany} increases by ${fmt(received)}.${pctSummary}`] };
-    return { messageText: `### Share Structure Follow-up Applied\n\nThe trade has been added to the active group share structure. The updated holdings are shown in the Group Share-Transfer Calculator below.\n\nNo journal entry or statutory conclusion has been created.`, scenarioState: { ...currentScenario, rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', shareTransferAnalysis: analysis, scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS' } };
+    return {
+      messageText: `### Share Structure Follow-up Applied\n\nThe trade has been added to the active group share structure. The updated holdings are shown in the Group Share-Transfer Calculator below.\n\nNo journal entry or statutory conclusion has been created.`,
+      scenarioState: {
+        ...currentScenario,
+        rawQuery: query,
+        transactionTitle: 'Group Share Transfer and Holding Analysis',
+        shareTransferAnalysis: analysis,
+        scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+        isComplete: sourceTotal > 0 && destTotal > 0,
+        missingFields: []
+      }
+    };
   }
   const directTransfer = /company\s+([a-z0-9]+)\s+holds?\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]s?\s+shares?,?\s*transfer\s+([\d,]+)\s+units?\s+of\s+company\s+\3['’]?s?\s+shares?\s+to\s+company\s+([a-z0-9]+).*?now\s+company\s+\1\s+holds?\s+([\d,]+)\s+units?\s+of\s+company\s+\3.*?and\s+([\d,]+)\s+units?\s+of\s+company\s+\5/i.exec(q);
   if (directTransfer) {
@@ -147,6 +174,7 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const recipient = `Company ${directTransfer[5].toUpperCase()}`;
     const before = number(directTransfer[2]); const transferred = number(directTransfer[4]);
     const afterTransferred = number(directTransfer[6]); const afterRecipient = number(directTransfer[7]);
+    if (![before, transferred, afterTransferred, afterRecipient].every(Number.isSafeInteger)) return null;
     const notes = [
       `${holder}'s stated ${transferredCompany} balance changes from ${fmt(before)} to ${fmt(afterTransferred)}; the stated transfer is ${fmt(transferred)}.`,
       `The prompt states that ${holder} now holds ${fmt(afterRecipient)} ${recipient} shares, but does not identify who transferred those shares to ${holder}.`,
@@ -171,6 +199,7 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
   const bBeforePct = number(holdingB[2]); const bBeforeUnits = number(holdingB[3]);
   const cBeforePct = number(holdingC[2]); const cBeforeUnits = number(holdingC[3]);
   const cTransferred = number(exchange[3]); const bReceived = number(exchange[5]);
+  if (![bBeforeUnits, cBeforeUnits, cTransferred, bReceived].every(value => Number.isSafeInteger(value) && value > 0)) return null;
   if (exchange[4].toUpperCase() !== holdingC[4].toUpperCase() || exchange[6].toUpperCase() !== holdingB[4].toUpperCase()) return null;
 
   // Validate that the trading company actually holds the shares being surrendered.
@@ -314,9 +343,17 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
   const cAfterUnits = cBeforeUnits - cTransferred;
   const cAfterPct = cTotal > 0 ? cAfterUnits / cTotal * 100 : 0;
   const requestedControl = /(?:total of|to)\s+(\d+(?:\.\d+)?)%\s+(?:control|holding)/i.exec(q)?.[1];
-  const mismatch = requestedControl && Math.abs(number(requestedControl) - bAfterPct) > 0.01;
+  const targetPercent = requestedControl === undefined ? undefined : number(requestedControl);
+  const mismatch = targetPercent !== undefined && Math.abs(targetPercent - bAfterPct) > 0.01;
+  const targetIssuedShares = targetPercent !== undefined && targetPercent > 0 && targetPercent <= 100
+    ? bAfterUnits / (targetPercent / 100)
+    : undefined;
+  const targetExplanation = targetIssuedShares === undefined || !Number.isFinite(targetIssuedShares)
+    ? 'Please confirm a target percentage consistent with a positive holding and finite issued shares.'
+    : `To end at ${requestedControl}% with ${fmt(bAfterUnits)} units, ${companyB} would need ${fmt(targetIssuedShares)} issued shares. Then ${fmt(bBeforeUnits)} units would have been ${(bBeforeUnits / targetIssuedShares * 100).toFixed(2)}%.`;
   const caveat = mismatch
-    ? `\n\n> ⚠️ **Input inconsistency:** Using the stated ${bBeforePct}% = ${fmt(bBeforeUnits)} units, ${holder}'s post-transfer holding is **${bAfterPct.toFixed(2)}%**, not ${requestedControl}%. To end at ${requestedControl}% with ${fmt(bAfterUnits)} units, ${companyB} would need ${fmt(bAfterUnits / (number(requestedControl) / 100))} issued shares; then ${fmt(bBeforeUnits)} units would have been ${(bBeforeUnits / (bAfterUnits / (number(requestedControl) / 100)) * 100).toFixed(2)}%, not ${bBeforePct}%.` : '';
+    ? `\n\n> ⚠️ **Input inconsistency:** Using the stated ${bBeforePct}% = ${fmt(bBeforeUnits)} units, ${holder}'s post-transfer holding is **${bAfterPct.toFixed(2)}%**. The requested target is ${requestedControl}%. ${targetExplanation}`
+    : '';
 
   const messageText = `### Group Share Transfer — Ownership Analysis\n\nThe before/after holdings and percentages are shown in the Group Share-Transfer Calculator below.\n\n- Implied ${companyB} issued shares: ${fmt(bTotal)} (${fmt(bBeforeUnits)} ÷ ${bBeforePct}%).\n- ${companyB} post-transfer holding: **${fmt(bAfterUnits)} shares (${bAfterPct.toFixed(2)}%)**.\n- ${companyC} post-transfer holding: **${fmt(cAfterUnits)} shares (${cAfterPct.toFixed(2)}%)**.\n\n> **Counterparty needed for a full group schedule:** the prompt does not say who receives the ${companyC} shares or transfers the ${companyB} shares. The calculator therefore shows ${holder}'s position only and does not invent the counterparty leg.\n\nThis is a share-structure calculation only. It does not determine consideration value, accounting entries, tax, or whether shareholder approvals are required.${caveat}`;
   return { messageText, scenarioState: { scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS', rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', functionalCurrency: 'SGD', transactionCurrency: 'SGD', queryIntent: 'STATUTORY_ADVISORY', primaryDomain: 'GENERAL', directGroups: [], keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }], shareTransferAnalysis: { eventSummary: `${holder} transfers ${fmt(cTransferred)} ${companyC} shares and receives ${fmt(bReceived)} ${companyB} shares.`, rows: [{ company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bAfterUnits, beforePercent: bBeforePct, afterPercent: bAfterPct }, { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cAfterUnits, beforePercent: cBeforePct, afterPercent: cAfterPct }], notes: [mismatch ? `Stated ${requestedControl}% control conflicts with the calculated ${bAfterPct.toFixed(2)}%.` : 'All stated ownership percentages reconcile.', 'Add the transfer counterparty and its pre-transfer position to show the complete group schedule.'] }, isComplete: !mismatch, missingFields: [] } };

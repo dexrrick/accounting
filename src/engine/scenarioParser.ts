@@ -10,7 +10,8 @@ import {
 } from '../standards/singaporeStatutesKnowledge';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { classifyQuestion } from '../classification/questionClassifier';
-import { defaultTransactionUnderstandingService, detectObligationIdentity, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign } from '../services/transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import { detectObligationIdentity } from '../services/obligationIdentity';
 import { extractAccountingContext, calculateAccountingDelta, commitAccountingEvent } from '../services/conversationAccountingState';
 import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingScenario } from '../services/conversationBoundary';
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
@@ -983,18 +984,20 @@ async function parseAccountingQueryCore(
       return n === 'RECEIVABLE' || n === 'ASSET' || (!n && b.category === 'ASSET');
     });
     const obligationIdentity = detectObligationIdentity(query);
+    const describesNewRecognition = !obligationIdentity.referencesSameClosedOrPriorItem &&
+      /\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
     const referencesPayableSettlement =
       settledHasPayable &&
       /\b(?:supplier|vendor|trade\s+payable|payable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
       !/\b(?:customer|client|receivable)\b/i.test(query) &&
-      !/\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
+      !describesNewRecognition;
     const referencesReceivableSettlement =
       settledHasReceivable &&
       /\b(?:customer|client|trade\s+receivable|receivable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
       !/\b(?:supplier|vendor|payable)\b/i.test(query) &&
-      !/\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
+      !describesNewRecognition;
     if (
-      openBalances.length === 0 &&
+      (openBalances.length === 0 || obligationIdentity.referencesClosedObligation) &&
       settledBalances.length > 0 &&
       hasAffirmativeCompletedSettlement(query) &&
       (!obligationIdentity.declaresSeparateNewObligation || obligationIdentity.referencesSameClosedOrPriorItem) &&
@@ -4568,16 +4571,17 @@ async function parseAccountingQueryCore(
     if (isSettlementContinuation && nextClause) {
       equipmentClause = `${equipmentClause} ${nextClause}`;
     }
-    const rawMatch = !hasForeignCurrencyMention(equipmentClause)
+    const rawMatch = !hasForeignCurrencyMention(equipmentClause) && !hasUnresolvedMonetaryAmount(equipmentClause)
       ? equipmentClause.match(/(?<![a-zA-Z-\u2212\u2013])(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|million|thousand))?/i)
       : null;
     const match = rawMatch && rawMatch.index !== undefined && !hasNegativeMonetarySign(equipmentClause, rawMatch.index)
       ? rawMatch
       : null;
-    let amount = match?.[1] ? Number(match[1].replace(/,/g, '')) : undefined;
-    const unit = match?.[2]?.toLowerCase();
-    if (unit === 'k' || unit === 'thousand') amount = (amount || 0) * 1000;
-    if (unit === 'm' || unit === 'million') amount = (amount || 0) * 1000000;
+    const amountParts = match?.[1]?.split('.');
+    const cents = amountParts
+      ? parseExactAmountToCents(amountParts[0], amountParts[1], match?.[2])
+      : undefined;
+    const amount = cents === undefined ? undefined : cents / 100;
     const equipRail = resolveCashOrBankAccount(equipmentClause, 'missing');
     const hasUnpaidOrDeferredEquipmentCue = /\b(?:will\s+not\s+pay|won't\s+pay|did\s+not\s+pay|didn't\s+pay|not\s+(?:yet\s+)?paid|unpaid|until\s+next|next\s+(?:week|month|quarter|year)|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|credit\s+terms?|payable\s+(?:in|within|next|later))\b/i.test(equipmentClause);
     const paidImmediately = !hasUnpaidOrDeferredEquipmentCue && hasAffirmativeCompletedSettlement(equipmentClause) && hasAffirmativeCompletedSettlement(query);
