@@ -40,6 +40,7 @@ import {
   hasVerifiedImageMonetaryEvidence
 } from './committedJournal';
 import { answerShareStructureQuery } from '../engine/shareTransferQuery';
+import { extractAccountingContext } from './conversationAccountingState';
 import { createRequestDeadline, getRequestTimeoutMs, raceRequestWithAbort, throwIfRequestAborted } from './requestDeadline';
 import { normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
 import { getCitation } from '../standards/standardsKnowledge';
@@ -1294,6 +1295,18 @@ async function processAccountingQueryCore(
         singleRail: mentions[0].rail
       };
     }
+    const explicitTotalMention = mentions.find(m => m.isTotalLabel);
+    if (explicitTotalMention) {
+      const rest = mentions.filter(m => m !== explicitTotalMention);
+      return {
+        totalCents: explicitTotalMention.valueCents,
+        statedParts: rest.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
+        isExplicitSubPart: false,
+        hasTotalLabel: true,
+        isPaymentTurn,
+        allSgd
+      };
+    }
     const sumAll = mentions.reduce((a, m) => a + m.valueCents, 0);
     let maxIdx = 0;
     for (let i = 1; i < mentions.length; i++) {
@@ -1340,8 +1353,14 @@ async function processAccountingQueryCore(
   };
 
   const inferExpectedCashSide = (text: string): 'CREDIT' | 'DEBIT' | undefined => {
-    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(text);
-    const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(text);
+    // Strip non-cash document/goods receipt phrasing ("received the invoice", "received goods")
+    // so it does not cancel an explicit cash outflow ("Paid SGD 1,200 by bank...").
+    const cleaned = text.replace(
+      /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+|supplier(?:'s)?\s+|vendor(?:'s)?\s+)?(?:tax\s+)?(?:invoice|bill|statement|quote|quotation|receipt|goods|inventory|equipment|delivery|order|services?|notice|confirmation)\b/gi,
+      ' '
+    );
+    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(cleaned);
+    const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(cleaned);
     if (hasOutflow && !hasInflow) return 'CREDIT';
     if (hasInflow && !hasOutflow) return 'DEBIT';
     return undefined;
@@ -1747,6 +1766,22 @@ async function processAccountingQueryCore(
     questionUnderstanding,
     rawQuery: userInput
   }) || unsupportedAccountingRuleExplanationRuntimeEnabled);
+  const hasActiveOpenSettlementFollowUp = Boolean(
+    outputJournalRequested &&
+    activeScenario &&
+    hasAffirmativeCompletedSettlement(userInput) &&
+    (() => {
+      const ctx = extractAccountingContext(activeScenario);
+      if (!ctx.outstandingBalances.some(b => b.remainingAmount > 0)) return false;
+      const u = defaultTransactionUnderstandingService.understandTransactionSync(
+        userInput,
+        activeScenario.functionalCurrency || 'SGD',
+        'SG',
+        ctx
+      );
+      return u.followUpAnalysis?.eventType === 'settlement' || u.followUpAnalysis?.eventType === 'partial_settlement';
+    })()
+  );
   if (authorityEvidenceRuntimeEnabled) {
     authorityEvidenceQueryIntent = classification.intent;
     const authorityResult = await buildAuthorityWorkstreams(userInput, reconciledQuestionUnderstanding.issuePlan, {
@@ -1766,8 +1801,10 @@ async function processAccountingQueryCore(
       issue.unresolvedReason !== 'UNASSIGNED_QUERY_TOPIC' &&
       (issue.domain === 'ACCOUNTING' || issue.operation === 'PREPARE_JOURNAL')
     );
-    const authorityOnlyQuestion = unsupportedAccountingRuleExplanationRuntimeEnabled ||
-      (!materialPlanRequestsAccounting && !journalRequested && !outputJournalRequested);
+    const authorityOnlyQuestion = !hasActiveOpenSettlementFollowUp && (
+      unsupportedAccountingRuleExplanationRuntimeEnabled ||
+      (!materialPlanRequestsAccounting && !journalRequested && !outputJournalRequested)
+    );
     // No supported accounting application has been established for this mixed
     // plan. Parsing its combined amounts as payroll would misattribute sale
     // proceeds as salary and invent employee/CPF facts.
@@ -1816,7 +1853,7 @@ async function processAccountingQueryCore(
   const standaloneIrasQuestion = usesIrasEvidencePolicy(classification, userInput) &&
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
     (!questionUnderstanding.interpretation || questionUnderstanding.interpretation.requestedOperation !== 'PREPARE_JOURNAL') &&
-    !semanticAccountingJournalRequest && !retainConversationContext;
+    !semanticAccountingJournalRequest && !retainConversationContext && !hasActiveOpenSettlementFollowUp;
   if (standaloneIrasQuestion) {
     activeScenario = null;
     amendmentResolution = resolveFactAmendment(userInput, null);
@@ -1835,11 +1872,25 @@ async function processAccountingQueryCore(
       fetchOptions: signal ? { signal } : undefined
     });
     throwIfRequestAborted(signal);
-    if (context.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(context.sourceMapFallbackTrace);
-    diagnostics?.onGroundedContext?.(context);
+    const effectiveContext: GroundedReasoningContext =
+      hasActiveOpenSettlementFollowUp &&
+      scenario.isComplete &&
+      (scenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
+        ? {
+            ...context,
+            classification: {
+              ...context.classification,
+              intent: 'HYBRID',
+              accountingAnalysisRequired: true,
+              journalEntryRequired: true
+            }
+          }
+        : context;
+    if (effectiveContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(effectiveContext.sourceMapFallbackTrace);
+    diagnostics?.onGroundedContext?.(effectiveContext);
     return renderIrasEvidenceResponse(
-      { treatment: scenario.accountingTreatmentSummary }, context, userInput, scenario, standard,
-      context.evidenceQuality?.eligibleRecords.some(record => record.provenance !== 'LIVE_EXTERNAL') ? 'LOCAL' : 'BLOCKED'
+      { treatment: scenario.accountingTreatmentSummary }, effectiveContext, userInput, scenario, standard,
+      effectiveContext.evidenceQuality?.eligibleRecords.some(record => record.provenance !== 'LIVE_EXTERNAL') ? 'LOCAL' : 'BLOCKED'
     );
   };
   if (journalRequested && !hasImages) {
@@ -2089,12 +2140,24 @@ async function processAccountingQueryCore(
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
+  const hybridActiveSettlementRequest = !semanticAccountingJournalRequest &&
+    hasActiveOpenSettlementFollowUp &&
+    deterministicScenario.isComplete &&
+    (deterministicScenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0);
   const groundedContext: GroundedReasoningContext = semanticAccountingJournalRequest ? {
     ...builtGroundedContext,
     classification: {
       ...builtGroundedContext.classification,
       primaryDomain: 'ACCOUNTING',
       intent: 'TRANSACTION',
+      accountingAnalysisRequired: true,
+      journalEntryRequired: true
+    }
+  } : hybridActiveSettlementRequest ? {
+    ...builtGroundedContext,
+    classification: {
+      ...builtGroundedContext.classification,
+      intent: 'HYBRID',
       accountingAnalysisRequired: true,
       journalEntryRequired: true
     }

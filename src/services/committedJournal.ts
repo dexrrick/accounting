@@ -104,16 +104,20 @@ export function hasSameTransactionPriorMonetaryEvidence(
   // Do not let an unrelated standalone "prepare the journal entry for <new subject>" or
   // "What are the journal entries for <new subject>?" request inherit an incomplete
   // prior scenario's monetary amount without referencing the prior transaction.
+  const declaresSeparateSubject = /\b(?:separate|new|different|another|unrelated|other)\s+(?:[a-z]+\s+){0,2}(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|asset|equipment|item|subscription|service)\b/i.test(effectiveQuery);
   const hasDemonstrativePriorReference =
+    !declaresSeparateSubject &&
     /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|amount|asset|equipment|item)\b/i.test(effectiveQuery);
   if (!prior.isComplete && ((prior.missingFields?.length ?? 0) > 0 || (prior.scenarioType === 'UNRECOGNIZED' && hasDemonstrativePriorReference))) {
     const standaloneNewJournalRequest =
       (/\b(?:prepare|record|post|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?|double[- ]entr(?:y|ies)|accounting\s+entr(?:y|ies))\s+for\b/i.test(effectiveQuery) ||
         /\b(?:what(?:'s|’s|\s+are|\s+is)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?|double[- ]entr(?:y|ies)|accounting\s+entr(?:y|ies))\s+for|how\s+(?:do|should|would|can)\s+(?:i|we|you)\s+(?:record|book|post|journalis[ez]|journaliz[ez]|account\s+for))\b/i.test(effectiveQuery)) &&
-      !hasDemonstrativePriorReference &&
-      !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
-      !hasExplicitPriorFactReference(effectiveQuery, prior) &&
-      !(prior.scenarioType && prior.scenarioType !== 'UNRECOGNIZED' && candidate.scenarioType === prior.scenarioType);
+      (declaresSeparateSubject || (
+        !hasDemonstrativePriorReference &&
+        !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
+        !hasExplicitPriorFactReference(effectiveQuery, prior) &&
+        !(prior.scenarioType && prior.scenarioType !== 'UNRECOGNIZED' && candidate.scenarioType === prior.scenarioType)
+      ));
     if (!standaloneNewJournalRequest) {
       return true;
     }

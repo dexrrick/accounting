@@ -1675,13 +1675,13 @@ async function withMockedFetch(handler, fn) {
     ['Cash at Bank', 0, 1800]
   ]);
 
-  // R4-F2b: Later settlement dated 01/11/2026 with unstated recognition date asks for missing recognition date instead of dating both 01/11
+  // R4-F2b: Later settlement dated 01/11/2026 with unstated recognition date asks for missing recognitionDate instead of dating both 01/11 or asking for settlementDate again
   const missingRecDatePurchase = matchBasicTransaction(
     'We bought inventory for SGD 1,800 from a supplier on 30-day credit terms. We later paid the invoice on 01/11/2026 by bank transfer.'
   );
   assert.equal(missingRecDatePurchase?.isComplete, false, 'R4-F2b: unstated recognition date with later 01/11/2026 payment must fail closed');
   assert.equal(missingRecDatePurchase?.directGroups?.length ?? 0, 0);
-  assert.equal(missingRecDatePurchase?.missingFields?.some(f => f.fieldKey === 'eventDate' || f.fieldKey === 'settlementDate'), true);
+  assert.equal(missingRecDatePurchase?.missingFields?.some(f => f.fieldKey === 'recognitionDate'), true, 'R5-F2b: must ask specifically for missing recognitionDate');
 
   // R4-F3a: Decimal point in "SGD 500.00" must NOT break negation in sentence splitter
   const negatedDecimalPay = await parseAccountingQuery(
@@ -1912,6 +1912,251 @@ async function withMockedFetch(handler, fn) {
     assert.equal(res?.isComplete, true, `R4-F10 (${q}): must complete`);
     assert.notEqual(res?.directGroups[0]?.eventDate, '30/11/2026', `R4-F10 (${q}): must not post on due date 30/11/2026`);
   }
+
+  // -------------------------------------------------------------------------
+  // 11. External Review Round-5 Regressions (Findings 1–10 + Mixed Boundary)
+  // -------------------------------------------------------------------------
+
+  // R5-F1a: "same supplier invoice using a new invoice reference" still blocked as duplicate
+  const dupNewRef = await parseAccountingQuery(
+    'We paid SGD 1,800 to settle the same supplier invoice using a new invoice reference, by bank transfer.',
+    committedTwoDatePurchase
+  );
+  assert.equal(dupNewRef.isComplete, false, 'R5-F1a: "same supplier invoice using a new invoice reference" must be blocked as duplicate');
+  assert.equal(dupNewRef.missingFields.some(f => f.fieldKey === 'openBalance'), true);
+  assert.equal(dupNewRef.directGroups?.length ?? 0, 0);
+
+  // R5-F1b: "Paid SGD 600 to another supplier settling their invoice by bank transfer" must NOT be blocked as duplicate
+  const anotherSupplierPay = await parseAccountingQuery(
+    'Paid SGD 600 to another supplier settling their invoice by bank transfer.',
+    committedTwoDatePurchase
+  );
+  assert.equal(anotherSupplierPay.isComplete, true, 'R5-F1b: payment to another supplier settling their invoice must be allowed');
+  assert.equal(anotherSupplierPay.missingFields.some(f => f.fieldKey === 'openBalance'), false);
+
+  // R5-F2a: Document activity verbs ("was finally recorded on", "was uploaded on") do NOT displace immediate payment date
+  for (const adminPhrase of ['was finally recorded on', 'was uploaded on']) {
+    const q = `On 01/10/2026 we bought inventory for SGD 1,800 from a supplier on 30-day credit terms and paid immediately by bank transfer. The paid invoice ${adminPhrase} 01/11/2026.`;
+    const res = matchBasicTransaction(q);
+    assert.equal(res?.isComplete, true, `R5-F2a (${adminPhrase}): must complete`);
+    assert.equal(res?.directGroups?.length, 1, `R5-F2a (${adminPhrase}): must not book November settlement`);
+    assert.equal(res.directGroups[0].eventDate, '01/10/2026');
+  }
+
+  // R5-F3: Conditional modals ("might settle", "would settle") must NOT commit or recover cash
+  for (const q of [
+    'We might settle the remaining supplier balance by bank transfer after our cashflow improves.',
+    'We would settle the remaining supplier balance by bank transfer after the dispute ends.'
+  ]) {
+    const parsed = await parseAccountingQuery(q, committedPurchaseR2);
+    assert.equal(
+      parsed.directGroups?.some(g => g.id.startsWith('grp-settle-') || g.lines.some(l => l.accountCode === '1010' && l.credit > 0)),
+      false,
+      `R5-F3 (${q}): conditional modal must not commit payment`
+    );
+    const rec = createGroundedSynthesisFailureResponse(
+      { messageText: 'Failed', scenarioState: parsed },
+      { deterministicScenario: parsed, userInput: q, standard: 'SFRS_I', priorScenario: committedPurchaseR2 }
+    );
+    assert.equal(rec.deterministicJournalScenario, undefined, `R5-F3 (${q}): conditional modal must not survive recovery`);
+  }
+
+  // R5-F4a: "and received the invoice" must NOT cancel cash outflow direction (rejects reversed Dr Bank / Dr Cash / Cr Expense)
+  const receivedInvoiceReversed = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-r5-f4a',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 1,800.00',
+      lines: [
+        { id: 'l1', accountName: 'Cash at Bank', category: 'ASSET', debit: 1200, credit: 0 },
+        { id: 'l2', accountName: 'Cash', category: 'ASSET', debit: 600, credit: 0 },
+        { id: 'l3', accountName: 'Operating Expense', category: 'EXPENSE', debit: 0, credit: 1800 }
+      ],
+      rationalePoints: []
+    }], 1800),
+    () => processAccountingQuery(
+      'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership and received the invoice. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'r5-f4a', sender: 'user', timestamp: '', text: 'Paid SGD 1,200 by bank and SGD 600 in cash for workspace membership and received the invoice. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(receivedInvoiceReversed.scenarioState.directGroups?.length ?? 0, 0, 'R5-F4a: "received the invoice" must not allow reversed cash posting');
+
+  // R5-F4b: Inconsistent stated total ("totals SGD 1,800, of which we paid SGD 2,400 by bank") rejects fabricated SGD 2,400 proposal
+  const inconsistentTotalRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-r5-f4b',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 2,400.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 2400, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 1800 },
+        { id: 'l3', accountName: 'Cash', category: 'ASSET', debit: 0, credit: 600 }
+      ],
+      rationalePoints: []
+    }], 2400),
+    () => processAccountingQuery(
+      'The workspace membership expense totals SGD 1,800, of which we paid SGD 2,400 by bank. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'r5-f4b', sender: 'user', timestamp: '', text: 'The workspace membership expense totals SGD 1,800, of which we paid SGD 2,400 by bank. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(inconsistentTotalRes.scenarioState.directGroups?.length ?? 0, 0, 'R5-F4b: payment exceeding explicitly labeled total must reject fabricated proposal');
+
+  // R5-F5: "$250 in US dollars", "-SGD 250", equipment "US$1,800", and "No bank payment of SGD 250 was made"
+  assert.equal(matchBasicTransaction('We paid rent of $250 in US dollars by bank transfer.'), undefined, 'R5-F5a: "$250 in US dollars" must not commit SGD 250');
+  const negSgdInv = matchBasicTransaction('We bought inventory for -SGD 250 from a supplier and paid immediately by cash.');
+  assert.notEqual(negSgdInv?.isComplete, true, 'R5-F5b: "-SGD 250" must not commit positive SGD 250');
+  const usEquip = await parseAccountingQuery('We bought business equipment for US$1,800 and paid immediately by bank transfer.', null);
+  assert.equal(
+    usEquip.directGroups?.some(g => g.lines.some(l => l.debit === 1800) && usEquip.transactionCurrency === 'SGD'),
+    false,
+    'R5-F5c: US$1,800 equipment must not emit SGD 1,800 journal'
+  );
+  const noBankPayRes = await withMockedFetch(
+    buildProposalMockFetch([{
+      id: 'ai-r5-f5d',
+      eventDate: '28/11/2026',
+      title: 'Workspace membership',
+      summary: 'Workspace membership — SGD 250.00',
+      lines: [
+        { id: 'l1', accountName: 'Operating Expense', category: 'EXPENSE', debit: 250, credit: 0 },
+        { id: 'l2', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 250 }
+      ],
+      rationalePoints: []
+    }], 250),
+    () => processAccountingQuery(
+      'No bank payment of SGD 250 was made for workspace membership. Prepare the journal entry.',
+      null,
+      'SFRS_I',
+      mockedOpenAiProvider,
+      undefined,
+      [{ id: 'r5-f5d', sender: 'user', timestamp: '', text: 'No bank payment of SGD 250 was made for workspace membership. Prepare the journal entry.' }],
+      { journal: true, statutory: false }
+    )
+  );
+  assert.equal(noBankPayRes.scenarioState.directGroups?.length ?? 0, 0, 'R5-F5d: "No bank payment of SGD 250 was made" must not validate SGD 250 proposal');
+
+  // R5-F6: Reimbursement and prospective expected revision must NOT overwrite committed SGD 850 cash sale
+  const reimburseAmend = await parseAccountingQuery('Actually, we reimbursed SGD 250 to the customer.', committedSaleR3);
+  assert.equal(reimburseAmend.isComplete, false, 'R5-F6a: reimbursement must not overwrite committed SGD 850 sale');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, reimburseAmend, 'SFRS_I'), committedSaleR3);
+
+  const expectedRevisionAmend = await parseAccountingQuery('Actually, we expect the amount to be revised to SGD 250.', committedSaleR3);
+  assert.equal(expectedRevisionAmend.isComplete, false, 'R5-F6b: prospective "expect the amount to be revised" must not overwrite committed SGD 850 sale');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, expectedRevisionAmend, 'SFRS_I'), committedSaleR3);
+
+  // R5-F7a: "paid SGD 500 to the new supplier for graphic design" must NOT debit prior inventory Trade Payables
+  const newSupplierGraphicDesign = await parseAccountingQuery(
+    'We paid SGD 500 to the new supplier for graphic design by bank transfer. Prepare the journal entry.',
+    committedPurchaseR2
+  );
+  assert.equal(
+    newSupplierGraphicDesign.directGroups?.some(g => g.lines.some(l => l.accountCode === '2000' && l.debit === 500)),
+    false,
+    'R5-F7a: payment to new supplier for graphic design must not reduce prior inventory Trade Payables'
+  );
+
+  // R5-F7b: "Could you prepare the journal entry for this separate platform membership on 28/11/2026?" must NOT inherit coworking SGD 1,800
+  const separatePlatformCandidate = {
+    scenarioType: 'UNRECOGNIZED',
+    rawQuery: 'Could you prepare the journal entry for this separate platform membership on 28/11/2026?',
+    transactionTitle: 'Platform membership',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    directGroups: [],
+    missingFields: [],
+    isComplete: false
+  };
+  assert.equal(
+    hasSameTransactionPriorMonetaryEvidence(incompleteCoworkingPrior, separatePlatformCandidate, separatePlatformCandidate.rawQuery),
+    false,
+    'R5-F7b: "this separate platform membership" must not inherit incomplete coworking SGD 1,800'
+  );
+
+  // R5-F8: "for May Tan", "to 李", and "to my staff member May" route to PAYROLL_CPF_SALARY
+  for (const q of [
+    'We paid monthly salary of SGD 5,000 for May Tan by bank transfer.',
+    'We paid monthly salary of SGD 5,000 to 李 by bank transfer.',
+    'We paid monthly salary of SGD 5,000 to my staff member May by bank transfer.'
+  ]) {
+    assert.equal(matchBasicTransaction(q), undefined, `R5-F8 (${q}): must not bypass CPF via SALARY_PAYMENT`);
+    const parsed = await parseAccountingQuery(q, null);
+    assert.equal(parsed.scenarioType, 'PAYROLL_CPF_SALARY', `R5-F8 (${q}): must route to PAYROLL_CPF_SALARY`);
+    assert.equal(parsed.isComplete, false);
+  }
+
+  // R5-F9: Simple office equipment template rejects failed/rejected bank transfers
+  for (const q of [
+    'We bought office equipment for SGD 1,800 and paid the full amount immediately by bank transfer, but the transfer failed. No GST applies.',
+    'We bought office equipment for SGD 1,800 and paid the full amount immediately by bank transfer. The payment was rejected. No GST applies.'
+  ]) {
+    const parsed = await parseAccountingQuery(q, null);
+    assert.equal(
+      parsed.directGroups?.some(g => g.lines.some(l => (l.accountCode === '1010' || l.accountCode === '1000') && l.credit > 0)),
+      false,
+      `R5-F9 (${q}): failed/rejected payment must NOT credit Cash or Bank`
+    );
+  }
+
+  // R5-F10: Payment deadlines ("Payment due no later than", "Payment deadline:", "is when the invoice was due") must NOT become posting dates
+  for (const q of [
+    'We paid rent of SGD 75 by bank transfer. Payment due no later than 30/11/2026.',
+    'We paid rent of SGD 75 by bank transfer. Payment deadline: 30/11/2026.',
+    'We paid rent of SGD 75 by bank transfer. 30/11/2026 is when the invoice was due.'
+  ]) {
+    const res = matchBasicTransaction(q);
+    assert.equal(res?.isComplete, true, `R5-F10 (${q}): must complete`);
+    assert.notEqual(res?.directGroups[0]?.eventDate, '30/11/2026', `R5-F10 (${q}): must not post on deadline 30/11/2026`);
+  }
+
+  // R5-Bonus (Charter boundary): Offline mixed completed settlement + GST question retains settlement journal when journal output is enabled
+  const offlineMixedSettlementRes = await withMockedFetch(
+    async () => new Response('offline', { status: 503 }),
+    () => processAccountingQuery(
+      'We settled the remaining supplier payable balance by bank transfer. Should we pay GST next month?',
+      committedPurchaseR2,
+      'SFRS_I',
+      undefined,
+      undefined,
+      [],
+      { journal: true, statutory: true }
+    )
+  );
+  assert.equal(
+    offlineMixedSettlementRes.scenarioState.directGroups?.some(
+      g => g.lines.some(l => l.accountCode === '2000' && l.debit === 3500) && g.lines.some(l => l.accountCode === '1010' && l.credit === 3500)
+    ),
+    true,
+    'R5-Bonus: offline mixed completed settlement + GST question must preserve SGD 3,500 settlement journal when journal output is enabled'
+  );
+  const offlineMixedSettlementJournalOff = await withMockedFetch(
+    async () => new Response('offline', { status: 503 }),
+    () => processAccountingQuery(
+      'We settled the remaining supplier payable balance by bank transfer. Should we pay GST next month?',
+      committedPurchaseR2,
+      'SFRS_I',
+      undefined,
+      undefined,
+      [],
+      { journal: false, statutory: true }
+    )
+  );
+  assert.equal(
+    offlineMixedSettlementJournalOff.scenarioState.directGroups?.length || 0,
+    0,
+    'R5-Bonus: offline mixed settlement + GST question must omit journal when journal output is disabled'
+  );
 }
 
 console.log('PASS | Phase 1 bookkeeping stability & multi-turn context suite passed.');

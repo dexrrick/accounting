@@ -100,4 +100,41 @@ assert.equal(
   'R4-F11b: must preserve prior 475 Company B shares when follow-up exceeds 100%'
 );
 
+// R5-F11a: Impossible starting source percentage (120% of C) must fail closed instead of reporting 117.5% complete
+const impossible120Source = answerShareStructureQuery(
+  "company A holds 40%, 400 units of company B's share; company A holds 120%, 240 units of company C's share; company A trade 5 units of company C's share for 75 units of company B's share"
+);
+assert.ok(impossible120Source);
+assert.equal(impossible120Source.scenarioState.isComplete, false, 'R5-F11a: 120% starting holding must fail closed');
+assert.equal(impossible120Source.scenarioState.missingFields.some(f => f.fieldKey === 'ownershipPercentage'), true);
+
+// R5-F11b: Initial positive holding at 0% must fail closed instead of dividing by zero
+const impossibleZeroPct = answerShareStructureQuery(
+  "company A holds 40%, 400 units of company B's share; company A holds 0%, 200 units of company C's share; company A trade 40 units of company C's share for 75 units of company B's share"
+);
+assert.ok(impossibleZeroPct);
+assert.equal(impossibleZeroPct.scenarioState.isComplete, false, 'R5-F11b: 0% starting holding with positive units must fail closed');
+assert.equal(impossibleZeroPct.scenarioState.missingFields.some(f => f.fieldKey === 'ownershipPercentage'), true);
+
+// R5-F11c: Follow-up ceiling honors established issuer total from another holder's row
+const crossHolderIssuerState = {
+  ...nonFixture.scenarioState,
+  shareTransferAnalysis: {
+    eventSummary: 'Multi-holder group structure',
+    rows: [
+      { company: 'Company B', holder: 'Company A', beforeShares: 400, afterShares: 400, beforePercent: 40, afterPercent: 40 },
+      { company: 'Company C', holder: 'Company A', beforeShares: 200, afterShares: 200, beforePercent: 50, afterPercent: 50 },
+      { company: 'Company D', holder: 'Company E', beforeShares: 500, afterShares: 500, beforePercent: 50, afterPercent: 50 }
+    ],
+    notes: []
+  }
+};
+const crossIssuerOver100 = answerShareStructureQuery(
+  "company A then trade 50 units of company C's share for 600 units of company D's share",
+  crossHolderIssuerState
+);
+assert.ok(crossIssuerOver100);
+assert.equal(crossIssuerOver100.scenarioState.isComplete, false, 'R5-F11c: cross-holder issuer ceiling (500 + 600 > 1,000) must fail closed');
+assert.equal(crossIssuerOver100.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

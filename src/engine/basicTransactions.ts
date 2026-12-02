@@ -7,7 +7,7 @@ import type {
 } from '../types/accounting';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
-import { hasAffirmativeCompletedSettlement, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import { hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, parseExactAmountToCents } from '../services/transactionUnderstandingService';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -114,14 +114,14 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
     }
   }
   const clause = sentence.slice(subStart, subEnd);
-  const beforeImmediate = text.slice(Math.max(0, idx - 45), idx);
+  const beforeImmediate = text.slice(Math.max(0, idx - 60), idx);
 
   // Document-administrative dates (e.g. "The supplier invoice was entered on 01/11/2026",
-  // "The paid invoice was recorded on 01/11/2026") modify document entry/recording,
-  // NOT payment/settlement timing — even when "paid" appears as an adjective on "invoice".
+  // "The paid invoice was finally recorded on 01/11/2026", "The paid invoice was uploaded on 01/11/2026")
+  // modify document handling, NOT payment/settlement timing — even when "paid" modifies "invoice".
   if (
-    /\b(?:invoice|bill|receipt|voucher|document|statement)\s+(?:was\s+|is\s+|has\s+been\s+)?(?:entered|logged|keyed|recorded|booked|posted|filed|issued|dated)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) ||
-    (/\b(?:entered|logged|keyed|billed)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
+    /\b(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)\s+(?:(?:was|were|is|are|has\s+been|had\s+been)\s+)?(?:[\w'-]+ly\s+|just\s+|only\s+|later\s+|subsequently\s+|then\s+){0,2}(?:entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) ||
+    (/\b(?:entered|logged|keyed|billed|uploaded|scanned|archived|filed|submitted)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
       !/\b(?:paid|settled|remitted|received|collected|bought|purchased|sold)\b/i.test(clause))
   ) {
     return 'ADMIN';
@@ -146,14 +146,14 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
 export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
   // Strip negated dates (e.g. "not 31 April 2026") before scanning/validating dates.
   const sanitized = query.replace(NEGATED_DATE_PHRASE_REGEX, ' ');
-  const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment)\s+)?(?:due|maturity|expiry)\s+date\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:on|by|before|date(?:\s+(?:is|was))?))?\s*[:\-–]?)\s*$/i;
-  const dueSuffixPattern = /^\s*(?:is\s+(?:the\s+|its\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:due|maturity|expiry|payment\s+due|repayment\s+due)\s+date\b/i;
+  const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment|filing|submission)\s+)?(?:(?:due|maturity|expiry)\s+date|deadline|cut[- ]?off(?:\s+date)?)\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before|on|by|before|until|till|date(?:\s+(?:is|was))?))?\s*[:\-–]?)\s*$/i;
+  const dueSuffixPattern = /^\s*(?:(?:is|was)\s+(?:the\s+|its\s+|when\s+(?:the\s+|this\s+|our\s+)?(?:invoice|bill|payment|balance|amount)?\s*(?:is|was)\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:due|maturity|expiry|payment\s+due|repayment\s+due|deadline)(?:\s+date)?\b/i;
   const eventRolePrefixPattern = /\b(?:recorded|booked|posted|incurred|paid|received|settled|bought|purchased|sold|dated|transaction\s+date(?:\s+is|\s+was)?|event\s+date(?:\s+is|\s+was)?)\s+(?:on\s+|as\s+of\s+|:\s*)?$/i;
   const rawCandidates: Array<{ index: number; end: number; day: number; month: number; year: number }> = [];
 
   const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
-    const before = sanitized.slice(Math.max(0, idx - 50), idx);
-    const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 45));
+    const before = sanitized.slice(Math.max(0, idx - 60), idx);
+    const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 60));
     if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
     if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
     rawCandidates.push({ index: idx, end: idx + rawLen, day, month, year });
@@ -231,6 +231,7 @@ const COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX = /\b(?:but\s+|and\s+|then\s+)?(?:
 
 function getSeparateLaterSettlementEvent(query: string):
   | { kind: 'SEPARATE_DATED'; recognitionDate: string; settlementDate: string }
+  | { kind: 'RECOGNITION_DATE_MISSING'; settlementDate: string }
   | { kind: 'DELAYED_DATE_MISSING' }
   | undefined {
   if (PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return undefined;
@@ -244,7 +245,7 @@ function getSeparateLaterSettlementEvent(query: string):
   const setDate = dateInfo.dates.find(d => d.clauseRole === 'SETTLEMENT');
 
   // Explicit immediate payment ("paid immediately") is NOT a later settlement even if
-  // an unrelated administrative date ("invoice was entered/recorded on ...") appears later.
+  // an unrelated administrative date ("invoice was entered/recorded/uploaded on ...") appears later.
   if (IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query) && !setDate) {
     return undefined;
   }
@@ -256,10 +257,10 @@ function getSeparateLaterSettlementEvent(query: string):
       settlementDate: setDate.date
     };
   }
-  // If a later settlement date is stated without an explicit recognition date, do NOT
-  // fabricate the recognition date by copying the settlement date.
+  // If a later settlement date is stated without an explicit recognition date, ask for the
+  // missing recognition date rather than fabricating it or asking for the settlement date again.
   if (!recDate && setDate && !IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query)) {
-    return { kind: 'DELAYED_DATE_MISSING' };
+    return { kind: 'RECOGNITION_DATE_MISSING', settlementDate: setDate.date };
   }
   if (!recDate && !setDate) {
     const nonAdmin = dateInfo.dates.filter(d => d.clauseRole !== 'ADMIN');
@@ -288,7 +289,7 @@ function hasCompletedImmediateSettlement(query: string): boolean {
   return COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query);
 }
 
-const SGD_AMOUNT_CAPTURE_SOURCE = '(?<![a-zA-Z])(?:SGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
+const SGD_AMOUNT_CAPTURE_SOURCE = '(?<![a-zA-Z-])(?:SGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
 
 function parseMatchedSgdCents(whole?: string, frac?: string, unit?: string): bigint | undefined {
   if (!whole) return undefined;
@@ -1025,17 +1026,31 @@ const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
 export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   if (!/\b(?:monthly\s+)?salary\b/i.test(query)) return false;
   if (/\b(?:salaries|casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(query)) return false;
-  if (/\b(?:to|for)\s+(?:our|an?|the|this|one|individual)\s+(?:employee|worker|staff\s+member)\b/i.test(query)) {
+  if (/\b(?:to|for)\s+(?:our|my|his|her|their|an?|the|this|one|each|individual)\s+(?:employee|worker|staff\s+member|team\s+member|intern|manager|director|assistant|clerk|engineer|designer|developer|accountant|cashier|driver|cleaner|technician|consultant)\b/i.test(query)) {
     return true;
   }
-  const matches = query.matchAll(/\b(to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?(\p{L}[\p{L}'’-]{0,24})(?![\p{L}\d])/giu);
+  const matches = query.matchAll(/\b(to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?(\p{L}[\p{L}'’-]{0,24})(?![\p{L}\d])(?:\s+(\p{L}[\p{L}'’-]{0,24})(?![\p{L}\d]))?/giu);
   for (const m of matches) {
     const prep = m[1].toLowerCase();
-    const token = m[2].toLowerCase();
-    if (token.length < 2) continue;
+    const rawFirst = m[2];
+    const token = rawFirst.toLowerCase();
+    const rawSecond = m[3];
+    const secondLower = rawSecond?.toLowerCase();
+    const isSingleCharCjk = token.length === 1 && /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawFirst);
+    if (token.length < 2 && !isSingleCharCjk) continue;
     if (NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(token)) continue;
-    // "for May" refers to the month of May, whereas "to May" addresses an individual recipient.
-    if (prep === 'for' && MONTH_AND_DAY_TOKENS.has(token)) continue;
+    // "for May" / "for May 2026" / "for May by bank" refers to the month of May, whereas
+    // "to May" or "for May Tan" (month-homonym followed by a surname/given name) addresses an individual.
+    if (prep === 'for' && MONTH_AND_DAY_TOKENS.has(token)) {
+      const hasFollowingPersonalName = Boolean(
+        rawSecond &&
+        secondLower &&
+        (secondLower.length >= 2 || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
+        !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(secondLower) &&
+        !MONTH_AND_DAY_TOKENS.has(secondLower)
+      );
+      if (!hasFollowingPersonalName) continue;
+    }
     return true;
   }
   return false;
@@ -1934,6 +1949,7 @@ const isSimpleOfficeEquipmentPurchase = (query: string): boolean => {
   const remainingAfterNoGstStatement = query.replace(officeEquipmentNoGstStatement, ' ');
   return officeEquipmentPurchasePatterns.every(pattern => pattern.test(query)) &&
     Boolean(rail.account || rail.conflict) &&
+    hasAffirmativeCompletedSettlement(query) &&
     !officeEquipmentPurchaseExclusions.test(query) &&
     !officeEquipmentNegatedPayment.test(query) &&
     !officeEquipmentSpecializedContext.test(remainingAfterNoGstStatement) &&
@@ -2568,6 +2584,12 @@ const templates: Template[] = [
         };
       }
       const laterSettlement = getSeparateLaterSettlementEvent(query);
+      if (laterSettlement?.kind === 'RECOGNITION_DATE_MISSING') {
+        return {
+          debit: asset('Inventory', '1200'),
+          missing: [need('recognitionDate', 'Original purchase recognition date', `The subsequent payment on ${laterSettlement.settlementDate} was stated, but the original inventory purchase recognition date is missing. Please confirm the purchase recognition date so both entries can be dated accurately.`)]
+        };
+      }
       if (laterSettlement?.kind === 'DELAYED_DATE_MISSING') {
         return {
           debit: asset('Inventory', '1200'),
@@ -2609,6 +2631,12 @@ const templates: Template[] = [
         };
       }
       const laterSettlement = getSeparateLaterSettlementEvent(query);
+      if (laterSettlement?.kind === 'RECOGNITION_DATE_MISSING') {
+        return {
+          credit: revenue(),
+          missing: [need('recognitionDate', 'Original sale recognition date', `The subsequent customer receipt on ${laterSettlement.settlementDate} was stated, but the original credit-sale recognition date is missing. Please confirm the sale recognition date so both entries can be dated accurately.`)]
+        };
+      }
       if (laterSettlement?.kind === 'DELAYED_DATE_MISSING') {
         return {
           credit: revenue(),
@@ -2760,8 +2788,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   // The narrow equipment template is admitted only when the query explicitly
   // rules out GST and states a single immediate payment source.
   const existingSpecializedRouteContext =
-    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy|USD|EUR|GBP|JPY|AUD|MYR|CNY|RMB|HKD|NZD|CAD|CHF)\b/i.test(query) ||
-    /(?:us|au|hk|ca|nz|nt|tw)\$\s*\d|[€£¥]\s*\d/i.test(query) ||
+    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy)\b/i.test(query) ||
+    hasForeignCurrencyMention(query) ||
     (/\bshare(?:s|holder)?\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query)) ||
     (/\bFVOCI\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query));
   const additionalEquipmentSpecializedContext = officeEquipmentPurchaseCandidate(query) &&
@@ -4121,8 +4149,8 @@ export function resolveBasicOwnerDrawingsFollowUp(
     const isHypotheticalAmendment =
       /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be)\b|^\s*(?:if|could|would|might|may|can|should)\b/i.test(query.trim()) ||
       (isAmendmentQuery && /^[^.?]+\?\s*$/.test(query.trim()));
-    const isFutureDeferredAmendment = !isHypotheticalAmendment && /\b(?:will\s+be|next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?))\b/i.test(query);
-    const isDistinctSubsequentEvent = /\b(?:refund(?:s|ed|ing)?|credit\s+note|sales?\s+return(?:s|ed)?|returned\s+(?:goods|items?|merchandise|inventory)|rebate|chargeback|disput(?:e|es|ed|ing)|bad\s+debt|write[- ]?off|impairment|discount\s+allowed)\b/i.test(query);
+    const isFutureDeferredAmendment = !isHypotheticalAmendment && /\b(?:will\s+be|expect(?:s|ed|ing)?\s+(?:[\w'-]+\s+){0,5}to\s+be|plan(?:s|ning|ned)?\s+to|intend(?:s|ing|ed)?\s+to|likely\s+to|going\s+to|schedul(?:e|ed|ing)\s+to|propos(?:e|ed|ing)\s+to|anticipate\w*|to\s+be\s+(?:revised|amended|updated|changed|adjusted|paid|settled|received)|next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?))\b/i.test(query);
+    const isDistinctSubsequentEvent = /\b(?:refund\w*|reimburs\w*|credit\s+note|debit\s+note|sales?\s+return\w*|returned\s+(?:goods|items?|merchandise|inventory)|rebate|chargeback|disput\w*|bad\s+debt|write[- ]?off|impairment|discount\s+allowed|penalt\w*|compensat\w*|indemnit\w*|clawback|revers(?:e|ed|al))\b/i.test(query);
     if (currentScenario.isComplete && (isAmendmentQuery || isHypotheticalAmendment) && currentScenario.directGroups?.length === 1) {
       const priorCommittedSnapshot = currentScenario.committedDirectGroups?.length
         ? currentScenario.committedDirectGroups

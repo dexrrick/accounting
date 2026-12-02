@@ -13,18 +13,34 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const destinationCompany = `Company ${followUp[5].toUpperCase()}`;
     const surrendered = number(followUp[2]); const received = number(followUp[4]);
     const priorRows = currentScenario.shareTransferAnalysis.rows.map(row => ({ ...row }));
+    const findEstablishedIssuerTotal = (companyName: string): number => {
+      const refRow = priorRows.find(
+        r =>
+          r.company.toLowerCase() === companyName.toLowerCase() &&
+          r.beforePercent > 0 &&
+          r.beforePercent <= 100 &&
+          r.beforeShares > 0
+      );
+      return refRow ? refRow.beforeShares / (refRow.beforePercent / 100) : 0;
+    };
+
     const source = priorRows.find(row => row.company.toLowerCase() === sourceCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
     if (!source || source.afterShares < surrendered) {
       return { messageText: `### Share Structure Follow-up\n\nI cannot apply this trade because the active share structure does not show ${holder} holding at least ${fmt(surrendered)} ${sourceCompany} shares. Please confirm the pre-trade balance.`, scenarioState: currentScenario };
     }
     const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
-    const destTotal = destination && destination.beforePercent > 0 && destination.beforeShares > 0
-      ? destination.beforeShares / (destination.beforePercent / 100)
-      : 0;
-    if (destination && destTotal > 0 && destination.afterShares + received > destTotal + 1e-6) {
-      const attemptedAfter = destination.afterShares + received;
+    const destTotal = findEstablishedIssuerTotal(destinationCompany);
+    const currentDestHolderShares = destination ? destination.afterShares : 0;
+    const currentDestAllHoldersShares = priorRows
+      .filter(r => r.company.toLowerCase() === destinationCompany.toLowerCase())
+      .reduce((sum, r) => sum + r.afterShares, 0);
+    if (
+      destTotal > 0 &&
+      (currentDestHolderShares + received > destTotal + 1e-6 || currentDestAllHoldersShares + received > destTotal + 1e-6)
+    ) {
+      const attemptedTotal = Math.max(currentDestHolderShares + received, currentDestAllHoldersShares + received);
       return {
-        messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Issued-share total exceeded:** Adding ${fmt(received)} ${destinationCompany} shares to ${holder}'s current holding of ${fmt(destination.afterShares)} shares would result in ${fmt(attemptedAfter)} shares against ${destinationCompany}'s established issued total of ${fmt(destTotal)} shares (>100%). Please confirm whether ${destinationCompany} is issuing new shares (changing total issued shares) or correct the share count.\n\nNo journal entry or statutory conclusion has been created.`,
+        messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Issued-share total exceeded:** Adding ${fmt(received)} ${destinationCompany} shares would result in ${fmt(attemptedTotal)} shares held against ${destinationCompany}'s established issued total of ${fmt(destTotal)} shares (>100%). Please confirm whether ${destinationCompany} is issuing new shares (changing total issued shares) or identify which existing holder transferred those shares.\n\nNo journal entry or statutory conclusion has been created.`,
         scenarioState: {
           ...currentScenario,
           rawQuery: query,
@@ -34,27 +50,33 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
           missingFields: [{
             fieldKey: 'issuedShares',
             fieldName: 'Updated issued-share total / new issuance confirmation',
-            prompt: `Confirm whether ${destinationCompany} issued new shares (increasing total issued shares beyond ${fmt(destTotal)}) or correct the ${fmt(received)}-share acquisition leg.`,
-            whyNeeded: 'Ownership cannot exceed 100% of existing issued shares without a new share issuance changing the denominator.'
+            prompt: `Confirm whether ${destinationCompany} issued new shares (increasing total issued shares beyond ${fmt(destTotal)}) or identify the transferring holder for the ${fmt(received)}-share acquisition leg.`,
+            whyNeeded: 'Retained holdings across all shareholders cannot exceed 100% of established issued shares without a new share issuance changing the denominator.'
           }]
         }
       };
     }
 
     source.afterShares -= surrendered;
-    const sourceTotal = source.beforePercent > 0 && source.beforeShares > 0
-      ? source.beforeShares / (source.beforePercent / 100)
-      : 0;
+    const sourceTotal = findEstablishedIssuerTotal(sourceCompany);
     source.afterPercent = sourceTotal > 0 ? (source.afterShares / sourceTotal) * 100 : 0;
 
     if (destination) {
       destination.afterShares += received;
       destination.afterPercent = destTotal > 0 ? (destination.afterShares / destTotal) * 100 : 0;
     } else {
-      priorRows.push({ company: destinationCompany, holder, beforeShares: 0, afterShares: received, beforePercent: 0, afterPercent: 0 });
+      priorRows.push({
+        company: destinationCompany,
+        holder,
+        beforeShares: 0,
+        afterShares: received,
+        beforePercent: 0,
+        afterPercent: destTotal > 0 ? (received / destTotal) * 100 : 0
+      });
     }
-    const pctSummary = sourceTotal > 0 && destTotal > 0 && destination
-      ? ` Updated percentages from established issued shares: ${sourceCompany} ${source.afterPercent.toFixed(2)}%, ${destinationCompany} ${destination.afterPercent.toFixed(2)}%.`
+    const updatedDestRow = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
+    const pctSummary = sourceTotal > 0 && destTotal > 0 && updatedDestRow
+      ? ` Updated percentages from established issued shares: ${sourceCompany} ${source.afterPercent.toFixed(2)}%, ${destinationCompany} ${updatedDestRow.afterPercent.toFixed(2)}%.`
       : ' Percentages remain unavailable where issued shares and all holders are not established.';
     const analysis = { eventSummary: `${holder} trades ${fmt(surrendered)} ${sourceCompany} shares for ${fmt(received)} ${destinationCompany} shares.`, rows: priorRows, notes: [...currentScenario.shareTransferAnalysis.notes, `Follow-up applied: ${sourceCompany} decreases by ${fmt(surrendered)} and ${destinationCompany} increases by ${fmt(received)}.${pctSummary}`] };
     return { messageText: `### Share Structure Follow-up Applied\n\nThe trade has been added to the active group share structure. The updated holdings are shown in the Group Share-Transfer Calculator below.\n\nNo journal entry or statutory conclusion has been created.`, scenarioState: { ...currentScenario, rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', shareTransferAnalysis: analysis, scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS' } };
@@ -125,6 +147,38 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     };
   }
   if (cTransferred > cBeforeUnits) return null;
+
+  if (bBeforePct <= 0 || bBeforePct > 100 || cBeforePct <= 0 || cBeforePct > 100 || bBeforeUnits <= 0 || cBeforeUnits <= 0) {
+    return {
+      messageText: `### Group Share Transfer — Clarification Required\n\n> ⚠️ **Invalid starting ownership percentage:** Starting ownership percentages must be greater than 0% and at most 100% for positive shareholdings (stated: ${companyB} ${bBeforePct}% for ${fmt(bBeforeUnits)} units; ${companyC} ${cBeforePct}% for ${fmt(cBeforeUnits)} units). Please confirm the valid pre-transfer percentages and issued-share totals before applying the exchange.\n\nThis is a share-structure analysis only; no journal has been created.`,
+      scenarioState: {
+        scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+        rawQuery: query,
+        transactionTitle: 'Group Share Transfer and Holding Analysis',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        queryIntent: 'STATUTORY_ADVISORY',
+        primaryDomain: 'GENERAL',
+        directGroups: [],
+        keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }],
+        shareTransferAnalysis: {
+          eventSummary: `Clarification required: invalid starting ownership percentage (${companyB} ${bBeforePct}%, ${companyC} ${cBeforePct}%).`,
+          rows: [
+            { company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bBeforeUnits, beforePercent: bBeforePct, afterPercent: bBeforePct },
+            { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cBeforeUnits, beforePercent: cBeforePct, afterPercent: cBeforePct }
+          ],
+          notes: [`Invalid starting ownership percentage: percentages for positive shareholdings must be within (0%, 100%].`]
+        },
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'ownershipPercentage',
+          fieldName: 'Valid starting ownership percentages',
+          prompt: `Confirm valid pre-transfer ownership percentages (greater than 0% and at most 100%) for ${companyB} and ${companyC}.`,
+          whyNeeded: 'A valid issued-share denominator cannot be derived from a 0% or >100% starting ownership percentage.'
+        }]
+      }
+    };
+  }
 
   const bTotal = bBeforeUnits / (bBeforePct / 100);
   const bAfterUnits = bBeforeUnits + bReceived;

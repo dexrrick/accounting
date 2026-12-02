@@ -188,7 +188,7 @@ export function resolveSettlementTarget(
     };
   }
 
-  const candidateScores: CandidateScore[] = [];
+  const candidateScores: Array<CandidateScore & { hasExplicitLinkage: boolean }> = [];
 
   for (const b of context.outstandingBalances) {
     if (criteria.transactionId && b.transactionId?.toLowerCase().trim() !== criteria.transactionId.toLowerCase().trim()) continue;
@@ -204,6 +204,7 @@ export function resolveSettlementTarget(
           : undefined;
     if (criteria.nature && effectiveNature && criteria.nature !== effectiveNature) continue;
     let score = 0;
+    let hasExplicitLinkage = false;
     const rationales: string[] = [];
 
     // 0. Authoritative Transaction ID match
@@ -212,6 +213,7 @@ export function resolveSettlementTarget(
       const balTx = (b.transactionId || '').toLowerCase().trim();
       if (critTx === balTx) {
         score += 15;
+        hasExplicitLinkage = true;
         rationales.push(`Authoritative transaction ID match [${critTx}] (+15)`);
       } else if (balTx && balTx !== 'default') {
         score -= 20;
@@ -225,9 +227,11 @@ export function resolveSettlementTarget(
       const balName = b.accountName.toLowerCase().trim();
       if (critName === balName) {
         score += 10;
+        hasExplicitLinkage = true;
         rationales.push('Exact account name match (+10)');
       } else if (balName.includes(critName) || critName.includes(balName)) {
         score += 6;
+        hasExplicitLinkage = true;
         rationales.push('Partial account name match (+6)');
       }
     }
@@ -238,6 +242,7 @@ export function resolveSettlementTarget(
       const balRole = (b.counterpartyRole || '').toLowerCase().trim();
       if (critRole === balRole) {
         score += 8;
+        hasExplicitLinkage = true;
         rationales.push(`Counterparty role match [${critRole}] (+8)`);
       } else if (balRole && critRole && balRole !== 'none' && critRole !== 'none') {
         score -= 8;
@@ -253,16 +258,19 @@ export function resolveSettlementTarget(
       }
     }
 
-    // 4. Query tokens hints
+    // 4. Query tokens hints (meaningful tokens >= 4 chars only, excluding generic prepositions/noise)
     if (criteria.queryTokens && criteria.queryTokens.length > 0) {
       for (const token of criteria.queryTokens) {
-        const t = token.toLowerCase();
+        const t = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (t.length < 4 || ['from', 'with', 'into', 'that', 'this', 'paid', 'bank', 'cash', 'transfer'].includes(t)) continue;
         if (b.accountName.toLowerCase().includes(t)) {
           score += 3;
+          hasExplicitLinkage = true;
           rationales.push(`Account name contains query token "${t}" (+3)`);
         }
         if (b.counterpartyRole && b.counterpartyRole.toLowerCase().includes(t)) {
           score += 4;
+          hasExplicitLinkage = true;
           rationales.push(`Counterparty role matches query token "${t}" (+4)`);
         }
       }
@@ -277,6 +285,7 @@ export function resolveSettlementTarget(
     // 6. Amount match (exact amount match to remaining balance)
     if (criteria.amount && criteria.amount > 0 && Math.abs(b.remainingAmount - criteria.amount) < 0.01) {
       score += 3;
+      hasExplicitLinkage = true;
       rationales.push(`Settlement amount matches exact outstanding balance (${criteria.amount}) (+3)`);
     }
 
@@ -285,7 +294,8 @@ export function resolveSettlementTarget(
       accountName: b.accountName,
       transactionId: b.transactionId,
       score,
-      rationale: rationales.join('; ')
+      rationale: rationales.join('; '),
+      hasExplicitLinkage
     });
   }
 
@@ -307,9 +317,9 @@ export function resolveSettlementTarget(
 
   // If single candidate
   if (candidateScores.length === 1) {
-    // Matching payment direction alone (nature = +5 with no counterparty, account, transaction ID,
-    // query token, or exact balance match) is insufficient to settle an open item.
-    const hasSpecificLinkage = topCandidateScore.score > 5 || !criteria.nature;
+    // Matching payment direction (+5) and positive remaining balance (+2) alone is NEVER
+    // sufficient to settle an open item — require explicit linkage evidence.
+    const hasSpecificLinkage = topCandidateScore.hasExplicitLinkage;
     const confidence = Math.min(1.0, topCandidateScore.score / 15);
     return {
       targetBalance: hasSpecificLinkage ? topBalance : undefined,
@@ -319,7 +329,7 @@ export function resolveSettlementTarget(
       candidateScores,
       reason: hasSpecificLinkage
         ? `Single candidate matched with score ${topCandidateScore.score}`
-        : `Insufficient linkage: matched payment direction only (score ${topCandidateScore.score})`
+        : `Insufficient linkage: matched direction/viability only without specific item reference (score ${topCandidateScore.score})`
     };
   }
 
