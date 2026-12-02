@@ -813,9 +813,15 @@ function createCurrentDeterministicJournalScenario(
 ): AccountingScenarioState | undefined {
   if (!scenario || scenario.rawQuery.trim() !== userInput.trim() || scenario.missingFields.length > 0 ||
       !scenario.directGroups?.length) return undefined;
-  const hasSettlementGroup = scenario.directGroups.some(
-    grp => grp.id.startsWith('grp-settle-') || Boolean(grp.targetTransactionId)
-  );
+  const hasSettlementGroup =
+    scenario.scenarioType === 'SUPPLIER_PAYMENT' ||
+    scenario.scenarioType === 'CUSTOMER_RECEIPT' ||
+    scenario.directGroups.some(
+      grp =>
+        grp.id.startsWith('grp-settle-') ||
+        Boolean(grp.targetTransactionId) ||
+        /\b(?:settle|settlement|supplier\s+payment|customer\s+receipt|payment\s+to\s+supplier|receipt\s+from\s+customer)\b/i.test(grp.title || '')
+    );
   if (hasSettlementGroup && !hasAffirmativeCompletedSettlement(userInput)) {
     return undefined;
   }
@@ -1333,11 +1339,33 @@ async function processAccountingQueryCore(
     return a.every((val, idx) => val === e[idx]);
   };
 
-  const lineMatchesPaymentRail = (accountName: string, rail: 'BANK' | 'CASH'): boolean => {
+  const inferExpectedCashSide = (text: string): 'CREDIT' | 'DEBIT' | undefined => {
+    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(text);
+    const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(text);
+    if (hasOutflow && !hasInflow) return 'CREDIT';
+    if (hasInflow && !hasOutflow) return 'DEBIT';
+    return undefined;
+  };
+
+  const lineMatchesPaymentRail = (
+    line: JournalEntryGroup['lines'][number],
+    rail: 'BANK' | 'CASH',
+    expectedSide?: 'CREDIT' | 'DEBIT'
+  ): boolean => {
+    const accountName = line.accountName || '';
+    if (line.category && line.category !== 'ASSET') return false;
+    if (expectedSide === 'CREDIT' && !((line.credit || 0) > 0 && (line.debit || 0) === 0)) return false;
+    if (expectedSide === 'DEBIT' && !((line.debit || 0) > 0 && (line.credit || 0) === 0)) return false;
     if (rail === 'BANK') {
+      if (/\b(?:loan|overdraft|borrowing|payable|liability|charges?|fees?|interest|mortgage|credit\s+card|facility|receivable)\b/i.test(accountName)) {
+        return false;
+      }
       return /\b(?:bank|cheque|check|giro|paynow)\b/i.test(accountName);
     }
-    return /\b(?:cash|till)\b/i.test(accountName) && !/\bbank\b/i.test(accountName);
+    if (/\b(?:bank|loan|overdraft|payable|liability|expense|revenue|income|discount|flow|receivable)\b/i.test(accountName)) {
+      return false;
+    }
+    return /\b(?:cash|till)\b/i.test(accountName);
   };
 
   const areLineAllocationsSupported = (
@@ -1345,7 +1373,8 @@ async function processAccountingQueryCore(
     debitLineCents: number[],
     creditLineCents: number[],
     totalCents: number,
-    statedParts: StatedAllocationPart[]
+    statedParts: StatedAllocationPart[],
+    expectedCashSide?: 'CREDIT' | 'DEBIT'
   ): boolean => {
     if (statedParts.length === 0) return true;
     const partCents = statedParts.map(p => p.valueCents);
@@ -1371,11 +1400,11 @@ async function processAccountingQueryCore(
       })();
     if (!numericStructureOk) return false;
 
-    // Validate account-role binding for every stated part with an explicit bank/cash rail.
+    // Validate canonical account-role identity AND debit/credit posting direction for every stated bank/cash rail.
     const availableLines = proposalLines
       .map((line, idx) => ({
         idx,
-        accountName: line.accountName || '',
+        line,
         cents: Math.round(((line.debit || 0) > 0 ? line.debit : (line.credit || 0)) * 100)
       }))
       .filter(item => item.cents > 0);
@@ -1383,7 +1412,7 @@ async function processAccountingQueryCore(
     for (const part of statedParts) {
       if (!part.rail) continue;
       const match = availableLines.find(
-        item => !usedLineIndices.has(item.idx) && item.cents === part.valueCents && lineMatchesPaymentRail(item.accountName, part.rail!)
+        item => !usedLineIndices.has(item.idx) && item.cents === part.valueCents && lineMatchesPaymentRail(item.line, part.rail!, expectedCashSide)
       );
       if (!match) return false;
       usedLineIndices.add(match.idx);
@@ -1499,29 +1528,49 @@ async function processAccountingQueryCore(
         debitCents === creditCents
       ) {
         const proposalLines = groups[0].lines;
+        const expectedCashSide = inferExpectedCashSide(
+          currentMentions.length > 0
+            ? userInput
+            : [userInput, ...(evidenceTexts || [])].join(' ')
+        );
         if (currentMentions.length >= 2) {
           const currentAnalysis = analyzeTurnMentions(userInput, currentMentions);
           amountSupported =
             debitCents === currentAnalysis.totalCents &&
-            areLineAllocationsSupported(proposalLines, debitLineCents, creditLineCents, currentAnalysis.totalCents, currentAnalysis.statedParts);
+            areLineAllocationsSupported(proposalLines, debitLineCents, creditLineCents, currentAnalysis.totalCents, currentAnalysis.statedParts, expectedCashSide);
         } else if (currentMentions.length === 1) {
           const currentSingle = currentMentions[0];
           const currentAnalysis = analyzeTurnMentions(userInput, currentMentions);
           const matchingLargerPrior = priorTurnAnalyses.find(
             p => p.allSgd && !p.isExplicitSubPart && p.totalCents === debitCents && p.totalCents > currentSingle.valueCents
           );
+          const hasLargerPriorTotal = priorTurnAnalyses.some(
+            p => p.allSgd && !p.isExplicitSubPart && p.totalCents > currentSingle.valueCents &&
+              (p.hasTotalLabel || currentAnalysis.isExplicitSubPart)
+          );
+          const currentIsPartialPaymentOfPriorTotal =
+            hasLargerPriorTotal &&
+            (currentAnalysis.isExplicitSubPart || (currentAnalysis.isPaymentTurn && !currentAnalysis.hasTotalLabel));
           if (matchingLargerPrior) {
             amountSupported = areLineAllocationsSupported(
               proposalLines,
               debitLineCents,
               creditLineCents,
               matchingLargerPrior.totalCents,
-              [{ valueCents: currentSingle.valueCents, rail: currentSingle.rail }]
+              [{ valueCents: currentSingle.valueCents, rail: currentSingle.rail }],
+              expectedCashSide
             );
-          } else if (!currentAnalysis.isExplicitSubPart || !priorTurnAnalyses.some(p => !p.isExplicitSubPart && p.totalCents > currentSingle.valueCents)) {
+          } else if (!currentIsPartialPaymentOfPriorTotal) {
             amountSupported =
               debitCents === currentSingle.valueCents &&
-              (!currentSingle.rail || areLineAllocationsSupported(proposalLines, debitLineCents, creditLineCents, currentSingle.valueCents, [{ valueCents: currentSingle.valueCents, rail: currentSingle.rail }]));
+              (!currentSingle.rail || areLineAllocationsSupported(
+                proposalLines,
+                debitLineCents,
+                creditLineCents,
+                currentSingle.valueCents,
+                [{ valueCents: currentSingle.valueCents, rail: currentSingle.rail }],
+                expectedCashSide
+              ));
           }
         } else {
           // Prior-turn monetary evidence only: never sum amounts across separate prior turns.
@@ -1558,7 +1607,8 @@ async function processAccountingQueryCore(
               debitLineCents,
               creditLineCents,
               matchedPrior.totalCents,
-              combinedParts
+              combinedParts,
+              expectedCashSide
             );
           }
         }

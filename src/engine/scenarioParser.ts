@@ -974,11 +974,31 @@ async function parseAccountingQueryCore(
     const activeConvContext = extractAccountingContext(currentScenario);
     const openBalances = activeConvContext.outstandingBalances.filter(b => b.remainingAmount > 0);
     const settledBalances = activeConvContext.outstandingBalances.filter(b => b.settledAmount > 0 && b.remainingAmount === 0);
+    const settledHasPayable = settledBalances.some(b => {
+      const n = String(b.nature || '').toUpperCase();
+      return n === 'PAYABLE' || n === 'LIABILITY' || (!n && b.category === 'LIABILITY');
+    });
+    const settledHasReceivable = settledBalances.some(b => {
+      const n = String(b.nature || '').toUpperCase();
+      return n === 'RECEIVABLE' || n === 'ASSET' || (!n && b.category === 'ASSET');
+    });
+    const declaresSeparateNewItem = /\b(?:new|another|separate|second|different|additional|fresh)\s+(?:supplier\s+|customer\s+|client\s+|vendor\s+)?(?:invoice|bill|purchase|sale|order|payable|receivable|transaction)\b/i.test(query);
+    const referencesPayableSettlement =
+      settledHasPayable &&
+      /\b(?:supplier|vendor|trade\s+payable|payable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
+      !/\b(?:customer|client|receivable)\b/i.test(query) &&
+      !/\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
+    const referencesReceivableSettlement =
+      settledHasReceivable &&
+      /\b(?:customer|client|trade\s+receivable|receivable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
+      !/\b(?:supplier|vendor|payable)\b/i.test(query) &&
+      !/\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
     if (
       openBalances.length === 0 &&
       settledBalances.length > 0 &&
       hasAffirmativeCompletedSettlement(query) &&
-      /\b(?:remaining|above|that|this|the)\b[^.!?;]{0,50}\b(?:supplier\s+payable|customer\s+receivable|trade\s+payable|trade\s+receivable|payable|receivable|balance|invoice|owed|owing)\b/i.test(query)
+      !declaresSeparateNewItem &&
+      (referencesPayableSettlement || referencesReceivableSettlement)
     ) {
       const priorCommitted = currentScenario.committedDirectGroups?.length
         ? currentScenario.committedDirectGroups
@@ -4554,8 +4574,9 @@ async function parseAccountingQueryCore(
     if (unit === 'k' || unit === 'thousand') amount = (amount || 0) * 1000;
     if (unit === 'm' || unit === 'million') amount = (amount || 0) * 1000000;
     const equipRail = resolveCashOrBankAccount(equipmentClause, 'missing');
-    const paidImmediately = Boolean(equipRail.account || equipRail.conflict || /\b(paid|cash|bank transfer|paid by bank)\b/i.test(equipmentClause));
-    if (equipRail.conflict) {
+    const hasUnpaidOrDeferredEquipmentCue = /\b(?:will\s+not\s+pay|won't\s+pay|did\s+not\s+pay|didn't\s+pay|not\s+(?:yet\s+)?paid|unpaid|until\s+next|next\s+(?:week|month|quarter|year)|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|credit\s+terms?|payable\s+(?:in|within|next|later))\b/i.test(equipmentClause);
+    const paidImmediately = !hasUnpaidOrDeferredEquipmentCue && hasAffirmativeCompletedSettlement(equipmentClause);
+    if (paidImmediately && equipRail.conflict) {
       return {
         scenarioType: 'BUSINESS_EQUIPMENT_ACQUISITION', authorityStatus: 'CONDITIONAL', queryIntent: 'HYBRID', primaryDomain: 'IRAS_TAX', rawQuery: query,
         transactionTitle: 'Business Equipment Acquisition', functionalCurrency, transactionCurrency: functionalCurrency, amount,

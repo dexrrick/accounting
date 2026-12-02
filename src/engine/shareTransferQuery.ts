@@ -17,19 +17,38 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     if (!source || source.afterShares < surrendered) {
       return { messageText: `### Share Structure Follow-up\n\nI cannot apply this trade because the active share structure does not show ${holder} holding at least ${fmt(surrendered)} ${sourceCompany} shares. Please confirm the pre-trade balance.`, scenarioState: currentScenario };
     }
+    const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
+    const destTotal = destination && destination.beforePercent > 0 && destination.beforeShares > 0
+      ? destination.beforeShares / (destination.beforePercent / 100)
+      : 0;
+    if (destination && destTotal > 0 && destination.afterShares + received > destTotal + 1e-6) {
+      const attemptedAfter = destination.afterShares + received;
+      return {
+        messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Issued-share total exceeded:** Adding ${fmt(received)} ${destinationCompany} shares to ${holder}'s current holding of ${fmt(destination.afterShares)} shares would result in ${fmt(attemptedAfter)} shares against ${destinationCompany}'s established issued total of ${fmt(destTotal)} shares (>100%). Please confirm whether ${destinationCompany} is issuing new shares (changing total issued shares) or correct the share count.\n\nNo journal entry or statutory conclusion has been created.`,
+        scenarioState: {
+          ...currentScenario,
+          rawQuery: query,
+          transactionTitle: 'Group Share Transfer and Holding Analysis',
+          scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+          isComplete: false,
+          missingFields: [{
+            fieldKey: 'issuedShares',
+            fieldName: 'Updated issued-share total / new issuance confirmation',
+            prompt: `Confirm whether ${destinationCompany} issued new shares (increasing total issued shares beyond ${fmt(destTotal)}) or correct the ${fmt(received)}-share acquisition leg.`,
+            whyNeeded: 'Ownership cannot exceed 100% of existing issued shares without a new share issuance changing the denominator.'
+          }]
+        }
+      };
+    }
+
     source.afterShares -= surrendered;
     const sourceTotal = source.beforePercent > 0 && source.beforeShares > 0
       ? source.beforeShares / (source.beforePercent / 100)
       : 0;
     source.afterPercent = sourceTotal > 0 ? (source.afterShares / sourceTotal) * 100 : 0;
 
-    const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
-    let destTotal = 0;
     if (destination) {
       destination.afterShares += received;
-      destTotal = destination.beforePercent > 0 && destination.beforeShares > 0
-        ? destination.beforeShares / (destination.beforePercent / 100)
-        : 0;
       destination.afterPercent = destTotal > 0 ? (destination.afterShares / destTotal) * 100 : 0;
     } else {
       priorRows.push({ company: destinationCompany, holder, beforeShares: 0, afterShares: received, beforePercent: 0, afterPercent: 0 });
@@ -109,6 +128,37 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
 
   const bTotal = bBeforeUnits / (bBeforePct / 100);
   const bAfterUnits = bBeforeUnits + bReceived;
+  if (bTotal > 0 && bAfterUnits > bTotal + 1e-6) {
+    return {
+      messageText: `### Group Share Transfer — Clarification Required\n\n> ⚠️ **Issued-share total exceeded:** Acquiring ${fmt(bReceived)} additional ${companyB} shares on top of ${holder}'s existing ${fmt(bBeforeUnits)} shares (${bBeforePct}%) would result in ${fmt(bAfterUnits)} shares against ${companyB}'s established issued total of ${fmt(bTotal)} shares (>100%). Please confirm whether ${companyB} is issuing new shares (which increases the issued-share denominator) or correct the exchange share counts.\n\nThis is a share-structure analysis only; no journal has been created.`,
+      scenarioState: {
+        scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+        rawQuery: query,
+        transactionTitle: 'Group Share Transfer and Holding Analysis',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        queryIntent: 'STATUTORY_ADVISORY',
+        primaryDomain: 'GENERAL',
+        directGroups: [],
+        keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }],
+        shareTransferAnalysis: {
+          eventSummary: `Clarification required: ${holder} acquiring ${fmt(bReceived)} ${companyB} shares exceeds ${fmt(bTotal)} established issued shares.`,
+          rows: [
+            { company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bBeforeUnits, beforePercent: bBeforePct, afterPercent: bBeforePct },
+            { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cBeforeUnits, beforePercent: cBeforePct, afterPercent: cBeforePct }
+          ],
+          notes: [`Issued-share total exceeded: ${fmt(bAfterUnits)} shares exceeds ${companyB}'s implied ${fmt(bTotal)} issued shares (100%). Confirm if a new share issuance changes the denominator.`]
+        },
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'issuedShares',
+          fieldName: 'Updated issued-share total / new issuance confirmation',
+          prompt: `Confirm whether ${companyB} is issuing new shares (increasing total issued shares beyond ${fmt(bTotal)}) or correct the ${fmt(bReceived)}-share leg.`,
+          whyNeeded: 'Ownership cannot exceed 100% of established issued shares without a new issuance changing the denominator.'
+        }]
+      }
+    };
+  }
   const bAfterPct = bAfterUnits / bTotal * 100;
   const cTotal = cBeforePct > 0 ? cBeforeUnits / (cBeforePct / 100) : 0;
   const cAfterUnits = cBeforeUnits - cTransferred;

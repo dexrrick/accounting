@@ -73,4 +73,31 @@ assert.equal(crossRowC.afterShares, 200, 'R3-F11b: Company D C-shares must remai
 assert.match(crossHolder.messageText, /Company A/);
 assert.match(crossHolder.messageText, /Company D/);
 
+// R4-F11a: Initial exchange pushing Company B ownership above 100% (1,150 / 1,000 = 115%) must fail closed
+const over100Initial = answerShareStructureQuery(
+  "company A holds 40%, 400 units of company B's share; company A holds 50%, 200 units of company C's share; company A trade 40 units of company C's share for 750 units of company B's share"
+);
+assert.ok(over100Initial);
+assert.equal(over100Initial.scenarioState.isComplete, false, 'R4-F11a: >100% initial share exchange must fail closed');
+assert.equal(over100Initial.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
+assert.equal(
+  over100Initial.scenarioState.shareTransferAnalysis.rows.find(r => r.company === 'Company B').afterShares,
+  400,
+  'R4-F11a: must not apply >100% acquisition leg without new-issuance confirmation'
+);
+
+// R4-F11b: Follow-up acquisition pushing Company B ownership above 100% (1,475 / 1,000 = 147.5%) must fail closed
+const over100FollowUp = answerShareStructureQuery(
+  "company A then trade 50 units of company C's share for 1000 units of company B's share",
+  nonFixture.scenarioState
+);
+assert.ok(over100FollowUp);
+assert.equal(over100FollowUp.scenarioState.isComplete, false, 'R4-F11b: >100% follow-up share acquisition must fail closed');
+assert.equal(over100FollowUp.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
+assert.equal(
+  over100FollowUp.scenarioState.shareTransferAnalysis.rows.find(r => r.company === 'Company B').afterShares,
+  475,
+  'R4-F11b: must preserve prior 475 Company B shares when follow-up exceeds 100%'
+);
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

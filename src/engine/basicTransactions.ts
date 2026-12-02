@@ -114,10 +114,16 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
     }
   }
   const clause = sentence.slice(subStart, subEnd);
-  const beforeImmediate = text.slice(Math.max(0, idx - 35), idx);
+  const beforeImmediate = text.slice(Math.max(0, idx - 45), idx);
 
-  if (/\b(?:invoice\s+(?:was\s+)?(?:entered|logged|keyed|recorded)|entered|logged|keyed|billed)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
-      !/\b(?:paid|settled|remitted|received|collected|bought|purchased|sold)\b/i.test(clause)) {
+  // Document-administrative dates (e.g. "The supplier invoice was entered on 01/11/2026",
+  // "The paid invoice was recorded on 01/11/2026") modify document entry/recording,
+  // NOT payment/settlement timing — even when "paid" appears as an adjective on "invoice".
+  if (
+    /\b(?:invoice|bill|receipt|voucher|document|statement)\s+(?:was\s+|is\s+|has\s+been\s+)?(?:entered|logged|keyed|recorded|booked|posted|filed|issued|dated)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) ||
+    (/\b(?:entered|logged|keyed|billed)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
+      !/\b(?:paid|settled|remitted|received|collected|bought|purchased|sold)\b/i.test(clause))
+  ) {
     return 'ADMIN';
   }
   const hasRecVerb = /\b(?:bought|buy|buys|purchased|purchase|sold|sell|sells|delivered|credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit)\b/i.test(clause);
@@ -140,13 +146,13 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
 export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
   // Strip negated dates (e.g. "not 31 April 2026") before scanning/validating dates.
   const sanitized = query.replace(NEGATED_DATE_PHRASE_REGEX, ' ');
-  const duePrefixPattern = /\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:on|by|date(?:\s+is)?|:))?\s*$/i;
+  const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment)\s+)?(?:due|maturity|expiry)\s+date\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:on|by|before|date(?:\s+(?:is|was))?))?\s*[:\-–]?)\s*$/i;
   const dueSuffixPattern = /^\s*(?:is\s+(?:the\s+|its\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:due|maturity|expiry|payment\s+due|repayment\s+due)\s+date\b/i;
   const eventRolePrefixPattern = /\b(?:recorded|booked|posted|incurred|paid|received|settled|bought|purchased|sold|dated|transaction\s+date(?:\s+is|\s+was)?|event\s+date(?:\s+is|\s+was)?)\s+(?:on\s+|as\s+of\s+|:\s*)?$/i;
   const rawCandidates: Array<{ index: number; end: number; day: number; month: number; year: number }> = [];
 
   const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
-    const before = sanitized.slice(Math.max(0, idx - 45), idx);
+    const before = sanitized.slice(Math.max(0, idx - 50), idx);
     const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 45));
     if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
     if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
@@ -194,8 +200,8 @@ export function extractExplicitTransactionDate(query: string): { date?: string; 
   if (res.invalid) return { invalid: true };
   if (res.dates.length === 0) return {};
   const nonAdmin = res.dates.filter(d => d.clauseRole !== 'ADMIN');
-  const pool = nonAdmin.length > 0 ? nonAdmin : res.dates;
-  const preferred = pool.find(d => d.hasEventRole) ?? pool[0];
+  if (nonAdmin.length === 0) return {};
+  const preferred = nonAdmin.find(d => d.hasEventRole) ?? nonAdmin[0];
   return { date: preferred.date };
 }
 
@@ -219,7 +225,7 @@ export function resolveCashOrBankAccount(
 }
 
 const PARTIAL_OR_SPLIT_SETTLEMENT_REGEX = /\b(?:deposit|partial(?:ly)?|instal(?:l)?ments?|installments?|part[- ]payment|advance\s+payment|half|quarter|third|portion|split|balance\s+(?:due|payable|receivable|remaining|owed|owing)|remainder\s+(?:due|payable|receivable)|remaining\s+(?:balance|amount|portion)|rest\s+(?:due|payable|receivable|later|next)|with\s+the\s+(?:balance|remainder|rest)\b|\d+(?:\.\d+)?%\s+(?:upfront|immediately|now|deposit|down|in\s+cash|by\s+bank))\b/i;
-const DELAYED_SETTLEMENT_CUE_REGEX = /\b(?:(?:a|\d+|one|two|three|four|six)\s+(?:days?|weeks?|months?|years?)\s+later|later\s+(?:on|in|by|that)|subsequently\s+(?:paid|settled|received|collected)|following\s+(?:week|month|quarter|year)|afterwards|deferred\s+(?:to|until|till))\b/i;
+const DELAYED_SETTLEMENT_CUE_REGEX = /\b(?:(?:a|\d+|one|two|three|four|six)\s+(?:days?|weeks?|months?|years?)\s+later|later\s+(?:on|in|by|that|paid|settled|remitted|received|collected)|subsequently\s+(?:paid|settled|remitted|received|collected)|following\s+(?:week|month|quarter|year)|afterwards|deferred\s+(?:to|until|till))\b/i;
 const IMMEDIATE_SETTLEMENT_TIMING_REGEX = /\b(?:(?:pays?|paid|settle[ds]?|settling|receiv(?:e|es|ed|ing)|collect(?:s|ed|ing)?)\s+(?:(?:the\s+)?(?:full\s+amount|payment|proceeds|in\s+full|it|them)\s+)?(?:immediately|upfront|at\s+once|on\s+the\s+spot|upon\s+delivery|right\s+away)|(?:immediately|upfront)\s+(?:pays?|paid|settle[ds]?|receiv(?:e|es|ed)|collect(?:s|ed)?))\b/i;
 const COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX = /\b(?:but\s+|and\s+|then\s+)?(?:pays?|paid|settle[ds]?|remit(?:s|ted)?|receiv(?:e|es|ed)|collect(?:s|ed)?)\b[^.!?;]{0,80}?\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|from\s+petty\s+cash|physical\s+cash|cash\s+on\s+hand|by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|wire\s+transfer)\b/i;
 
@@ -238,7 +244,7 @@ function getSeparateLaterSettlementEvent(query: string):
   const setDate = dateInfo.dates.find(d => d.clauseRole === 'SETTLEMENT');
 
   // Explicit immediate payment ("paid immediately") is NOT a later settlement even if
-  // an unrelated administrative date ("invoice was entered on ...") appears later.
+  // an unrelated administrative date ("invoice was entered/recorded on ...") appears later.
   if (IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query) && !setDate) {
     return undefined;
   }
@@ -249,6 +255,11 @@ function getSeparateLaterSettlementEvent(query: string):
       recognitionDate: recDate.date,
       settlementDate: setDate.date
     };
+  }
+  // If a later settlement date is stated without an explicit recognition date, do NOT
+  // fabricate the recognition date by copying the settlement date.
+  if (!recDate && setDate && !IMMEDIATE_SETTLEMENT_TIMING_REGEX.test(query)) {
+    return { kind: 'DELAYED_DATE_MISSING' };
   }
   if (!recDate && !setDate) {
     const nonAdmin = dateInfo.dates.filter(d => d.clauseRole !== 'ADMIN');
@@ -277,7 +288,7 @@ function hasCompletedImmediateSettlement(query: string): boolean {
   return COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query);
 }
 
-const SGD_AMOUNT_CAPTURE_SOURCE = '(?:\\bSGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
+const SGD_AMOUNT_CAPTURE_SOURCE = '(?<![a-zA-Z])(?:SGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
 
 function parseMatchedSgdCents(whole?: string, frac?: string, unit?: string): bigint | undefined {
   if (!whole) return undefined;
@@ -984,26 +995,32 @@ function resolvePayrollSettlementStatus(query: string): PayrollSettlementStatus 
   return { salaryPaid, cpfPaid, salaryPaymentMethod, cpfPaymentMethod, isPriorAccrualSettlement };
 }
 
+const MONTH_AND_DAY_TOKENS = new Set([
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday',
+  'thursday', 'friday', 'saturday', 'sunday'
+]);
+
 const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
   'staff', 'employees', 'workers', 'team', 'crew', 'directors', 'management',
   'contractors', 'freelancers', 'bank', 'cash', 'cpf', 'iras', 'mom', 'sgd', 'usd',
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
-  'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday',
-  'thursday', 'friday', 'saturday', 'sunday', 'singapore', 'company', 'business',
-  'payroll', 'transfer', 'account', 'cheque', 'check', 'giro', 'paynow', 'cashier',
-  'the', 'our', 'my', 'a', 'an', 'this', 'that', 'all', 'each', 'every', 'by', 'in',
-  'via', 'on', 'at', 'from', 'with', 'of', 'and', 'or', 'month', 'monthly', 'period',
-  'quarter', 'year', 'annual', 'salary', 'salaries', 'wage', 'wages', 'services',
-  'work', 'workforce', 'operations', 'office', 'petty', 'till', 'hand', 'online',
-  'settlement', 'payment', 'expense', 'expenses', 'pay', 'net', 'gross', 'current',
-  'prior', 'last', 'next', 'recent', 'regular', 'full', 'part', 'casual', 'temp',
-  'temporary', 'daily', 'weekly', 'hourly', 'general', 'admin', 'sales', 'support'
+  'singapore', 'company', 'business', 'payroll', 'transfer', 'account', 'cheque',
+  'check', 'giro', 'paynow', 'cashier', 'the', 'our', 'my', 'a', 'an', 'this',
+  'that', 'all', 'each', 'every', 'by', 'in', 'via', 'on', 'at', 'from', 'with',
+  'of', 'and', 'or', 'month', 'monthly', 'period', 'quarter', 'year', 'annual',
+  'salary', 'salaries', 'wage', 'wages', 'services', 'work', 'workforce',
+  'operations', 'office', 'petty', 'till', 'hand', 'online', 'settlement',
+  'payment', 'expense', 'expenses', 'pay', 'net', 'gross', 'current', 'prior',
+  'last', 'next', 'recent', 'regular', 'full', 'part', 'casual', 'temp',
+  'temporary', 'daily', 'weekly', 'hourly', 'general', 'admin', 'sales', 'support',
+  'cover', 'settle', 'record', 'avoid', 'keep', 'match', 'be', 'have', 'get'
 ]);
 
 /**
  * Recognises an individually addressed monthly salary payment regardless of casing
- * (e.g. "monthly salary of SGD 5,000 to Alice", "to alice", "to ALICE", "to Mr Tan")
- * while preserving aggregate payroll ("to staff", "staff salaries") and casual wages.
+ * or Unicode script (e.g. "to Alice", "to alice", "to ALICE", "to May", "to Élodie",
+ * "to 李伟", "to Mr Tan") while preserving aggregate payroll ("to staff", "salary for May")
+ * and casual wages.
  */
 export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   if (!/\b(?:monthly\s+)?salary\b/i.test(query)) return false;
@@ -1011,12 +1028,15 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   if (/\b(?:to|for)\s+(?:our|an?|the|this|one|individual)\s+(?:employee|worker|staff\s+member)\b/i.test(query)) {
     return true;
   }
-  const matches = query.matchAll(/\b(?:to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?([a-z][a-z'-]+)\b/gi);
+  const matches = query.matchAll(/\b(to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?(\p{L}[\p{L}'’-]{0,24})(?![\p{L}\d])/giu);
   for (const m of matches) {
-    const token = m[1].toLowerCase();
-    if (token.length >= 2 && !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(token)) {
-      return true;
-    }
+    const prep = m[1].toLowerCase();
+    const token = m[2].toLowerCase();
+    if (token.length < 2) continue;
+    if (NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(token)) continue;
+    // "for May" refers to the month of May, whereas "to May" addresses an individual recipient.
+    if (prep === 'for' && MONTH_AND_DAY_TOKENS.has(token)) continue;
+    return true;
   }
   return false;
 }
@@ -2740,7 +2760,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   // The narrow equipment template is admitted only when the query explicitly
   // rules out GST and states a single immediate payment source.
   const existingSpecializedRouteContext =
-    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy)\b/i.test(query) ||
+    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy|USD|EUR|GBP|JPY|AUD|MYR|CNY|RMB|HKD|NZD|CAD|CHF)\b/i.test(query) ||
+    /(?:us|au|hk|ca|nz|nt|tw)\$\s*\d|[€£¥]\s*\d/i.test(query) ||
     (/\bshare(?:s|holder)?\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query)) ||
     (/\bFVOCI\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query));
   const additionalEquipmentSpecializedContext = officeEquipmentPurchaseCandidate(query) &&
@@ -4097,12 +4118,26 @@ export function resolveBasicOwnerDrawingsFollowUp(
       }
     }
     const isAmendmentQuery = /\b(?:i\s+mean|actually|correction|correct(?:ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but|(?:change|update|amend|revise)\s+(?:the\s+)?(?:transaction\s+)?(?:date|payment\s+method|account|cash|bank|amount))\b/i.test(query);
-    const isHypotheticalAmendment = /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be)\b|^\s*if\b/i.test(query);
+    const isHypotheticalAmendment =
+      /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be)\b|^\s*(?:if|could|would|might|may|can|should)\b/i.test(query.trim()) ||
+      (isAmendmentQuery && /^[^.?]+\?\s*$/.test(query.trim()));
     const isFutureDeferredAmendment = !isHypotheticalAmendment && /\b(?:will\s+be|next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?))\b/i.test(query);
+    const isDistinctSubsequentEvent = /\b(?:refund(?:s|ed|ing)?|credit\s+note|sales?\s+return(?:s|ed)?|returned\s+(?:goods|items?|merchandise|inventory)|rebate|chargeback|disput(?:e|es|ed|ing)|bad\s+debt|write[- ]?off|impairment|discount\s+allowed)\b/i.test(query);
     if (currentScenario.isComplete && (isAmendmentQuery || isHypotheticalAmendment) && currentScenario.directGroups?.length === 1) {
       const priorCommittedSnapshot = currentScenario.committedDirectGroups?.length
         ? currentScenario.committedDirectGroups
         : currentScenario.directGroups;
+      if (isDistinctSubsequentEvent) {
+        return {
+          ...currentScenario,
+          rawQuery: query,
+          directGroups: [],
+          committedDirectGroups: priorCommittedSnapshot,
+          isComplete: false,
+          authorityStatus: 'CONDITIONAL',
+          missingFields: [need('subsequentEvent', 'Separate subsequent event vs original correction', 'A refund, sales return, credit note, or customer dispute is a separate accounting event and does not overwrite the originally committed sale. Please confirm whether you want to record a separate refund/dispute entry (and state the payment rail or credit-note details).')]
+        };
+      }
       if (isFutureDeferredAmendment) {
         return {
           ...currentScenario,

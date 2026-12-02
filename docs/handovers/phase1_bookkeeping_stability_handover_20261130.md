@@ -5,7 +5,7 @@
 > **Working Branch:** `gemini/phase1-bookkeeping-stability-20261128`
 > **Draft PR:** [#31 — feat(bookkeeping): Phase 1 bookkeeping stability, multi-turn context, roadmap & handover](https://github.com/dexrrick/accounting/pull/31)
 > **Base Commit (`origin/main`):** `4aa71a9c8e9a826257e16313711db1c1a39d1706` (*Merge PR #30: Generalize journal routing and validation*)
-> **Prior NO-GO Commits:** `1fb77b2` (6 findings fixed in `0274868`), `0274868` (10 findings fixed in `da1d516`), and `da1d516` (11 findings from third independent review — **all 11 findings are now FIXED in the latest commit on this branch**)
+> **Prior NO-GO Commits:** `1fb77b2` (Round 1, fixed in `0274868`), `0274868` (Round 2, fixed in `da1d516`), `da1d516` (Round 3, fixed in `5bafe90`), and `5bafe90` (Round 4 — **all 11 findings are now FIXED in the latest commit on this branch**)
 > **Roadmap Document:** [`docs/roadmap/unified_bookkeeping_and_platform_roadmap_20261128.md`](../roadmap/unified_bookkeeping_and_platform_roadmap_20261128.md)
 > **Governing Charter:** [`docs/PROJECT_CHARTER.md`](../PROJECT_CHARTER.md) & [`AGENTS.md`](../../AGENTS.md)
 
@@ -13,16 +13,35 @@
 
 ## 1. Current State
 
-All three rounds of independent adversarial review on **PR #31** (`gemini/phase1-bookkeeping-stability-20261128`) have been remediated:
-- **Round 1 (`1fb77b2` → `0274868`):** All 6 findings fixed; GitHub Actions CI passed `197/197` suites ([Run #46759389100](https://github.com/dexrrick/accounting/actions/runs/46759389100/job/143043635869)).
-- **Round 2 (`0274868` → `da1d516`):** All 10 findings fixed; GitHub Actions CI passed `197/197` suites ([Run #46771801699](https://github.com/dexrrick/accounting/actions/runs/46771801699/job/143086965086)).
-- **Round 3 (`da1d516` → latest HEAD):** All **11 actionable findings** (8 High, 3 Medium) from the third external independent review have been reproduced, fixed with consolidated deterministic helpers, covered by Round-3 regression tests (`R3-F1..R3-F10` in `tests/regression/test_phase1_bookkeeping_stability.mjs` and `R3-F11` in `tests/regression/test_share_structure_query.mjs`), and verified locally (`npm run lint`, `npm run build`, `npm run test:smoke`, and 12 targeted regression suites).
+All four rounds of independent adversarial review on **PR #31** (`gemini/phase1-bookkeeping-stability-20261128`) have been remediated:
+- **Round 1 (`1fb77b2` → `0274868`):** 6 findings fixed; CI `197/197` PASS ([Run #46759389100](https://github.com/dexrrick/accounting/actions/runs/46759389100/job/143043635869)).
+- **Round 2 (`0274868` → `da1d516`):** 10 findings fixed; CI `197/197` PASS ([Run #46771801699](https://github.com/dexrrick/accounting/actions/runs/46771801699/job/143086965086)).
+- **Round 3 (`da1d516` → `5bafe90`):** 11 findings fixed; CI `197/197` PASS ([Run #46790515645](https://github.com/dexrrick/accounting/actions/runs/46790515645/job/143151476705)).
+- **Round 4 (`5bafe90` → latest HEAD):** All **11 actionable findings** (8 High, 3 Medium) from the fourth external independent review have been resolved structurally, covered by Round-4 regression tests (`R4-F1..R4-F10` in `tests/regression/test_phase1_bookkeeping_stability.mjs` and `R4-F11` in `tests/regression/test_share_structure_query.mjs`), and verified locally (`npm run lint`, `npm run build`, and 12/12 targeted suites).
 
 **Live-testing hold respected:** Zero live AI provider or external official-source calls were executed. No changes were merged to `main` or deployed.
 
 ---
 
-## 2. Round-3 Remediation Matrix (All 11 Review Findings on `da1d516` Resolved)
+## 2. Round-4 Remediation Matrix (All 11 Review Findings on `5bafe90` Resolved)
+
+| Finding | Severity | Status | Files Changed | Structural Fix & Regression Coverage |
+|---|---|---|---|---|
+| **R4-F1** (Duplicate settlement bypassed when omitting `"the"` before `"same supplier invoice"`) | HIGH | **FIXED** | `src/engine/scenarioParser.ts` | Replaced determiner word-list check with nature-matched settled-balance guard (`settledHasPayable` / `settledHasReceivable` vs payable/receivable/invoice settlement phrasing) blocking duplicate settlement unless a new/separate invoice is explicitly stated. Covered by `R4-F1`. |
+| **R4-F2** (`"The paid invoice was recorded on 01/11/2026"` booked Nov settlement; later dated payment without recognition date copied Nov date to both) | HIGH | **FIXED** | `src/engine/basicTransactions.ts` | Document recording predicates (`invoice/bill/receipt was recorded/entered/posted on`) now classify as `ADMIN` regardless of adjective `paid`; `extractExplicitTransactionDate` never falls back to `ADMIN` dates; `getSeparateLaterSettlementEvent` returns `DELAYED_DATE_MISSING` whenever a settlement date exists with no recognition date. Covered by `R4-F2a..b`. |
+| **R4-F3** (Decimal point in `SGD 500.00` split sentence breaking negation; failed transfer and `"No payment has been made..."` booked/recovered cash) | HIGH | **FIXED** | `src/services/transactionUnderstandingService.ts`, `src/services/geminiService.ts` | Added `splitSentencesPreservingDecimals` (never splits `\d\.\d` or abbreviations), added noun-level negation (`no payment has been made`, `nothing paid`) and `FAILED_OR_ATTEMPTED_SETTLEMENT_REGEX` (`tried to pay... transfer failed`, `payment ... was rejected`) at sentence scope, and broadened settlement detection in `createCurrentDeterministicJournalScenario`. Covered by `R4-F3a..c`. |
+| **R4-F4** (AI gate accepted reversed cash/expense postings, `Cr Bank Loan` as Bank, and understated current-turn partial payment after SGD 1,800 total) | HIGH | **FIXED** | `src/services/geminiService.ts` | Enforced canonical asset identity (`category === 'ASSET'`, excluding `Bank Loan`/liabilities), inferred outflow/inflow debit-vs-credit cash direction (`inferExpectedCashSide`) on stated rails, and applied prior-total precedence in the single-mention current-turn branch. Covered by `R4-F4a..c`. |
+| **R4-F5** (`US$1k` booked as SGD 1,000; full-form `"did not pay SGD 250"` accepted; `"10.50 cents"` sliced `"50 cents"`) | HIGH | **FIXED** | `src/engine/basicTransactions.ts`, `src/services/transactionUnderstandingService.ts`, `src/verification/journalIntegrity.ts` | Protected `$` with `(?<![a-zA-Z])` and excluded foreign-currency prefixes/symbols (`US$`, `AU$`, `HK$`, `€`, `£`, `¥`, `USD`, `EUR`, etc.) from SGD basic templates; unified full-form auxiliary + verb negation stripping (`did not pay SGD 250`); parsed whole-token cents rejecting fractional cents (`10.50 cents`). Covered by `R4-F5a..b`. |
+| **R4-F6** (Refund, dispute, and `"Could the customer have paid by bank transfer instead?"` overwrote committed SGD 850 sale) | HIGH | **FIXED** | `src/engine/basicTransactions.ts` | Guarded `resolveBasicOwnerDrawingsFollowUp` against distinct subsequent events (`refund`, `dispute`, `sales return`, `credit note`, `chargeback`, `write-off`) preserving committed state, and routed leading modal/interrogative questions (`Could...`, `Would...`, trailing `?`) as non-mutating hypotheticals. Covered by `R4-F6a..c`. |
+| **R4-F7** (Unrelated workspace membership remittance settled prior Trade Payables; `"How do I journalize platform membership..."` inherited coworking SGD 1,800) | HIGH | **FIXED** | `src/services/transactionUnderstandingService.ts`, `src/services/conversationAccountingState.ts`, `src/services/committedJournal.ts` | Required positive linkage (transaction ID, anaphoric/counterparty cue, or subject-stem overlap) and blocked unrelated standalone expense purposes in `extract()`; rejected direction-only (`score === 5`) single-candidate resolution in `resolveSettlementTarget`; included `journalis[ez]/journaliz[ez]` in `standaloneNewJournalRequest`. Covered by `R4-F7a..b`. |
+| **R4-F8** (`"to May"`, `"to Élodie"`, `"to 李伟"` bypassed `PAYROLL_CPF_SALARY`) | HIGH | **FIXED** | `src/engine/basicTransactions.ts` | Upgraded `hasNamedIndividualPayrollRecipient` to Unicode letter matching (`\p{L}` `/giu`) and scoped month-name exclusion strictly to preposition `"for"` (`"salary for May"`) so `"to May"`, `"to Élodie"`, and `"to 李伟"` route to `PAYROLL_CPF_SALARY`. Covered by `R4-F8`. |
+| **R4-F9** (`"will not pay from the till until next month"` credited Cash today on equipment route) | MEDIUM | **FIXED** | `src/engine/scenarioParser.ts` | Separated payment completion from rail presence in `BUSINESS_EQUIPMENT_ACQUISITION` using `hasAffirmativeCompletedSettlement` + negated/deferred check so unpaid/deferred equipment retains Trade Payables. Covered by `R4-F9`. |
+| **R4-F10** (`"Due: 30/11/2026."` and `"The payment due date was 30/11/2026"` became posting dates) | MEDIUM | **FIXED** | `src/engine/basicTransactions.ts` | Broadened `duePrefixPattern` for colon/punctuation and `"payment due date was"` labels and kept `ADMIN` dates out of fallback posting-date selection. Covered by `R4-F10`. |
+| **R4-F11** (Share exchange and follow-up could report >100% ownership without new issuance) | MEDIUM | **FIXED** | `src/engine/shareTransferQuery.ts` | Validated post-trade holdings against established issued-share totals (`<= 100%`) in both initial exchange and follow-up paths, failing closed with `issuedShares` clarification without mutating holdings. Covered by `R4-F11a..b`. |
+
+---
+
+## 3. Round-3 Remediation Matrix (11 Findings on `da1d516`, Fixed in `5bafe90`)
 
 | Finding | Severity | Status | Files Changed | Fix & Regression Coverage |
 |---|---|---|---|---|

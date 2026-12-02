@@ -307,14 +307,19 @@ export function resolveSettlementTarget(
 
   // If single candidate
   if (candidateScores.length === 1) {
+    // Matching payment direction alone (nature = +5 with no counterparty, account, transaction ID,
+    // query token, or exact balance match) is insufficient to settle an open item.
+    const hasSpecificLinkage = topCandidateScore.score > 5 || !criteria.nature;
     const confidence = Math.min(1.0, topCandidateScore.score / 15);
     return {
-      targetBalance: topBalance,
-      resolutionStatus: confidence >= 0.25 ? 'RESOLVED' : 'NOT_FOUND',
-      confidence: Math.round(confidence * 100) / 100,
+      targetBalance: hasSpecificLinkage ? topBalance : undefined,
+      resolutionStatus: hasSpecificLinkage && confidence >= 0.25 ? 'RESOLVED' : 'NOT_FOUND',
+      confidence: hasSpecificLinkage ? Math.round(confidence * 100) / 100 : 0,
       margin: topCandidateScore.score,
       candidateScores,
-      reason: `Single candidate matched with score ${topCandidateScore.score}`
+      reason: hasSpecificLinkage
+        ? `Single candidate matched with score ${topCandidateScore.score}`
+        : `Insufficient linkage: matched payment direction only (score ${topCandidateScore.score})`
     };
   }
 
