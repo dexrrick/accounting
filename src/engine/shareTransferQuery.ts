@@ -13,6 +13,38 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const destinationCompany = `Company ${followUp[5].toUpperCase()}`;
     const surrendered = number(followUp[2]); const received = number(followUp[4]);
     const priorRows = currentScenario.shareTransferAnalysis.rows.map(row => ({ ...row }));
+    const hasUnresolvedPriorStructure =
+      currentScenario.isComplete === false && (currentScenario.missingFields?.length ?? 0) > 0;
+    const isUnitsOnlyDirectTransfer =
+      currentScenario.isComplete === false &&
+      (currentScenario.missingFields?.length ?? 0) === 0 &&
+      priorRows.every(r => r.beforePercent === 0 && r.afterPercent === 0);
+    const hasInvalidStartingPercent = priorRows.some(
+      r =>
+        (r.company.toLowerCase() === sourceCompany.toLowerCase() ||
+          r.company.toLowerCase() === destinationCompany.toLowerCase()) &&
+        (r.beforePercent < 0 ||
+          r.beforePercent > 100 ||
+          (!isUnitsOnlyDirectTransfer && r.beforeShares > 0 && r.beforePercent <= 0))
+    );
+    if (hasUnresolvedPriorStructure || hasInvalidStartingPercent) {
+      return {
+        messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Unresolved pre-transfer ownership percentages / issued-share denominators:** Pre-transfer ownership percentages and issued-share denominators for both ${sourceCompany} and ${destinationCompany} must be resolved before applying a follow-up trade.\n\nNo journal entry or statutory conclusion has been created.`,
+        scenarioState: {
+          ...currentScenario,
+          rawQuery: query,
+          transactionTitle: 'Group Share Transfer and Holding Analysis',
+          scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+          isComplete: false,
+          missingFields: [{
+            fieldKey: 'ownershipPercentage',
+            fieldName: 'Pre-transfer ownership percentages and issued-share denominators',
+            prompt: `Confirm valid pre-transfer ownership percentages (greater than 0% and at most 100% for positive shareholdings) and issued-share denominators for both ${sourceCompany} and ${destinationCompany} before applying this follow-up trade.`,
+            whyNeeded: 'Pre-transfer ownership percentages and issued-share denominators for both issuers must be resolved before applying a follow-up trade.'
+          }]
+        }
+      };
+    }
     const findEstablishedIssuerTotal = (companyName: string): { total: number; conflict: boolean } => {
       const validRows = priorRows.filter(
         r =>

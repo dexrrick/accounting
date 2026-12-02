@@ -1325,6 +1325,23 @@ async function processAccountingQueryCore(
         };
       }
     }
+    const unrailedMentions = mentions.filter(m => !m.rail);
+    const railedMentions = mentions.filter(m => Boolean(m.rail));
+    if (
+      mentions.length >= 2 &&
+      unrailedMentions.length === 1 &&
+      railedMentions.length === mentions.length - 1 &&
+      !/\b(?:plus|and\s+another|in\s+addition)\b/i.test(text)
+    ) {
+      return {
+        totalCents: unrailedMentions[0].valueCents,
+        statedParts: railedMentions.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
+        isExplicitSubPart: false,
+        hasTotalLabel: true,
+        isPaymentTurn,
+        allSgd
+      };
+    }
     const sumAll = mentions.reduce((a, m) => a + m.valueCents, 0);
     let maxIdx = 0;
     for (let i = 1; i < mentions.length; i++) {
@@ -1377,6 +1394,9 @@ async function processAccountingQueryCore(
       /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+|supplier(?:'s)?\s+|vendor(?:'s)?\s+)?(?:(?:hard|soft|pdf|digital|electronic|scanned|signed|stamped|revised|final|updated|original|duplicate|tax)\s+)*(?:(?:cop(?:y|ies)|scan|photo|pdf|confirmation|acknowledg(?:e)?ment)\s+of\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+)?)?(?:tax\s+)?(?:invoice|bill|statement|quote|quotation|receipt|goods|inventory|equipment|delivery|order|services?|notice|confirmation|document|pdf|voucher)\b/gi,
       ' '
     );
+    const hasCustomerInflowActor = /\b(?:our\s+|the\s+|a\s+)?(?:customer|client|debtor|buyer|tenant|shareholder|subscriber)s?\s+(?:has\s+|have\s+|had\s+)?(?:paid|remitted|transferred|settled|deposited)\b/i.test(cleaned);
+    const hasEntityOutflowActor = /\b(?:we|i|the\s+company|our\s+company|the\s+business)\s+(?:has\s+|have\s+|had\s+)?(?:paid|remitted|transferred|disbursed|spent)\b|^\s*(?:paid|remitted|transferred|disbursed|spent)\b/i.test(cleaned);
+    if (hasCustomerInflowActor && !hasEntityOutflowActor) return 'DEBIT';
     const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(cleaned);
     const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(cleaned);
     if (hasOutflow && !hasInflow) return 'CREDIT';
@@ -1789,8 +1809,10 @@ async function processAccountingQueryCore(
     questionUnderstanding,
     rawQuery: userInput
   }) || unsupportedAccountingRuleExplanationRuntimeEnabled);
+  const explicitJournalOptOut = Boolean(outputPreference && outputPreference.journal === false);
+  const effectiveJournalIntentForSettlement = !explicitJournalOptOut && (outputJournalRequested || journalRequested);
   const hasActiveOpenSettlementFollowUp = Boolean(
-    outputJournalRequested &&
+    effectiveJournalIntentForSettlement &&
     activeScenario &&
     hasAffirmativeCompletedSettlement(userInput) &&
     (() => {
@@ -1896,11 +1918,12 @@ async function processAccountingQueryCore(
     });
     throwIfRequestAborted(signal);
     const isHybridSettlement = Boolean(
-      outputJournalRequested &&
+      effectiveJournalIntentForSettlement &&
       hasActiveOpenSettlementFollowUp &&
       scenario.isComplete &&
       (scenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
     );
+    const suppressJournalForStatutoryOptOut = Boolean(explicitJournalOptOut && outputPreference?.statutory);
     const effectiveContext: GroundedReasoningContext = isHybridSettlement
       ? {
           ...context,
@@ -1911,11 +1934,25 @@ async function processAccountingQueryCore(
             journalEntryRequired: true
           }
         }
-      : context;
+      : suppressJournalForStatutoryOptOut
+        ? {
+            ...context,
+            classification: {
+              ...context.classification,
+              intent: 'STATUTORY_ADVISORY',
+              accountingAnalysisRequired: false,
+              journalEntryRequired: false
+            }
+          }
+        : context;
     if (effectiveContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(effectiveContext.sourceMapFallbackTrace);
     diagnostics?.onGroundedContext?.(effectiveContext);
     const irasResponse = renderIrasEvidenceResponse(
-      { treatment: scenario.accountingTreatmentSummary }, effectiveContext, userInput, scenario, standard,
+      suppressJournalForStatutoryOptOut ? {} : { treatment: scenario.accountingTreatmentSummary },
+      effectiveContext,
+      userInput,
+      suppressJournalForStatutoryOptOut ? null : scenario,
+      standard,
       effectiveContext.evidenceQuality?.eligibleRecords.some(record => record.provenance !== 'LIVE_EXTERNAL') ? 'LOCAL' : 'BLOCKED'
     );
     if (isHybridSettlement) {
@@ -2329,11 +2366,29 @@ async function processAccountingQueryCore(
   profiler.recordFallback();
   profiler.recordFirstVisibleResponse();
   if (groundedContext.evidenceQuality) {
-    const response: GeminiResponse = renderIrasEvidenceResponse({ treatment: deterministicScenario.accountingTreatmentSummary }, groundedContext, userInput, deterministicScenario, standard,
-      apiErrorMessage ? 'PROVIDER_FAILURE' : 'BLOCKED');
+    const suppressJournalForStatutoryOptOut = Boolean(explicitJournalOptOut && outputPreference?.statutory);
+    const fallbackContext: GroundedReasoningContext = suppressJournalForStatutoryOptOut
+      ? {
+          ...groundedContext,
+          classification: {
+            ...groundedContext.classification,
+            intent: 'STATUTORY_ADVISORY',
+            accountingAnalysisRequired: false,
+            journalEntryRequired: false
+          }
+        }
+      : groundedContext;
+    const response: GeminiResponse = renderIrasEvidenceResponse(
+      suppressJournalForStatutoryOptOut ? {} : { treatment: deterministicScenario.accountingTreatmentSummary },
+      fallbackContext,
+      userInput,
+      suppressJournalForStatutoryOptOut ? null : deterministicScenario,
+      standard,
+      apiErrorMessage ? 'PROVIDER_FAILURE' : 'BLOCKED'
+    );
     if (apiErrorMessage) response.providerStatus = 'FAILED';
     if (
-      outputJournalRequested &&
+      effectiveJournalIntentForSettlement &&
       hybridActiveSettlementRequest &&
       deterministicScenario.isComplete &&
       (deterministicScenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)

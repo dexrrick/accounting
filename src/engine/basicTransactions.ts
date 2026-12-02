@@ -115,19 +115,37 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   }
   const clause = sentence.slice(subStart, subEnd);
   const beforeImmediate = text.slice(Math.max(0, idx - 85), idx);
-  const afterImmediate = clause.slice(relIdx - subStart + rawLen);
+  const beforeInClause = clause.slice(0, Math.max(0, relIdx - subStart));
+  const afterInClause = clause.slice(relIdx - subStart + rawLen);
+  const hasClauseSettlementPredicate = /\bwas\s+(?:paid|settled|remitted)\b/i.test(clause);
 
   // Document-administrative dates (e.g. "The supplier invoice was entered on 01/11/2026",
-  // "The paid invoice was received by email on 01/11/2026", "A copy of the invoice arrived via post on 01/11/2026")
+  // "The paid invoice was received through the supplier billing portal on 01/11/2026",
+  // "A copy of the invoice arrived via post on 01/11/2026")
   // modify document handling/receipt, NOT payment/settlement timing — even when "paid" modifies "invoice".
+  const docNounPattern = '(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)';
+  const docHandlingVerbPattern = '(?:received|delivered|arrived|mailed|forwarded|dispatched|entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)';
+  const docPassiveInBeforeRegex = new RegExp(
+    `\\b${docNounPattern}\\b[^.!?;]*?\\b(?:was|were|is|are|has\\s+been|had\\s+been)\\s+(?:[\\w'-]+ly\\s+|just\\s+|only\\s+|later\\s+|subsequently\\s+|then\\s+){0,2}${docHandlingVerbPattern}\\b`,
+    'i'
+  );
+  const docActiveReceiptInBeforeRegex = new RegExp(
+    `\\breceiv(?:e|es|ed|ing)\\s+(?:the\\s+|a\\s+|an?\\s+|our\\s+|a\\s+copy\\s+of\\s+(?:the\\s+)?)?(?:paid\\s+|supplier\\s+|tax\\s+)?${docNounPattern}\\b(?![^.!?;]*\\b(?:payment|cash|funds|transfer)\\b)`,
+    'i'
+  );
   const docPassiveBeforeRegex = /\b(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)\s+(?:(?:was|were|is|are|has\s+been|had\s+been)\s+)?(?:[\w'-]+ly\s+|just\s+|only\s+|later\s+|subsequently\s+|then\s+){0,2}(?:received|delivered|arrived|mailed|forwarded|dispatched|entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)(?:\s+(?:by|via|through|from|in|into|to)\s+(?:the\s+|an?\s+|our\s+)?[\w'-]+(?:\s+[\w'-]+)?)?\s+(?:on|in|as\s+of)?\s*$/i;
   const docActiveReceiptBeforeRegex = /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an?\s+|our\s+|a\s+copy\s+of\s+(?:the\s+)?)?(?:paid\s+|supplier\s+|tax\s+)?(?:invoice|bill|document|statement|pdf|receipt|voucher)(?:\s+(?:by|via|from)\s+[\w'-]+)?\s+(?:on|in)?\s*$/i;
   const atClauseLead = /(?:^|\b(?:on|in|as\s+of))\s*$/i.test(beforeImmediate);
-  const docLeadAfterRegex = /^\s*,?\s*(?:(?:the|a|an|our|a\s+copy\s+of\s+(?:the\s+)?)(?:paid\s+|supplier\s+|tax\s+)?(?:invoice|bill|receipt|voucher|document|statement|pdf|copy|record)\s+(?:(?:was|were|is|are|has\s+been|had\s+been)\s+)?(?:[\w'-]+ly\s+|just\s+|only\s+|later\s+|subsequently\s+|then\s+){0,2}(?:received|delivered|arrived|mailed|forwarded|dispatched|entered|logged|keyed|recorded|booked|posted|filed|issued|dated|uploaded|scanned|archived|approved|verified|processed|printed|emailed|sent|created|generated|stamped|signed|reviewed|audited|indexed|saved|imported|exported|submitted)\b|(?:we|i|they|our\s+team|the\s+company)\s+receiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an?\s+|our\s+|a\s+copy\s+of\s+(?:the\s+)?)?(?:paid\s+|supplier\s+|tax\s+)?(?:invoice|bill|document|statement|pdf|receipt|voucher)\b)/i;
+  const docLeadAfterRegex = new RegExp(
+    `^\\s*,?\\s*(?:(?:the|a|an|our|a\\s+copy\\s+of\\s+(?:the\\s+)?)(?:[\\w'-]+\\s+){0,3}${docNounPattern}\\b[^.!?;]*?\\b(?:(?:was|were|is|are|has\\s+been|had\\s+been)\\s+)?(?:[\\w'-]+ly\\s+|just\\s+|only\\s+|later\\s+|subsequently\\s+|then\\s+){0,2}${docHandlingVerbPattern}\\b|(?:we|i|they|our\\s+team|the\\s+company)\\s+receiv(?:e|es|ed|ing)\\s+(?:the\\s+|a\\s+|an?\\s+|our\\s+|a\\s+copy\\s+of\\s+(?:the\\s+)?)?(?:paid\\s+|supplier\\s+|tax\\s+)?${docNounPattern}\\b(?![^.!?;]*\\b(?:payment|cash|funds|transfer)\\b))`,
+    'i'
+  );
   if (
+    (!hasClauseSettlementPredicate && docPassiveInBeforeRegex.test(beforeInClause)) ||
+    (!hasClauseSettlementPredicate && docActiveReceiptInBeforeRegex.test(beforeInClause)) ||
     docPassiveBeforeRegex.test(beforeImmediate) ||
     docActiveReceiptBeforeRegex.test(beforeImmediate) ||
-    (atClauseLead && docLeadAfterRegex.test(afterImmediate)) ||
+    (atClauseLead && !hasClauseSettlementPredicate && docLeadAfterRegex.test(afterInClause)) ||
     (/\b(?:entered|logged|keyed|billed|uploaded|scanned|archived|filed|submitted)\s+(?:on|in|as\s+of)?\s*$/i.test(beforeImmediate) &&
       !/\b(?:paid|settled|remitted|received|collected|bought|purchased|sold)\b/i.test(clause))
   ) {
@@ -153,13 +171,13 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
 export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
   // Strip negated dates (e.g. "not 31 April 2026") before scanning/validating dates.
   const sanitized = query.replace(NEGATED_DATE_PHRASE_REGEX, ' ');
-  const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment|filing|submission)\s+)?(?:(?:due|maturity|expiry)\s+date|deadline|cut[- ]?off(?:\s+date)?)\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before|on|by|before|until|till|date(?:\s+(?:is|was))?))?\s*[:\-–]?|\b(?:(?:please|kindly|must|should|need(?:s)?\s+to|required\s+to|to)\s+)?(?:pay|settle|remit|clear|make\s+payment|be\s+paid|be\s+settled)\s+(?:in\s+full\s+)?(?:by|before|until|till|no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)|\b(?:last|final|latest)\s+(?:day|date)\s+(?:to\s+(?:pay|settle|remit|clear|file|submit)|for\s+(?:payment|settlement|filing|submission))\s*(?:is|was|[:\-–])?)\s*$/i;
-  const dueSuffixPattern = /^\s*(?:(?:is|was)\s+(?:the\s+|its\s+|when\s+(?:the\s+|this\s+|our\s+)?(?:invoice|bill|payment|balance|amount)?\s*(?:is|was)\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:(?:due|maturity|expiry|payment\s+due|repayment\s+due|deadline)(?:\s+date)?|(?:last|final|latest)\s+(?:day|date)\s+(?:to\s+(?:pay|settle|remit|clear|file|submit)|for\s+(?:payment|settlement)))\b/i;
+  const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment|filing|submission)\s+)?(?:(?:due|maturity|expiry)\s+date|deadline|cut[- ]?off(?:\s+date)?)\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before|on|by|before|until|till|date(?:\s+(?:is|was))?))?\s*[:\-–]?|\b(?:(?:please|kindly|must|should|need(?:s)?\s+to|required\s+to|to)\s+)?(?:pay|settle|remit|clear|make\s+payment|be\s+paid|be\s+settled)(?:\s+[^.!?;]{1,40}?)?\s+(?:by|before|until|till|no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)|\b(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)|\b(?:last|final|latest)\s+(?:(?:business|working|calendar)\s+)?(?:day|date)\s+(?:to\s+(?:pay|settle|remit|clear|file|submit)|for\s+(?:payment|settlement|filing|submission))\s*(?:is|was|[:\-–])?)\s*$/i;
+  const dueSuffixPattern = /^\s*(?:(?:is|was)\s+(?:the\s+|its\s+|when\s+(?:the\s+|this\s+|our\s+)?(?:invoice|bill|payment|balance|amount)?\s*(?:is|was)\s+)?|as\s+(?:the\s+)?|\(\s*)?(?:(?:due|maturity|expiry|payment\s+due|repayment\s+due|deadline)(?:\s+date)?|(?:last|final|latest)\s+(?:(?:business|working|calendar)\s+)?(?:day|date)\s+(?:to\s+(?:pay|settle|remit|clear|file|submit)|for\s+(?:payment|settlement)))\b/i;
   const eventRolePrefixPattern = /\b(?:recorded|booked|posted|incurred|paid|received|settled|bought|purchased|sold|dated|transaction\s+date(?:\s+is|\s+was)?|event\s+date(?:\s+is|\s+was)?)\s+(?:on\s+|as\s+of\s+|:\s*)?$/i;
   const rawCandidates: Array<{ index: number; end: number; day: number; month: number; year: number }> = [];
 
   const pushCandidate = (idx: number, rawLen: number, day: number, month: number, year: number) => {
-    const before = sanitized.slice(Math.max(0, idx - 60), idx);
+    const before = sanitized.slice(Math.max(0, idx - 90), idx);
     const after = sanitized.slice(idx + rawLen, Math.min(sanitized.length, idx + rawLen + 60));
     if (duePrefixPattern.test(before) || dueSuffixPattern.test(after)) return;
     if (rawCandidates.some(c => idx < c.end && idx + rawLen > c.index)) return;
@@ -1039,10 +1057,17 @@ const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
 export function hasNamedIndividualPayrollRecipient(query: string): boolean {
   const normalizedQuery = query.normalize('NFC');
   if (!/\b(?:monthly\s+)?salary\b/i.test(normalizedQuery)) return false;
-  if (/\b(?:salaries|casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(normalizedQuery)) return false;
+  if (/\bsalaries\b/i.test(normalizedQuery)) return false;
+  if (
+    /\b(?:casual|daily|weekly|hourly|temp(?:orary)?)\s+(?:wage|wages|pay|salary|salaries|worker|workers|staff|labour|labor|contractor|contractors|rate|basis)\b/i.test(normalizedQuery) ||
+    (/\b(?:casual|daily|weekly|hourly|temp(?:orary)?)\b/i.test(normalizedQuery) && !/\bmonthly\s+salary\b/i.test(normalizedQuery))
+  ) {
+    return false;
+  }
   if (/\b(?:to|for)\s+(?:our|my|his|her|their|an?|the|this|one|each|individual)\s+(?:employee|worker|staff\s+member|team\s+member|intern|manager|director|assistant|clerk|engineer|designer|developer|accountant|cashier|driver|cleaner|technician|consultant)\b/i.test(normalizedQuery)) {
     return true;
   }
+  const queryHasUppercase = /\p{Lu}/u.test(normalizedQuery);
   const matches = normalizedQuery.matchAll(/\b(to|for)\s+(?:(?:mr|ms|mrs|mdm|miss|dr)\.?\s+)?(\p{L}[\p{L}\p{M}'’-]{0,24})(?![\p{L}\p{M}\d])(?:\s+(\p{L}[\p{L}\p{M}'’-]{0,24})(?![\p{L}\p{M}\d]))?/giu);
   for (const m of matches) {
     const prep = m[1].toLowerCase();
@@ -1060,7 +1085,7 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
         rawSecond &&
         secondLower &&
         (secondLower.length >= 2 || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
-        (/^\p{Lu}/u.test(rawSecond) || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
+        (!queryHasUppercase || /^\p{Lu}/u.test(rawSecond) || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
         !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(secondLower) &&
         !MONTH_AND_DAY_TOKENS.has(secondLower)
       );
@@ -4162,10 +4187,10 @@ export function resolveBasicOwnerDrawingsFollowUp(
     }
     const isAmendmentQuery = /\b(?:i\s+mean|actually|correction|correct(?:ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but|(?:change|update|amend|revise)\s+(?:the\s+)?(?:transaction\s+)?(?:date|payment\s+method|account|cash|bank|amount))\b/i.test(query);
     const isHypotheticalAmendment =
-      /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be)\b|^\s*(?:if|could|would|might|may|can|should)\b/i.test(query.trim()) ||
+      /\b(?:what\s+if|suppose(?:\s+that)?|assuming(?:\s+that)?|hypothetically|if\s+instead|how\s+would|would\s+(?:it|that|this|the\s+(?:amount|entry|journal|sale|purchase|payment)|be)|could\s+(?:it|that|be)|might\s+be|(?:would|could|might|may|should)\s+have)\b|\b(?:if\s+(?:approved|agreed|confirmed|accepted|settled|paid|received|collected|they|we|he|she|it|the\s+)|unless\b|provided\s+that\b|subject\s+to\b|contingent\s+(?:on|upon)\b)|^\s*(?:if|could|would|might|may|can|should)\b/i.test(query.trim()) ||
       (isAmendmentQuery && /^[^.?]+\?\s*$/.test(query.trim()));
     const isFutureDeferredAmendment = !isHypotheticalAmendment && /\b(?:(?:will|may|might|could|would)\s+(?:be|pay|collect|receive|settle|revise|amend|change|update|adjust)|expect(?:s|ed|ing)?\s+(?:[\w'-]+\s+){0,5}to\s+be|plan(?:s|ning|ned)?\s+to|intend(?:s|ing|ed)?\s+to|likely\s+to|going\s+to|schedul(?:e|ed|ing)\s+to|propos(?:e|ed|ing)\s+to|anticipate\w*|to\s+be\s+(?:revised|amended|updated|changed|adjusted|paid|settled|received)|tomorrow|next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?))\b/i.test(query);
-    const isPartialCollectionOrPayment = /\b(?:only\s+(?:paid|received|collected|settled)|(?:paid|received|collected|settled)\s+only|so\s+far|to\s+date|partial(?:ly)?\s+(?:paid|received|collected|settled|payment|collection)|part[- ]payment|instalment|installment|deposit\s+only|remaining\s+(?:balance|amount)|balance\s+(?:due|owed|owing|remaining|later|unpaid))\b/i.test(query);
+    const isPartialCollectionOrPayment = /\b(?:only\s+(?:paid|received|collected|settled)|(?:paid|received|collected|settled)\s+only|so\s+far|to\s+date|partial(?:ly)?\s+(?:paid|received|collected|settled|payment|collection)|part[- ]payment|instalment|installment|deposit\s+only|remaining\s+(?:balance|amount)|balance\s+(?:due|owed|owing|remaining|later|unpaid)|(?:towards?|against|on\s+account\s+of|off)\s+(?:the\s+|this\s+|that\s+|our\s+)?(?:invoice|bill|balance|receivable|payable|amount|account|debt|sale|purchase))\b/i.test(query);
     const isDistinctSubsequentEvent = /\b(?:refund\w*|reimburs\w*|credit\s+note|debit\s+note|sales?\s+return\w*|returned\s+(?:goods|items?|merchandise|inventory)|rebate|chargeback|disput\w*|bad\s+debt|write[- ]?off|impairment|discount\s+allowed|penalt\w*|compensat\w*|indemnit\w*|clawback|revers(?:e|ed|al))\b/i.test(query);
     if (currentScenario.isComplete && (isAmendmentQuery || isHypotheticalAmendment) && currentScenario.directGroups?.length === 1) {
       const priorCommittedSnapshot = currentScenario.committedDirectGroups?.length
@@ -4469,11 +4494,24 @@ export function resolveBasicOwnerDrawingsFollowUp(
         missingFields: [need('eventDate', 'Valid transaction date', 'Please provide a valid calendar date in DD/MM/YYYY format.')]
       };
     }
-    if (dateCheck.dates.length === 1) {
+    const substantiveDates = dateCheck.dates.filter(d => d.clauseRole !== 'ADMIN');
+    if (dateCheck.dates.length > 0 && substantiveDates.length === 0) {
+      const targetKey = missingKeys.has('recognitionDate') ? 'recognitionDate' : 'settlementDate';
+      const targetLabel = targetKey === 'recognitionDate' ? 'Transaction recognition date' : 'Payment/settlement date';
+      return {
+        ...currentScenario,
+        rawQuery: query,
+        directGroups: [],
+        isComplete: false,
+        authorityStatus: 'CONDITIONAL',
+        missingFields: [need(targetKey, targetLabel, 'The date provided appears to be a document recording, filing, or receipt date rather than the actual transaction recognition or settlement date. Please confirm the actual transaction recognition or settlement date in DD/MM/YYYY format.')]
+      };
+    }
+    if (substantiveDates.length === 1) {
       if (missingKeys.has('recognitionDate')) {
-        return matchBasicTransaction(`On ${dateCheck.dates[0].date}, ${baseQuery}`);
+        return matchBasicTransaction(`On ${substantiveDates[0].date}, ${baseQuery}`);
       }
-      return matchBasicTransaction(`${baseQuery}; settled on ${dateCheck.dates[0].date}`);
+      return matchBasicTransaction(`${baseQuery}; settled on ${substantiveDates[0].date}`);
     }
   }
 

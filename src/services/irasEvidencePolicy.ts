@@ -910,7 +910,12 @@ function accountingGroups(
   const assembled = assembleDeterministicResponse(
     { treatment, requiredAccounts }, query, null, context, scenario, standard
   );
-  const groups = (assembled.scenarioState.directGroups || []).filter(group =>
+  const candidateGroups = assembled.scenarioState.directGroups?.length
+    ? assembled.scenarioState.directGroups
+    : (scenario?.isComplete && (scenario.directGroups || []).some(g => g.isBalanced && g.lines.length > 0 && g.authorityStatus === 'DETERMINISTIC')
+        ? scenario.directGroups!
+        : []);
+  const groups = candidateGroups.filter(group =>
     group.lines.length > 0 && group.isBalanced &&
     group.lines.some(line => line.debit > 0 || line.credit > 0) &&
     // Never remove one leg or re-balance an unresolved tax journal artificially.

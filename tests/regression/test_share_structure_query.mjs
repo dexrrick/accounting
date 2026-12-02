@@ -166,4 +166,19 @@ assert.ok(conflictingFollowUpRes);
 assert.equal(conflictingFollowUpRes.scenarioState.isComplete, false, 'R6-F11b: follow-up against conflicting issuer totals must fail closed');
 assert.equal(conflictingFollowUpRes.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
 
+// R7-F11: Follow-up trade after an exchange that failed due to invalid 150% starting holding must fail closed without mutating holdings
+const failed150Initial = answerShareStructureQuery(
+  "Company A holds 40%, 400 units of Company B's shares; Company A holds 150%, 200 units of Company C's shares; Company A trade 40 units of Company C's shares for 75 units of Company B's shares."
+);
+assert.ok(failed150Initial);
+assert.equal(failed150Initial.scenarioState.isComplete, false, 'R7-F11: initial 150% exchange must fail closed');
+const followUpAfter150 = answerShareStructureQuery(
+  "Company A then trade 50 units of Company B's shares for 25 units of Company C's shares.",
+  failed150Initial.scenarioState
+);
+assert.ok(followUpAfter150);
+assert.equal(followUpAfter150.scenarioState.isComplete, false, 'R7-F11: follow-up after unresolved 150% issuer total must fail closed');
+assert.equal(followUpAfter150.scenarioState.shareTransferAnalysis?.rows?.find(r => r.company === 'Company B')?.afterShares, 400, 'R7-F11: Company B holdings must remain unmutated');
+assert.equal(followUpAfter150.scenarioState.shareTransferAnalysis?.rows?.find(r => r.company === 'Company C')?.afterShares, 200, 'R7-F11: Company C holdings must remain unmutated');
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');
