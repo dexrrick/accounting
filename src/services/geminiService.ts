@@ -1307,6 +1307,24 @@ async function processAccountingQueryCore(
         allSgd
       };
     }
+    const ofWhichMatch = text.match(/\b(?:of\s+which|out\s+of\s+which)\b/i);
+    if (ofWhichMatch && ofWhichMatch.index !== undefined) {
+      const ofWhichIdx = ofWhichMatch.index;
+      const precedingMentions = mentions.filter(m => m.end <= ofWhichIdx);
+      const followingMentions = mentions.filter(m => m.start >= ofWhichIdx);
+      if (precedingMentions.length > 0 && followingMentions.length > 0) {
+        const precedingTotal = precedingMentions[precedingMentions.length - 1];
+        const rest = mentions.filter(m => m !== precedingTotal);
+        return {
+          totalCents: precedingTotal.valueCents,
+          statedParts: rest.map(m => ({ valueCents: m.valueCents, rail: m.rail })),
+          isExplicitSubPart: false,
+          hasTotalLabel: true,
+          isPaymentTurn,
+          allSgd
+        };
+      }
+    }
     const sumAll = mentions.reduce((a, m) => a + m.valueCents, 0);
     let maxIdx = 0;
     for (let i = 1; i < mentions.length; i++) {
@@ -1353,16 +1371,21 @@ async function processAccountingQueryCore(
   };
 
   const inferExpectedCashSide = (text: string): 'CREDIT' | 'DEBIT' | undefined => {
-    // Strip non-cash document/goods receipt phrasing ("received the invoice", "received goods")
+    // Strip non-cash document/goods receipt phrasing ("received the invoice", "received a copy of the invoice", "received goods")
     // so it does not cancel an explicit cash outflow ("Paid SGD 1,200 by bank...").
     const cleaned = text.replace(
-      /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+|supplier(?:'s)?\s+|vendor(?:'s)?\s+)?(?:tax\s+)?(?:invoice|bill|statement|quote|quotation|receipt|goods|inventory|equipment|delivery|order|services?|notice|confirmation)\b/gi,
+      /\breceiv(?:e|es|ed|ing)\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+|supplier(?:'s)?\s+|vendor(?:'s)?\s+)?(?:(?:hard|soft|pdf|digital|electronic|scanned|signed|stamped|revised|final|updated|original|duplicate|tax)\s+)*(?:(?:cop(?:y|ies)|scan|photo|pdf|confirmation|acknowledg(?:e)?ment)\s+of\s+(?:the\s+|a\s+|an\s+|our\s+|their\s+)?)?(?:tax\s+)?(?:invoice|bill|statement|quote|quotation|receipt|goods|inventory|equipment|delivery|order|services?|notice|confirmation|document|pdf|voucher)\b/gi,
       ' '
     );
     const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(cleaned);
     const hasInflow = /\b(?:received|receive|collected|collect|sold|sell|proceeds|customer\s+paid|client\s+paid|revenue|sales\s+income|refund\s+received)\b/i.test(cleaned);
     if (hasOutflow && !hasInflow) return 'CREDIT';
     if (hasInflow && !hasOutflow) return 'DEBIT';
+    if (hasOutflow && hasInflow) {
+      const hasExplicitPaymentActionOutflow = /\b(?:paid|remitted|transferred|disbursed|spent)\s+(?:sgd|s\$|\$|\d)/i.test(cleaned);
+      const hasExplicitMonetaryOrCustomerInflow = /\b(?:received|collected)\s+(?:sgd|s\$|\$|\d|(?:a\s+|the\s+)?(?:payment|cash|funds|money|monies|transfer|deposit|proceeds|refund|settlement|remittance))|\b(?:customer|client)\s+(?:paid|remitted|transferred|settled)\b/i.test(cleaned);
+      if (hasExplicitPaymentActionOutflow && !hasExplicitMonetaryOrCustomerInflow) return 'CREDIT';
+    }
     return undefined;
   };
 
@@ -1872,26 +1895,48 @@ async function processAccountingQueryCore(
       fetchOptions: signal ? { signal } : undefined
     });
     throwIfRequestAborted(signal);
-    const effectiveContext: GroundedReasoningContext =
+    const isHybridSettlement = Boolean(
+      outputJournalRequested &&
       hasActiveOpenSettlementFollowUp &&
       scenario.isComplete &&
       (scenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
-        ? {
-            ...context,
-            classification: {
-              ...context.classification,
-              intent: 'HYBRID',
-              accountingAnalysisRequired: true,
-              journalEntryRequired: true
-            }
+    );
+    const effectiveContext: GroundedReasoningContext = isHybridSettlement
+      ? {
+          ...context,
+          classification: {
+            ...context.classification,
+            intent: 'HYBRID',
+            accountingAnalysisRequired: true,
+            journalEntryRequired: true
           }
-        : context;
+        }
+      : context;
     if (effectiveContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(effectiveContext.sourceMapFallbackTrace);
     diagnostics?.onGroundedContext?.(effectiveContext);
-    return renderIrasEvidenceResponse(
+    const irasResponse = renderIrasEvidenceResponse(
       { treatment: scenario.accountingTreatmentSummary }, effectiveContext, userInput, scenario, standard,
       effectiveContext.evidenceQuality?.eligibleRecords.some(record => record.provenance !== 'LIVE_EXTERNAL') ? 'LOCAL' : 'BLOCKED'
     );
+    if (isHybridSettlement) {
+      const committedDeterministic = updateCommittedJournalScenario(
+        activeScenario,
+        scenario,
+        standard,
+        false,
+        {
+          rawQuery: userInput,
+          evidenceTexts: relevantChatHistory.filter(m => m.sender === 'user').map(m => m.text)
+        }
+      );
+      if (committedDeterministic && committedDeterministic !== activeScenario && committedDeterministic.directGroups?.length) {
+        return {
+          ...irasResponse,
+          deterministicJournalScenario: committedDeterministic
+        };
+      }
+    }
+    return irasResponse;
   };
   if (journalRequested && !hasImages) {
     let aiCandidate: AccountingEventSequence | undefined;
@@ -2284,9 +2329,29 @@ async function processAccountingQueryCore(
   profiler.recordFallback();
   profiler.recordFirstVisibleResponse();
   if (groundedContext.evidenceQuality) {
-    const response = renderIrasEvidenceResponse({ treatment: deterministicScenario.accountingTreatmentSummary }, groundedContext, userInput, deterministicScenario, standard,
+    const response: GeminiResponse = renderIrasEvidenceResponse({ treatment: deterministicScenario.accountingTreatmentSummary }, groundedContext, userInput, deterministicScenario, standard,
       apiErrorMessage ? 'PROVIDER_FAILURE' : 'BLOCKED');
     if (apiErrorMessage) response.providerStatus = 'FAILED';
+    if (
+      outputJournalRequested &&
+      hybridActiveSettlementRequest &&
+      deterministicScenario.isComplete &&
+      (deterministicScenario.directGroups || []).some(group => group.isBalanced && group.lines.length > 0)
+    ) {
+      const committedDeterministic = updateCommittedJournalScenario(
+        activeScenario,
+        deterministicScenario,
+        standard,
+        false,
+        {
+          rawQuery: userInput,
+          evidenceTexts: relevantChatHistory.filter(m => m.sender === 'user').map(m => m.text)
+        }
+      );
+      if (committedDeterministic && committedDeterministic !== activeScenario && committedDeterministic.directGroups?.length) {
+        response.deterministicJournalScenario = committedDeterministic;
+      }
+    }
     profiler.logSummary();
     return attachAmendmentProvenance(response);
   }

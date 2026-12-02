@@ -311,6 +311,8 @@ export interface AccountingScenarioState {
   leaseCommencementDate?: string;
   
   isComplete: boolean;
+  /** Marks a complete, balanced deterministic journal attached to a hybrid response whose separate statutory/IRAS answer may still have unresolved tax facts. */
+  hasCompleteDeterministicJournal?: boolean;
   missingFields: MissingFieldInfo[];
   /** Additive provenance for facts extracted from user text or image evidence. */
   evidence?: ExtractedEvidence[];

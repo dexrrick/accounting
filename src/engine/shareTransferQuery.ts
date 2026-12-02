@@ -13,15 +13,21 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     const destinationCompany = `Company ${followUp[5].toUpperCase()}`;
     const surrendered = number(followUp[2]); const received = number(followUp[4]);
     const priorRows = currentScenario.shareTransferAnalysis.rows.map(row => ({ ...row }));
-    const findEstablishedIssuerTotal = (companyName: string): number => {
-      const refRow = priorRows.find(
+    const findEstablishedIssuerTotal = (companyName: string): { total: number; conflict: boolean } => {
+      const validRows = priorRows.filter(
         r =>
           r.company.toLowerCase() === companyName.toLowerCase() &&
           r.beforePercent > 0 &&
           r.beforePercent <= 100 &&
           r.beforeShares > 0
       );
-      return refRow ? refRow.beforeShares / (refRow.beforePercent / 100) : 0;
+      if (validRows.length === 0) return { total: 0, conflict: false };
+      const impliedTotals = validRows.map(r => r.beforeShares / (r.beforePercent / 100));
+      const firstTotal = impliedTotals[0];
+      if (impliedTotals.some(t => Math.abs(t - firstTotal) > 1e-4)) {
+        return { total: NaN, conflict: true };
+      }
+      return { total: firstTotal, conflict: false };
     };
 
     const source = priorRows.find(row => row.company.toLowerCase() === sourceCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
@@ -29,7 +35,29 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
       return { messageText: `### Share Structure Follow-up\n\nI cannot apply this trade because the active share structure does not show ${holder} holding at least ${fmt(surrendered)} ${sourceCompany} shares. Please confirm the pre-trade balance.`, scenarioState: currentScenario };
     }
     const destination = priorRows.find(row => row.company.toLowerCase() === destinationCompany.toLowerCase() && row.holder.toLowerCase() === holder.toLowerCase());
-    const destTotal = findEstablishedIssuerTotal(destinationCompany);
+    const destTotalInfo = findEstablishedIssuerTotal(destinationCompany);
+    const sourceTotalInfo = findEstablishedIssuerTotal(sourceCompany);
+    if (destTotalInfo.conflict || sourceTotalInfo.conflict) {
+      const conflictedCompany = destTotalInfo.conflict ? destinationCompany : sourceCompany;
+      return {
+        messageText: `### Share Structure Follow-up — Clarification Required\n\n> ⚠️ **Conflicting issued-share denominator:** Prior rows for ${conflictedCompany} imply conflicting total issued shares. Please confirm the reconciled issued-share total and share classes for ${conflictedCompany} before applying any follow-up transfer.\n\nNo journal entry or statutory conclusion has been created.`,
+        scenarioState: {
+          ...currentScenario,
+          rawQuery: query,
+          transactionTitle: 'Group Share Transfer and Holding Analysis',
+          scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+          isComplete: false,
+          missingFields: [{
+            fieldKey: 'issuedShares',
+            fieldName: 'Reconciled issued-share total',
+            prompt: `Confirm the reconciled total issued shares (and any distinct share classes) for ${conflictedCompany} before applying this follow-up transfer.`,
+            whyNeeded: 'Prior holdings for the same issuer imply contradictory issued-share totals, so post-transfer ownership percentages cannot be calculated reliably.'
+          }]
+        }
+      };
+    }
+    const destTotal = destTotalInfo.total;
+    const sourceTotal = sourceTotalInfo.total;
     const currentDestHolderShares = destination ? destination.afterShares : 0;
     const currentDestAllHoldersShares = priorRows
       .filter(r => r.company.toLowerCase() === destinationCompany.toLowerCase())
@@ -58,7 +86,6 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     }
 
     source.afterShares -= surrendered;
-    const sourceTotal = findEstablishedIssuerTotal(sourceCompany);
     source.afterPercent = sourceTotal > 0 ? (source.afterShares / sourceTotal) * 100 : 0;
 
     if (destination) {
@@ -181,6 +208,44 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
   }
 
   const bTotal = bBeforeUnits / (bBeforePct / 100);
+  const cTotal = cBeforeUnits / (cBeforePct / 100);
+  if (companyB.toLowerCase() === companyC.toLowerCase()) {
+    const denominatorConflict = Math.abs(bTotal - cTotal) > 1e-4;
+    return {
+      messageText: `### Group Share Transfer — Clarification Required\n\n> ⚠️ **${denominatorConflict ? 'Conflicting issued-share denominators' : 'Same-issuer shareholding conflict'}:** ${denominatorConflict ? `The stated holdings for ${companyB} imply conflicting issued-share totals (${fmt(bTotal)} shares from ${bBeforePct}% = ${fmt(bBeforeUnits)} vs ${fmt(cTotal)} shares from ${cBeforePct}% = ${fmt(cBeforeUnits)}).` : `Both stated holdings refer to ${holder} holding ${companyB} shares without distinct share classes.`} Please confirm ${companyB}'s total issued shares, share classes, and ${holder}'s reconciled pre-transfer holding before applying any exchange.\n\nThis is a share-structure analysis only; no journal has been created.`,
+      scenarioState: {
+        scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS',
+        rawQuery: query,
+        transactionTitle: 'Group Share Transfer and Holding Analysis',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        queryIntent: 'STATUTORY_ADVISORY',
+        primaryDomain: 'GENERAL',
+        directGroups: [],
+        keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }],
+        shareTransferAnalysis: {
+          eventSummary: `Clarification required: conflicting ${companyB} pre-transfer holdings (${fmt(bBeforeUnits)} at ${bBeforePct}% vs ${fmt(cBeforeUnits)} at ${cBeforePct}%).`,
+          rows: [
+            { company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bBeforeUnits, beforePercent: bBeforePct, afterPercent: bBeforePct },
+            { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cBeforeUnits, beforePercent: cBeforePct, afterPercent: cBeforePct }
+          ],
+          notes: [
+            denominatorConflict
+              ? `Conflicting issued-share totals for ${companyB}: ${fmt(bTotal)} vs ${fmt(cTotal)}.`
+              : `Same issuer and same holder (${holder} in ${companyB}) requires share-class and total issued-share clarification.`
+          ]
+        },
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'issuedShares',
+          fieldName: 'Reconciled issued-share total and share classes',
+          prompt: `Confirm ${companyB}'s total issued shares and any distinct share classes for ${holder}'s stated holdings (${fmt(bBeforeUnits)} at ${bBeforePct}% and ${fmt(cBeforeUnits)} at ${cBeforePct}%).`,
+          whyNeeded: 'A single issuer cannot have contradictory total issued-share denominators or an unreconciled same-holder same-class exchange.'
+        }]
+      }
+    };
+  }
+
   const bAfterUnits = bBeforeUnits + bReceived;
   if (bTotal > 0 && bAfterUnits > bTotal + 1e-6) {
     return {
@@ -214,7 +279,6 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     };
   }
   const bAfterPct = bAfterUnits / bTotal * 100;
-  const cTotal = cBeforePct > 0 ? cBeforeUnits / (cBeforePct / 100) : 0;
   const cAfterUnits = cBeforeUnits - cTransferred;
   const cAfterPct = cTotal > 0 ? cAfterUnits / cTotal * 100 : 0;
   const requestedControl = /(?:total of|to)\s+(\d+(?:\.\d+)?)%\s+(?:control|holding)/i.exec(q)?.[1];

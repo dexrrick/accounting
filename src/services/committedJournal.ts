@@ -110,8 +110,8 @@ export function hasSameTransactionPriorMonetaryEvidence(
     /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|entry|amount|asset|equipment|item)\b/i.test(effectiveQuery);
   if (!prior.isComplete && ((prior.missingFields?.length ?? 0) > 0 || (prior.scenarioType === 'UNRECOGNIZED' && hasDemonstrativePriorReference))) {
     const standaloneNewJournalRequest =
-      (/\b(?:prepare|record|post|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?|double[- ]entr(?:y|ies)|accounting\s+entr(?:y|ies))\s+for\b/i.test(effectiveQuery) ||
-        /\b(?:what(?:'s|’s|\s+are|\s+is)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?journal(?:\s+entr(?:y|ies))?|double[- ]entr(?:y|ies)|accounting\s+entr(?:y|ies))\s+for|how\s+(?:do|should|would|can)\s+(?:i|we|you)\s+(?:record|book|post|journalis[ez]|journaliz[ez]|account\s+for))\b/i.test(effectiveQuery)) &&
+      (/\b(?:prepare|record|post|book|pass|create|make|give\s+me|show\s+me)\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?(?:journal|accounting)\s+entr(?:y|ies)|double[- ]entr(?:y|ies)|journal|entr(?:y|ies))\s+for\b/i.test(effectiveQuery) ||
+        /\b(?:what(?:'s|’s|\s+are|\s+is)?\s+(?:the\s+|a\s+)?(?:(?:double[- ]entry\s+)?(?:journal|accounting)\s+)?entr(?:y|ies)(?:\s+(?:should|do|would|can|to)\s+(?:i|we|you)\s+(?:book|record|post|prepare|make|pass))?\s+for|how\s+(?:do|should|would|can)\s+(?:i|we|you)\s+(?:record|book|post|journalis[ez]|journaliz[ez]|account\s+for))\b/i.test(effectiveQuery)) &&
       (declaresSeparateSubject || (
         !hasDemonstrativePriorReference &&
         !/\b(?:this|that|it|same|above|previous|prior|earlier|existing|said)\b/i.test(effectiveQuery) &&
@@ -195,7 +195,12 @@ export function updateCommittedJournalScenario(
   validationContext?: JournalValidationContext
 ): AccountingScenarioState | null {
   const priorScenario = resetPrevious ? null : previous;
-  if (!candidate || !candidate.isComplete || candidate.isHypothetical) return priorScenario;
+  const hasCompleteJournal = Boolean(
+    candidate &&
+    !candidate.isHypothetical &&
+    (candidate.isComplete || (candidate.hasCompleteDeterministicJournal && !(candidate.missingFields?.length)))
+  );
+  if (!candidate || !hasCompleteJournal) return priorScenario;
 
   const outputGroups = calculateDoubleEntries(candidate, standard).groups;
   if (candidate.directGroups?.some(group => group.isHypothetical) ||
@@ -221,8 +226,15 @@ export function updateCommittedJournalScenario(
   if (groups.length === 0 || !integrity.isValid) return priorScenario;
   return {
     ...candidate,
+    hasCompleteDeterministicJournal: candidate.hasCompleteDeterministicJournal,
     directGroups: groups,
     committedDirectGroups: groups,
+    ...(candidate.hasCompleteDeterministicJournal
+      ? {
+          actualEvents: candidate.actualEvents,
+          accountingEvents: candidate.accountingEvents
+        }
+      : {}),
     projectedGroups: undefined,
     isHypothetical: false
   };

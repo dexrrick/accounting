@@ -245,9 +245,10 @@ export const App: React.FC = () => {
       }
       if (!isJournalRecall) {
         setScenario(answerState);
+        const commitCandidate = response.deterministicJournalScenario ?? answerState;
         const nextCommittedScenario = updateCommittedJournalScenario(
           options?.startNewScenario ? null : committedJournalScenario,
-          answerState,
+          commitCandidate,
           standard,
           options?.startNewScenario,
           {
@@ -259,7 +260,7 @@ export const App: React.FC = () => {
         );
         setCommittedJournalScenario(nextCommittedScenario);
         setCurrentJournalQuery(nextCommittedScenario && nextCommittedScenario !== (options?.startNewScenario ? null : committedJournalScenario)
-          ? answerState.rawQuery
+          ? (commitCandidate.rawQuery || answerState.rawQuery)
           : null);
       }
 
@@ -274,7 +275,8 @@ export const App: React.FC = () => {
       ) setActiveTab('compliance');
       else if (answerState.directGroups?.some((g) => g.lines.length > 0)) setActiveTab('entries');
 
-      const hasUnresolvedJournalFacts = Boolean(!answerState.isComplete && answerState.missingFacts?.length &&
+      const hasUnresolvedJournalFacts = Boolean(!answerState.isComplete && !answerState.hasCompleteDeterministicJournal &&
+        !response.deterministicJournalScenario && answerState.missingFacts?.length &&
         answerState.directGroups?.some(group => group.lines.length > 0));
       const displayFullAnswer = Boolean(response.displayFullAnswer && !hasUnresolvedJournalFacts);
       setMessages((prev) => [...prev, {

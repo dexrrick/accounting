@@ -1177,6 +1177,13 @@ export function renderIrasEvidenceResponse(
     isGeneralRuleRequest: validatedGeneralRuleForRendering,
     calculationLead: calculation ? lines.find(line => line.startsWith('Output GST:')) : undefined
   });
+  const hasCompleteDeterministicJournal = Boolean(
+    deterministicScenario?.isComplete &&
+    !(deterministicScenario.missingFields?.length) &&
+    groups.length > 0 &&
+    groups.every(group => group.isBalanced && group.authorityStatus === 'DETERMINISTIC') &&
+    !groups.some(group => group.lines.some(line => /\bgst\b|input tax|output tax/i.test(line.accountName)))
+  );
   const scenarioState: AccountingScenarioState = {
     scenarioType: treatment || groups.length ? (deterministicScenario?.scenarioType || 'UNIVERSAL') : 'SINGAPORE_STATUTORY_ADVISORY',
     queryIntent: treatment || groups.length ? 'HYBRID' : 'STATUTORY_ADVISORY',
@@ -1187,6 +1194,13 @@ export function renderIrasEvidenceResponse(
     authorityStatus: (calculation && missingFacts.length === 0) || hasCompleteGeneralRuleAnswer ? 'DETERMINISTIC' : 'CONDITIONAL',
     isComplete: Boolean((calculation || hasCompleteGeneralRuleAnswer) && presentationQuality.uncoveredTopicIds.length === 0 &&
       !(presentationQuality.uncoveredConcepts?.length) && missingFacts.length === 0), missingFacts,
+    ...(hasCompleteDeterministicJournal
+      ? {
+          hasCompleteDeterministicJournal: true,
+          ...(deterministicScenario?.actualEvents ? { actualEvents: deterministicScenario.actualEvents } : {}),
+          ...(deterministicScenario?.accountingEvents ? { accountingEvents: deterministicScenario.accountingEvents } : {})
+        }
+      : {}),
     missingFields: deterministicScenario?.missingFields || [],
     accountingTreatmentSummary: treatment || undefined,
     directGroups: groups, keyParameters: [],

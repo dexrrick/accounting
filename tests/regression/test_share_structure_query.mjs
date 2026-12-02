@@ -137,4 +137,33 @@ assert.ok(crossIssuerOver100);
 assert.equal(crossIssuerOver100.scenarioState.isComplete, false, 'R5-F11c: cross-holder issuer ceiling (500 + 600 > 1,000) must fail closed');
 assert.equal(crossIssuerOver100.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
 
+// R6-F11a: Contradictory implied denominators for the same issuer (Company B: 40%=400 => 1,000 vs 50%=200 => 400) must fail closed
+const inconsistentIssuerInitial = answerShareStructureQuery(
+  "Company A holds 40%, 400 units of Company B's shares; Company A holds 50%, 200 units of Company B's shares; Company A trade 40 units of Company B's shares for 75 units of Company B's shares."
+);
+assert.ok(inconsistentIssuerInitial);
+assert.equal(inconsistentIssuerInitial.scenarioState.isComplete, false, 'R6-F11a: contradictory issuer totals must fail closed');
+assert.equal(inconsistentIssuerInitial.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
+
+// R6-F11b: Follow-up trade against prior rows with conflicting issuer denominators must also fail closed
+const conflictingIssuerFollowUpState = {
+  ...nonFixture.scenarioState,
+  shareTransferAnalysis: {
+    eventSummary: 'Conflicting issuer totals',
+    rows: [
+      { company: 'Company B', holder: 'Company A', beforeShares: 400, afterShares: 400, beforePercent: 40, afterPercent: 40 },
+      { company: 'Company B', holder: 'Company D', beforeShares: 200, afterShares: 200, beforePercent: 50, afterPercent: 50 },
+      { company: 'Company C', holder: 'Company A', beforeShares: 200, afterShares: 200, beforePercent: 50, afterPercent: 50 }
+    ],
+    notes: []
+  }
+};
+const conflictingFollowUpRes = answerShareStructureQuery(
+  "Company A then trade 20 units of Company C's shares for 50 units of Company B's shares",
+  conflictingIssuerFollowUpState
+);
+assert.ok(conflictingFollowUpRes);
+assert.equal(conflictingFollowUpRes.scenarioState.isComplete, false, 'R6-F11b: follow-up against conflicting issuer totals must fail closed');
+assert.equal(conflictingFollowUpRes.scenarioState.missingFields.some(f => f.fieldKey === 'issuedShares'), true);
+
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

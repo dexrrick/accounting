@@ -68,17 +68,23 @@ export function parseExactAmountToCents(wholeRaw: string, fracRaw?: string, unit
 }
 
 const FOREIGN_CURRENCY_MENTION_REGEX =
-  /\b(?:usd|eur|gbp|jpy|aud|myr|cny|rmb|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)\b|(?:us|au|hk|ca|nz|nt|tw)\$\s*\d|[€£¥]\s*\d|\brm\s*\d|\b(?:u\.?s\.?|united\s+states|american|australian|canadian|hong\s+kong|new\s+zealand|taiwan)\s+dollars?\b|\b(?:euros?|british\s+pounds?|pounds?\s+sterling|japanese\s+yen|malaysian\s+ringgit|chinese\s+yuan|renminbi|swiss\s+francs?)\b/i;
+  /\b(?:usd|eur|gbp|jpy|aud|myr|cny|rmb|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)(?=\b|\d)|(?:us|au|hk|ca|nz|nt|tw)\$\s*\d|[€£¥]\s*\d|\brm\s*\d|\b(?:u\.?s\.?|united\s+states|american|australian|canadian|hong\s+kong|new\s+zealand|taiwan)\s+dollars?\b|\b(?:euros?|british\s+pounds?|pounds?\s+sterling|japanese\s+yen|malaysian\s+ringgit|chinese\s+yuan|renminbi|swiss\s+francs?)\b/i;
 
 export function hasForeignCurrencyMention(query: string): boolean {
   return FOREIGN_CURRENCY_MENTION_REGEX.test(query);
 }
 
+export function hasNegativeMonetarySign(text: string, matchIndex: number): boolean {
+  const before = text.slice(Math.max(0, matchIndex - 20), matchIndex);
+  return /(?:^|[\s(,:;])[-\u2212\u2013]\s*$/.test(before);
+}
+
 const SETTLEMENT_ACTION_WORD_REGEX = /\b(paid|pay(?:s|ing)?|payment|settle|settled|settlement|settling|remit|remitted|transfer|transferred|receive(?:s|d)?|deposit(?:s|ed)?|repaid|repay|collect(?:s|ed)?)\b/i;
 const NEGATED_SETTLEMENT_REGEX = /\b(?:(?:did|does|do|has|have|had|was|were|is|are|will|would|could|should|might|may)\s+not\s+(?:[\w'-]+\s+){0,3}(?:been\s+)?(?:pay|paid|paying|settle|settled|settling|remit|remitted|transfer|transferred|repay|repaid|receive|received|collect|collected|deposit|deposited|clear|cleared|made|make|go\s+through)|(?:didn't|doesn't|don't|hasn't|haven't|hadn't|wasn't|weren't|isn't|aren't|won't|wouldn't|couldn't|shouldn't|never)\s+(?:[\w'-]+\s+){0,3}(?:been\s+)?(?:pay|paid|paying|settle|settled|settling|remit|remitted|transfer|transferred|repay|repaid|receive|received|collect|collected|deposit|deposited|clear|cleared|made|make|go\s+through)|not\s+(?:yet\s+)?(?:paid|settled|remitted|transferred|repaid|received|collected|deposited|made)|unpaid|unsettled|yet\s+to\s+(?:pay|be\s+paid|settle|be\s+settled|remit|repay|receive|be\s+received)|no\s+(?:[\w'-]+\s+){0,3}(?:payment|settlement|transfer|remittance|receipt|repayment|funds|cash|money)\b|nothing\s+(?:has\s+been\s+|was\s+|is\s+)?(?:paid|settled|remitted|transferred|received|repaid)|none\s+of\s+(?:the\s+)?(?:balance|invoice|amount|payable|receivable)\s+(?:has\s+been\s+|was\s+|is\s+)?(?:paid|settled|received))\b/i;
-const FAILED_OR_ATTEMPTED_SETTLEMENT_REGEX = /\b(?:(?:tried|attempted|failed|unable|refused)\s+to\s+(?:[\w'-]+\s+){0,2}(?:pay|settle|remit|transfer|repay|receive|deposit|collect)|(?:transfer|payment|cheque|check|giro|paynow|remittance|transaction)(?:\s+[^.!?;]{1,40})?\s+(?:(?:was|has\s+been|has)\s+)?(?:failed|bounced|declined|rejected|reversed|cancelled|canceled|voided|unsuccessful|pending|did\s+not\s+go\s+through|didn't\s+go\s+through)|(?:payment|transfer)\s+fail(?:ed|ure))\b/i;
+const FAILED_OR_ATTEMPTED_SETTLEMENT_REGEX = /\b(?:(?:tried|attempted|failed|unable|refused)\s+to\s+(?:[\w'-]+\s+){0,2}(?:pay|settle|remit|transfer|repay|receive|deposit|collect)|(?:rejected|declined|bounced|dishonour(?:ed)?|dishonor(?:ed)?|reversed|cancelled|canceled|voided|aborted|blocked|stopped|returned|failed\s+to\s+process)\s+(?:the\s+|our\s+|their\s+|a\s+|an\s+|this\s+|that\s+|first\s+|second\s+|retried\s+)?(?:[\w'-]+\s+){0,2}(?:payment|transfer|remittance|cheque|check|giro|paynow|transaction|settlement|collection|receipt)|(?:transfer|payment|cheque|check|giro|paynow|remittance|transaction|settlement|collection|receipt)(?:\s+[^.!?;]{1,40})?\s+(?:(?:was|were|has\s+been|had\s+been|has)\s+)?(?:also\s+|still\s+|again\s+)?(?:failed|bounced|declined|rejected|dishonour(?:ed)?|dishonor(?:ed)?|reversed|cancelled|canceled|voided|unsuccessful|pending|did\s+not\s+go\s+through|didn't\s+go\s+through|returned\s+unpaid)|(?:payment|transfer)\s+fail(?:ed|ure))\b/i;
 const FUTURE_OR_NON_COMPLETED_SETTLEMENT_REGEX = /\b(?:(?:will|shall|'ll|would|'d|might|may|can|could|should|must|ought\s+to|going\s+to|plan(?:s|ning|ned)?\s+to|intend(?:s|ing|ed)?\s+to|expect(?:s|ed|ing)?\s+(?:to|for)|hope(?:s|d|ing)?\s+to|aim(?:s|ed|ing)?\s+to|looking\s+to|about\s+to|want(?:s|ed)?\s+to|schedul(?:e|ed|ing)\s+(?:to|for)|due\s+(?:to|for)|need(?:s)?\s+to)\s+(?:[\w'-]+\s+){0,3}(?:be\s+|have\s+)?(?:pay|paying|paid|payment|settle|settling|settled|settlement|remit|remitting|remitted|transfer|transferring|transferred|repay|repaying|repaid|receive|receiving|received|collect|collected|deposit|depositing|deposited)|to\s+be\s+(?:paid|settled|remitted|transferred|repaid|received|collected)|(?<!\b(?:supplier|trade|accounts?|remaining|outstanding|the)\s+)payable\s+(?:(?:by|via|through)\s+(?:bank(?:\s+transfer)?|cheque|check|giro|paynow|cash)\s+)?(?:in\s+\d+\s*(?:days?|weeks?|months?)|within\s+\d+\s*(?:days?|weeks?|months?)|next\s+(?:week|month|quarter|year)|after\s+\d+|later|on\s+\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|by\s+(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:the\s+)?end\s+of|next\s+))|deferred\s+(?:to|until|till)|(?:pay|settle|remit|transfer|repay|receive|deposit|settlement)\b[^.!?;]{0,60}\b(?:next\s+(?:week|month|quarter|year)|in\s+\d+\s*(?:days?|weeks?|months?)|tomorrow))\b/i;
 const INTERROGATIVE_SETTLEMENT_CLAUSE_REGEX = /^\s*(?:how|when|where|why|what|which|whether|can|could|should|would|do|does|did|is|are|will)\s+(?:we|i|the\s+company|our\s+company|they|you|one|a\s+business|it)\b|\b(?:how|when|whether)\s+to\s+(?:pay|settle|remit|transfer|repay)\b/i;
+const RETRY_SUCCESS_REGEX = /\b(?:subsequently\s+(?:cleared|paid|settled|succeeded|went\s+through)|(?:later|finally|then)\s+(?:cleared|succeeded|went\s+through|settled|paid)|(?:retry|retried\s+(?:payment|transfer|attempt)|second\s+(?:payment|transfer|attempt)|re-?sent\s+(?:payment|transfer))\s+(?:was\s+)?(?:cleared|succeeded|successful|went\s+through|completed|settled)|re-?sent\s+and\s+(?:cleared|succeeded|went\s+through))\b/i;
 const JOURNAL_RECORDING_QUESTION_PREFIX_REGEX =
   /^\s*(?:(?:what(?:'s|’s|\s+is|\s+are)|can\s+you\s+(?:show|give|provide|prepare)\s+(?:me\s+)?)\s*(?:the\s+)?(?:journal|accounting|double)[- ]entr(?:y|ies)\s+(?:for|when|where|to\s+record)\b|how\s+(?:do|should)\s+(?:we|you|i|the\s+company|our\s+company|a\s+business|one)\s+(?:record|book|post|account\s+for|journalise|journalize)\b(?:\s+when)?)\s*/i;
 
@@ -111,19 +117,11 @@ function splitSentencesPreservingDecimals(text: string): string[] {
 
 /**
  * Splits a query into sentence/clause units (preserving decimal numbers) and evaluates
- * whether at least one clause states an affirmative, completed payment/settlement
- * (not interrogative, not active/passive/noun negated, not attempted/failed, and not future/conditional/scheduled).
+ * chronologically whether the final settlement state is an affirmative, completed payment/settlement
+ * (not interrogative, not active/passive/noun negated, not attempted/failed without an explicit successful retry, and not future/conditional/scheduled).
  */
 export function hasAffirmativeCompletedSettlement(query: string): boolean {
-  // A failed/rejected/bounced/cancelled payment statement anywhere in the query
-  // (e.g. "We paid immediately by bank transfer. The payment was rejected.") invalidates
-  // completion unless a subsequent retry/resubmission succeeded.
-  if (
-    FAILED_OR_ATTEMPTED_SETTLEMENT_REGEX.test(query) &&
-    !/\b(?:re-?sent|retried|re-?submitted|subsequently\s+cleared|later\s+succeeded|then\s+went\s+through)\b/i.test(query)
-  ) {
-    return false;
-  }
+  let outcome: 'NONE' | 'COMPLETED' | 'FAILED' = 'NONE';
   const sentences = splitSentencesPreservingDecimals(query);
   for (const rawSentence of sentences) {
     const trimmed = rawSentence.trim();
@@ -135,10 +133,10 @@ export function hasAffirmativeCompletedSettlement(query: string): boolean {
     const isQuestionSentence = !isRecordingQuestion && trimmed.endsWith('?');
     const clauses = normalizedSentence
       .replace(/[.?!;]+$/, '')
-      .split(/\s*[—–]\s*|\s*,\s*(?=(?:how|when|where|why|what|which|whether|can|could|should|would|do|does|did|is|are|will)\b)|\b(?:but|however|whereas|while)\b/i);
+      .split(/\s*[—–]\s*|\s*,\s*(?=(?:how|when|where|why|what|which|whether|can|could|should|would|do|does|did|is|are|will)\b)|\b(?:but|however|whereas|while|although|though|yet)\b/i);
     for (let i = 0; i < clauses.length; i++) {
       const clause = clauses[i].trim();
-      if (!clause || !SETTLEMENT_ACTION_WORD_REGEX.test(clause)) continue;
+      if (!clause) continue;
       const isLastClause = i === clauses.length - 1;
       if ((isQuestionSentence && isLastClause) || INTERROGATIVE_SETTLEMENT_CLAUSE_REGEX.test(clause)) continue;
       if (
@@ -147,12 +145,22 @@ export function hasAffirmativeCompletedSettlement(query: string): boolean {
       ) {
         continue;
       }
+      if (FAILED_OR_ATTEMPTED_SETTLEMENT_REGEX.test(clause)) {
+        outcome = 'FAILED';
+        continue;
+      }
       if (NEGATED_SETTLEMENT_REGEX.test(clause)) continue;
       if (FUTURE_OR_NON_COMPLETED_SETTLEMENT_REGEX.test(clause)) continue;
-      return true;
+      if (outcome === 'FAILED') {
+        if (RETRY_SUCCESS_REGEX.test(clause)) {
+          outcome = 'COMPLETED';
+        }
+      } else if (SETTLEMENT_ACTION_WORD_REGEX.test(clause)) {
+        outcome = 'COMPLETED';
+      }
     }
   }
-  return false;
+  return outcome === 'COMPLETED';
 }
 
 export interface SemanticProvenance {
@@ -675,14 +683,17 @@ export class DeterministicSemanticExtractor {
       return c.toUpperCase();
     };
 
-    for (const m of sanitized.matchAll(/(?<![a-zA-Z-])(?:(usd|sgd|eur|gbp|aud|myr|cny|rmb|jpy|hkd|nzd|cad|chf)(?=\s*\d)|(s\$|us\$|au\$|hk\$|ca\$|nz\$|nt\$|\$|€|£|¥))\s*(\d[\d,]*)(?:\.(\d+))?\s*(k|m|million|thousand)?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/gi)) {
+    for (const m of sanitized.matchAll(/(?<![a-zA-Z-\u2212\u2013])(?:(usd|sgd|eur|gbp|aud|myr|cny|rmb|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)(?=\s*\d)|(s\$|us\$|au\$|hk\$|ca\$|nz\$|nt\$|\$|€|£|¥))\s*(\d[\d,]*)(?:\.(\d+))?\s*(k|m|million|thousand)?(?![\d]|,\d|\.\d|[a-zA-Z]|[-/]\d)/gi)) {
       const startIdx = m.index ?? 0;
+      if (hasNegativeMonetarySign(sanitized, startIdx)) continue;
       const endIdx = startIdx + m[0].length;
       const cents = parseExactAmountToCents(m[3], m[4], m[5]);
       let curr = normalizeCurrency(m[1] || m[2]);
       if (curr === 'SGD' && m[2] === '$') {
         const trailing = sanitized.slice(endIdx, Math.min(sanitized.length, endIdx + 30));
-        if (/^\s*(?:in\s+)?(?:u\.?s\.?|united\s+states|american)\s+dollars?\b/i.test(trailing)) curr = 'USD';
+        const trailingIso = trailing.match(/^\s*(usd|eur|gbp|aud|myr|cny|rmb|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)\b/i);
+        if (trailingIso) curr = normalizeCurrency(trailingIso[1]);
+        else if (/^\s*(?:in\s+)?(?:u\.?s\.?|united\s+states|american)\s+dollars?\b/i.test(trailing)) curr = 'USD';
         else if (/^\s*(?:in\s+)?australian\s+dollars?\b/i.test(trailing)) curr = 'AUD';
         else if (/^\s*(?:in\s+)?hong\s+kong\s+dollars?\b/i.test(trailing)) curr = 'HKD';
         else if (/^\s*(?:in\s+)?canadian\s+dollars?\b/i.test(trailing)) curr = 'CAD';
@@ -690,17 +701,21 @@ export class DeterministicSemanticExtractor {
       }
       pushIfValid(startIdx, endIdx, cents, curr);
     }
-    for (const m of sanitized.matchAll(/(?<![a-zA-Z-])(\d[\d,]*)(?:\.(\d+))?\s*(k|m|million|thousand)?\s*(usd|sgd|eur|gbp|aud|myr|cny|rmb|jpy|hkd|nzd|cad|chf|dollars?)\b(?![-/]\d)/gi)) {
+    for (const m of sanitized.matchAll(/(?<![a-zA-Z-\u2212\u2013])(\d[\d,]*)(?:\.(\d+))?\s*(k|m|million|thousand)?\s*(usd|sgd|eur|gbp|aud|myr|cny|rmb|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd|dollars?)\b(?![-/]\d)/gi)) {
+      const startIdx = m.index ?? 0;
+      if (hasNegativeMonetarySign(sanitized, startIdx)) continue;
       const cents = parseExactAmountToCents(m[1], m[2], m[3]);
       const curr = normalizeCurrency(m[4]);
-      pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, cents, curr);
+      pushIfValid(startIdx, startIdx + m[0].length, cents, curr);
     }
     // Parse whole-token cents amounts and reject fractional cents (e.g. "10.50 cents" must never slice "50 cents").
-    for (const m of sanitized.matchAll(/(?<![\d.-])(\d+(?:,\d{3})*)(?:\.(\d+))?\s*(?:cents?\b|¢)/gi)) {
+    for (const m of sanitized.matchAll(/(?<![\d.-\u2212\u2013])(\d+(?:,\d{3})*)(?:\.(\d+))?\s*(?:cents?\b|¢)/gi)) {
       if (m[2]) continue;
+      const startIdx = m.index ?? 0;
+      if (hasNegativeMonetarySign(sanitized, startIdx)) continue;
       const cents = parseInt(m[1].replace(/,/g, ''), 10);
       if (Number.isFinite(cents) && cents > 0) {
-        pushIfValid(m.index ?? 0, (m.index ?? 0) + m[0].length, cents, 'SGD');
+        pushIfValid(startIdx, startIdx + m[0].length, cents, 'SGD');
       }
     }
     if (/\bone dollar\b/i.test(sanitized)) rawMatches.push({ start: -1, end: -1, valueCents: 100, currency: 'SGD' });
@@ -711,7 +726,8 @@ export class DeterministicSemanticExtractor {
 
     const bankSpanRegex = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|cheque|check|giro|paynow|wire\s+transfer)\b/i;
     const cashSpanRegex = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid|petty\s+cash|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash|cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b)\b/i;
-    const totalLabelRegex = /\b(?:total(?:s|ing|led)?|in\s+total|overall|gross\s+(?:amount|expense|cost|invoice|fee))\b/i;
+    const totalLabelRegex = /\b(?:total(?:s|ing|led)?|in\s+total|overall|gross\s+(?:amount|expense|cost|invoice|fee))\b|\b(?:invoice|bill|expense|cost|fee|charge|membership|rent|purchase|sale|contract|price|quote|amount)\s+(?:is|was|came\s+to|of|amounted\s+to)\s*$/i;
+    const totalAfterRegex = /^\s*(?:,?\s*(?:of\s+which|out\s+of\s+which|towards\s+which|against\s+which)\b|in\s+total\b)/i;
 
     return rawMatches.map((item, idx) => {
       if (item.start < 0) {
@@ -732,7 +748,7 @@ export class DeterministicSemanticExtractor {
       const hasBank = bankSpanRegex.test(localSpan);
       const hasCash = cashSpanRegex.test(localSpan);
       const rail: 'BANK' | 'CASH' | undefined = hasBank && !hasCash ? 'BANK' : hasCash && !hasBank ? 'CASH' : undefined;
-      const isTotalLabel = totalLabelRegex.test(localSpan);
+      const isTotalLabel = totalLabelRegex.test(localBefore) || totalAfterRegex.test(localAfter);
       return {
         valueCents: item.valueCents,
         amount: item.valueCents / 100,
@@ -873,6 +889,10 @@ export class DeterministicSemanticExtractor {
         return !phraseStems.some(ps => openSubjectStems.some(os => os === ps || (ps.length >= 5 && os.startsWith(ps)) || (os.length >= 5 && ps.startsWith(os))));
       });
 
+      const referencesSamePriorItem = /\b(?:same|that|this|above|previous|prior|remaining|earlier|original|existing)\s+(?:[\w'-]+\s+){0,3}(?:invoice|bill|payable|receivable|balance|purchase|sale|order)\b/i.test(query);
+      const declaresSeparateObligation =
+        !referencesSamePriorItem &&
+        /\b(?:new|another|different|separate|second|additional|other|unrelated)\s+(?:[\w'-]+\s+){0,2}(?:invoice(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|bill(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|payable|receivable|order|purchase|sale|transaction|obligation|shipment|delivery|batch|contract)\b/i.test(query);
       const txMatch = query.match(/\b(tx-[a-zA-Z0-9_-]+)\b/i);
       const targetTransactionId = txMatch ? txMatch[1] : undefined;
       const hasPositiveLinkage =
@@ -885,6 +905,7 @@ export class DeterministicSemanticExtractor {
         hasOpenMatchingNature &&
         hasPositiveLinkage &&
         !hasUnrelatedExpensePurpose &&
+        !declaresSeparateObligation &&
         (!namesUnrelatedThirdParty || Boolean(targetTransactionId))
       ) {
         const targetRole = (q.includes('shareholder') || q.includes('subscriber')) ? 'shareholder' :

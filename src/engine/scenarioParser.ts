@@ -10,7 +10,7 @@ import {
 } from '../standards/singaporeStatutesKnowledge';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { classifyQuestion } from '../classification/questionClassifier';
-import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention } from '../services/transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign } from '../services/transactionUnderstandingService';
 import { extractAccountingContext, calculateAccountingDelta, commitAccountingEvent } from '../services/conversationAccountingState';
 import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingScenario } from '../services/conversationBoundary';
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
@@ -982,10 +982,10 @@ async function parseAccountingQueryCore(
       const n = String(b.nature || '').toUpperCase();
       return n === 'RECEIVABLE' || n === 'ASSET' || (!n && b.category === 'ASSET');
     });
-    const explicitlyReferencesSameClosedItem = /\b(?:same|that|this|above|previous|prior|remaining|settled)\s+(?:supplier\s+|customer\s+|client\s+|vendor\s+)?(?:invoice|bill|payable|receivable|balance|purchase|sale)\b/i.test(query);
+    const explicitlyReferencesSameClosedItem = /\b(?:same|that|this|above|previous|prior|remaining|settled|earlier|original|existing)\s+(?:[\w'-]+\s+){0,3}(?:invoice|bill|payable|receivable|balance|purchase|sale)\b/i.test(query);
     const declaresSeparateNewItem =
       !explicitlyReferencesSameClosedItem &&
-      /\b(?:new|another|separate|second|different|additional|fresh)\s+(?:supplier|vendor|customer|client|party|(?:supplier\s+|customer\s+|client\s+|vendor\s+)?(?:invoice(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|bill(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|purchase|sale|order|payable|receivable|transaction))\b/i.test(query);
+      /\b(?:new|another|separate|second|different|additional|fresh)\s+(?:(?:supplier|vendor|customer|client|party)(?!\s+(?:bank(?:\s+account)?|account|iban|swift|paynow|giro|cheque|check|payment\s+(?:method|details?|instructions?|account)|ref(?:erence)?|no\.?|num(?:ber)?|id|code|address|email|contact|details?)\b)|(?:supplier\s+|customer\s+|client\s+|vendor\s+)?(?:invoice(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|bill(?!\s+(?:ref(?:erence)?|no\.?|num(?:ber)?|id|code)\b)|purchase|sale|order|payable|receivable|transaction))\b/i.test(query);
     const referencesPayableSettlement =
       settledHasPayable &&
       /\b(?:supplier|vendor|trade\s+payable|payable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
@@ -4571,8 +4571,11 @@ async function parseAccountingQueryCore(
     if (isSettlementContinuation && nextClause) {
       equipmentClause = `${equipmentClause} ${nextClause}`;
     }
-    const match = !hasForeignCurrencyMention(equipmentClause)
-      ? equipmentClause.match(/(?<![a-zA-Z-])(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|million|thousand))?/i)
+    const rawMatch = !hasForeignCurrencyMention(equipmentClause)
+      ? equipmentClause.match(/(?<![a-zA-Z-\u2212\u2013])(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|million|thousand))?/i)
+      : null;
+    const match = rawMatch && rawMatch.index !== undefined && !hasNegativeMonetarySign(equipmentClause, rawMatch.index)
+      ? rawMatch
       : null;
     let amount = match?.[1] ? Number(match[1].replace(/,/g, '')) : undefined;
     const unit = match?.[2]?.toLowerCase();
