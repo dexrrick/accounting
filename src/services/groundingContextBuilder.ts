@@ -11,6 +11,7 @@ import type {
 import type { QuestionClassificationResult } from '../classification/questionClassifier';
 import { classifyQuestion } from '../classification/questionClassifier';
 import type { ProviderSettings } from '../types/provider';
+import type { LlmStageUsageCallback } from './aiUsage';
 import { defaultTransactionUnderstandingService, type TransactionUnderstanding } from './transactionUnderstandingService';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { getCoverageTopicsByIds, SINGAPORE_COVERAGE_REGISTRY, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
@@ -420,6 +421,7 @@ export interface OfficialDomainSearchAdapter {
 }
 
 export interface MappedFallbackOptions {
+  onLlmUsage?: LlmStageUsageCallback;
   webRetriever?: ControlledWebRetriever;
   fetchOptions?: Omit<ControlledFetchOptions, 'topicValidation'>;
   discoveryAdapter?: OfficialSourceDiscoveryAdapter;
@@ -3048,6 +3050,7 @@ export async function buildGroundedReasoningContext(
   providerOrApiKey?: ProviderSettings | string,
   retrievalOptions: MappedFallbackOptions = {}
 ): Promise<GroundedReasoningContext> {
+  const onLlmUsage = retrievalOptions.onLlmUsage;
   // 1. Inventory the exact original query before the existing interpretation
   // call. A supplied context/observation is reused without another call.
   let requestCompletenessContext = retrievalOptions.requestCompletenessContext;
@@ -3062,7 +3065,8 @@ export async function buildGroundedReasoningContext(
     } else {
       requestCompletenessContext = createRequestCompletenessContext(userInput);
       initialQuestionUnderstanding = await interpretSemanticQuestion(userInput, providerOrApiKey,
-        undefined, undefined, retrievalOptions.signal);
+        undefined, undefined, retrievalOptions.signal,
+        onLlmUsage && (usage => onLlmUsage('question_understanding', usage)));
     }
   }
   requestCompletenessContext = ensureRequestCompletenessContext(userInput, requestCompletenessContext, initialQuestionUnderstanding);
@@ -3107,7 +3111,8 @@ export async function buildGroundedReasoningContext(
     'SG',
     irasPolicy ? undefined : providerOrApiKey,
     conversationContext,
-    retrievalOptions.signal
+    retrievalOptions.signal,
+    onLlmUsage && (usage => onLlmUsage('transaction_understanding', usage))
   );
 
   // 2. Share the conflict-safe canonical routing hints with evaluation tooling.

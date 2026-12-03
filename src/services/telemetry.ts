@@ -5,6 +5,7 @@
  */
 
 import { sanitizeSemanticDiagnosticLabel } from './semanticQuestionUnderstanding';
+import type { LlmStage, LlmStageUsageCallback, LlmUsage, LlmUsageCallback } from './aiUsage';
 
 export interface RequestTelemetry {
   query: string;
@@ -20,6 +21,7 @@ export interface RequestTelemetry {
   gemini_input_tokens: number;
   gemini_output_tokens: number;
   thinking_tokens?: number;
+  llm_usage?: Array<LlmUsage & { stage: LlmStage }>;
   retry_count: number;
   timeout_count: number;
   fallback_used: boolean;
@@ -100,6 +102,7 @@ export class RequestProfiler {
   private geminiInputTokens = 0;
   private geminiOutputTokens = 0;
   private thinkingTokens = 0;
+  private llmUsage: NonNullable<RequestTelemetry['llm_usage']> = [];
   private retryCount = 0;
   private timeoutCount = 0;
   private fallbackUsed = false;
@@ -189,6 +192,14 @@ export class RequestProfiler {
     if (thinking !== undefined) this.thinkingTokens = thinking;
   }
 
+  public recordLlmUsage: LlmStageUsageCallback = (stage, usage) => {
+    this.llmUsage.push({ stage, ...usage });
+  };
+
+  public usageObserver(stage: LlmStage): LlmUsageCallback {
+    return usage => this.recordLlmUsage(stage, usage);
+  }
+
   public recordGeminiCall(metrics: {
     durationMs: number;
     inputTokens?: number;
@@ -237,6 +248,7 @@ export class RequestProfiler {
       gemini_input_tokens: this.geminiInputTokens,
       gemini_output_tokens: this.geminiOutputTokens,
       thinking_tokens: this.thinkingTokens,
+      ...(this.llmUsage.length ? { llm_usage: [...this.llmUsage] } : {}),
       retry_count: this.retryCount,
       timeout_count: this.timeoutCount,
       fallback_used: this.fallbackUsed,

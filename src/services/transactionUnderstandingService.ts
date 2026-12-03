@@ -28,6 +28,7 @@ import type {
 import { startsNewAccountingScenario } from './conversationBoundary';
 import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { executeStructuredLlmCall } from './aiTransport';
+import type { LlmUsageCallback } from './aiUsage';
 import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { removeNegatedJournalDirectives } from '../utils/journalRequestIntent';
@@ -1784,7 +1785,8 @@ export class AISemanticExtractor {
     _functionalCurrency: string = 'SGD',
     _jurisdiction: string = 'SG',
     conversationContext?: ConversationAccountingContext,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onUsage?: LlmUsageCallback
   ): Promise<any> {
     let contextPrompt = '';
     if (
@@ -1810,6 +1812,7 @@ export class AISemanticExtractor {
       {
         jsonMode: true,
         temperature: 0.1,
+        onUsage,
         ...(signal ? { signal, timeoutMs: getRequestTimeoutMs(signal, 45_000) } : {})
       }
     );
@@ -1879,7 +1882,8 @@ export class TransactionUnderstandingService {
     jurisdiction: string = 'SG',
     providerOrApiKey?: ProviderSettings | string,
     conversationContext?: ConversationAccountingContext,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onUsage?: LlmUsageCallback
   ): Promise<TransactionUnderstanding> {
     const hasProvider = Boolean(
       (typeof providerOrApiKey === 'string' && providerOrApiKey.trim().length > 10) ||
@@ -1892,7 +1896,7 @@ export class TransactionUnderstandingService {
 
     if (hasProvider) {
       try {
-        const rawAi = await this.aiExtractor.extract(query, providerOrApiKey, functionalCurrency, jurisdiction, conversationContext, signal);
+        const rawAi = await this.aiExtractor.extract(query, providerOrApiKey, functionalCurrency, jurisdiction, conversationContext, signal, onUsage);
         const validation = validateAndNormalizeUnderstanding(rawAi, jurisdiction, 'ai', conversationContext, query);
         if (validation.isValid) {
           return validation.normalizedUnderstanding;

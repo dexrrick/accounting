@@ -7,6 +7,7 @@ import { defaultSourceVersioningManager } from '../standards/sourceVersioning';
 import { classifyQuestion } from '../classification/questionClassifier';
 import { buildGroundedReasoningContext, type GroundedReasoningContext } from './groundingContextBuilder';
 import { executeStructuredLlmCall } from './aiTransport';
+import type { LlmUsageCallback } from './aiUsage';
 import { getRequestTimeoutMs } from './requestDeadline';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { createRequestCompletenessContext } from './requestCompleteness';
@@ -479,6 +480,7 @@ const ADVISORY_SYSTEM = `You are a professional Singapore accounting and statuto
 export interface AiFirstAdvisoryDependencies {
   buildContext?: typeof buildGroundedReasoningContext;
   call?: typeof executeStructuredLlmCall;
+  onUsage?: LlmUsageCallback;
   onGroundedContext?: (context: GroundedReasoningContext) => void;
   signal?: AbortSignal;
 }
@@ -516,6 +518,7 @@ export async function generateAiFirstAdvisory(
   const raw = await call(userContext, ADVISORY_SYSTEM, provider, {
     jsonMode: true,
     temperature: 0.2,
+    ...(dependencies.onUsage ? { onUsage: dependencies.onUsage } : {}),
     timeoutMs: dependencies.signal ? getRequestTimeoutMs(dependencies.signal, 45_000) : 45_000,
     signal: dependencies.signal,
     model: typeof provider === 'object'

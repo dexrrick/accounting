@@ -18,6 +18,7 @@ import type { IrasApplicationConclusion } from '../engine/irasApplicationEvaluat
 import { validateJournalGroups } from '../verification/journalIntegrity';
 import { renderIrasEvidenceResponse } from './irasEvidencePolicy';
 import { executeStructuredLlmCall } from './aiTransport';
+import type { LlmStageUsageCallback } from './aiUsage';
 import { getRequestTimeoutMs } from './requestDeadline';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { buildAdvisoryConversation, classifyAdvisoryFailure, estimateAdvisoryTokens, hasConfiguredProvider, normalizeAdvisoryText } from './aiFirstAdvisory';
@@ -76,6 +77,7 @@ export interface GroundedSynthesisResult {
 
 export interface GroundedSynthesisDependencies {
   call?: typeof executeStructuredLlmCall;
+  onLlmUsage?: LlmStageUsageCallback;
   signal?: AbortSignal;
 }
 
@@ -1805,11 +1807,13 @@ async function callForJson(
   prompt: string,
   system: string,
   provider: ProviderSettings | string,
-  stage: string,
+  stage: 'generation' | 'support verification',
   dependencies: GroundedSynthesisDependencies,
   diagnostics: ProviderCallDiagnostics
 ): Promise<Record<string, unknown>> {
   const call = dependencies.call || executeStructuredLlmCall;
+  const onLlmUsage = dependencies.onLlmUsage;
+  const usageStage = stage === 'generation' ? 'grounded_synthesis' : 'claim_verification';
   if (estimateAdvisoryTokens(prompt) + estimateAdvisoryTokens(system) > SYNTHESIS_CONTEXT_TOKEN_BUDGET) {
     throw new Error('The complete question and relevant context exceed the advisory context budget.');
   }
@@ -1820,6 +1824,7 @@ async function callForJson(
   try {
     raw = await call(prompt, system, provider, {
       jsonMode: true, temperature: 0.2, model: providerModel(provider), signal: dependencies.signal,
+      ...(onLlmUsage ? { onUsage: usage => onLlmUsage(usageStage, usage) } : {}),
       timeoutMs: dependencies.signal ? getRequestTimeoutMs(dependencies.signal, 45_000) : 45_000
     });
   } catch (error) {

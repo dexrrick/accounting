@@ -1,5 +1,5 @@
 import type { AccountingStandard, AccountingScenarioState, ChatMessage } from '../types/accounting';
-import type { AzureConfig, OpenAIConfig } from '../types/provider';
+import { DEFAULT_PROVIDER_SETTINGS, type AzureConfig, type OpenAIConfig } from '../types/provider';
 import type { GeminiResponse } from './geminiService';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { classifyQuestion } from '../classification/questionClassifier';
@@ -10,6 +10,7 @@ import {
   type GroundedReasoningContext
 } from './groundingContextBuilder';
 import { RequestProfiler } from './telemetry';
+import { readLlmUsage } from './aiUsage';
 import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
 
 /**
@@ -121,7 +122,8 @@ export async function callAzureOpenAI(
   chatHistory: ChatMessage[] = [],
   groundedContext?: GroundedReasoningContext,
   deterministicScenario?: AccountingScenarioState | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  existingProfiler?: RequestProfiler
 ): Promise<GeminiResponse> {
   const endpoint = normalizeAzureEndpoint(azureConfig.endpoint);
   if (!endpoint) {
@@ -135,9 +137,12 @@ export async function callAzureOpenAI(
   }
 
   const deployment = azureConfig.deploymentName.trim();
-  const profiler = new RequestProfiler(userInput, `azure-${deployment}`);
+  const profiler = existingProfiler || new RequestProfiler(userInput, `azure-${deployment}`);
   const tGround0 = Date.now();
-  const context = groundedContext || await buildGroundedReasoningContext(userInput, currentScenario, undefined, { activeProvider: 'azure', azure: azureConfig } as any);
+  const context = groundedContext || await buildGroundedReasoningContext(
+    userInput, currentScenario, undefined, { ...DEFAULT_PROVIDER_SETTINGS, activeProvider: 'azure', azure: azureConfig },
+    { onLlmUsage: profiler.recordLlmUsage }
+  );
   const apiVersion = (azureConfig.apiVersion || '2024-08-01-preview').trim();
   const url = `${endpoint}/openai/deployments/${encodeURIComponent(deployment)}/chat/completions?api-version=${encodeURIComponent(apiVersion)}`;
 
@@ -206,8 +211,10 @@ export async function callAzureOpenAI(
   let data;
   try { data = await res.json(); }
   finally { cleanupRequest(); }
-  if (data?.usage) {
-    profiler.setTokenCounts(data.usage.prompt_tokens || 0, data.usage.completion_tokens || 0);
+  const usage = readLlmUsage('azure', data?.usage);
+  if (usage) {
+    profiler.recordLlmUsage('accounting_response', usage);
+    profiler.setTokenCounts(usage.inputTokens ?? 0, usage.outputTokens ?? 0, usage.thinkingTokens);
   }
 
   const rawJsonText = data?.choices?.[0]?.message?.content;
@@ -215,7 +222,7 @@ export async function callAzureOpenAI(
   const result = parseAccountingAIResponse(rawJsonText, currentScenario, userInput, context, deterministicScenario, standard);
   profiler.recordStage('assembly', Date.now() - tPost0);
 
-  profiler.logSummary();
+  if (!existingProfiler) profiler.logSummary();
   return result;
 }
 
@@ -227,16 +234,20 @@ export async function callStandardOpenAI(
   chatHistory: ChatMessage[] = [],
   groundedContext?: GroundedReasoningContext,
   deterministicScenario?: AccountingScenarioState | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  existingProfiler?: RequestProfiler
 ): Promise<GeminiResponse> {
   if (!openaiConfig.apiKey || openaiConfig.apiKey.trim().length < 10) {
     throw new Error('Valid OpenAI API Key is required. Please configure in Settings.');
   }
 
   const model = openaiConfig.model || 'gpt-4o';
-  const profiler = new RequestProfiler(userInput, `openai-${model}`);
+  const profiler = existingProfiler || new RequestProfiler(userInput, `openai-${model}`);
   const tGround0 = Date.now();
-  const context = groundedContext || await buildGroundedReasoningContext(userInput, currentScenario, undefined, { activeProvider: 'openai', openai: openaiConfig } as any);
+  const context = groundedContext || await buildGroundedReasoningContext(
+    userInput, currentScenario, undefined, { ...DEFAULT_PROVIDER_SETTINGS, activeProvider: 'openai', openai: openaiConfig },
+    { onLlmUsage: profiler.recordLlmUsage }
+  );
   const url = 'https://api.openai.com/v1/chat/completions';
   const messages = buildAccountingMessages(userInput, currentScenario, standard, chatHistory, context);
   profiler.recordStage('grounding', Date.now() - tGround0);
@@ -300,8 +311,10 @@ export async function callStandardOpenAI(
   let data;
   try { data = await res.json(); }
   finally { cleanupRequest(); }
-  if (data?.usage) {
-    profiler.setTokenCounts(data.usage.prompt_tokens || 0, data.usage.completion_tokens || 0);
+  const usage = readLlmUsage('openai', data?.usage);
+  if (usage) {
+    profiler.recordLlmUsage('accounting_response', usage);
+    profiler.setTokenCounts(usage.inputTokens ?? 0, usage.outputTokens ?? 0, usage.thinkingTokens);
   }
 
   const rawJsonText = data?.choices?.[0]?.message?.content;
@@ -309,6 +322,6 @@ export async function callStandardOpenAI(
   const result = parseAccountingAIResponse(rawJsonText, currentScenario, userInput, context, deterministicScenario, standard);
   profiler.recordStage('assembly', Date.now() - tPost0);
 
-  profiler.logSummary();
+  if (!existingProfiler) profiler.logSummary();
   return result;
 }

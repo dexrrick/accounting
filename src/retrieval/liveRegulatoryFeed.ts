@@ -151,18 +151,6 @@ export interface MasPackageComparisonReceipt {
   retrievedAt?: string;
 }
 
-/**
- * Official government and regulatory endpoints registry.
- */
-export const OFFICIAL_SOURCE_ENDPOINTS = {
-  AGC_SSO: 'https://sso.agc.gov.sg',
-  IRAS: 'https://www.iras.gov.sg',
-  ACRA: 'https://www.acra.gov.sg',
-  MOM: 'https://www.mom.gov.sg',
-  CPF: 'https://www.cpf.gov.sg',
-  ECB_FRANKFURTER: 'https://api.frankfurter.dev'
-} as const;
-
 function packageClone(pkg: RegulatoryUpdatePackage): RegulatoryUpdatePackage {
   return structuredClone(pkg);
 }
