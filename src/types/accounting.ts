@@ -140,6 +140,7 @@ export interface JournalEntryGroup {
   id: string;
   transactionId?: string;
   targetTransactionId?: string;
+  documentReference?: string;
   isHypothetical?: boolean;
   eventDate: string;
   title: string;

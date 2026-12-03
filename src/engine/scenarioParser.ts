@@ -11,7 +11,7 @@ import {
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { classifyQuestion } from '../classification/questionClassifier';
 import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
-import { detectObligationIdentity } from '../services/obligationIdentity';
+import { detectObligationIdentity, extractObligationReference } from '../services/obligationIdentity';
 import { extractAccountingContext, calculateAccountingDelta, commitAccountingEvent } from '../services/conversationAccountingState';
 import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingScenario } from '../services/conversationBoundary';
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
@@ -23,6 +23,7 @@ import type { SemanticQuestionUnderstanding } from '../services/semanticQuestion
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
 import { formatFxRateEquation } from '../utils/fxRatePresentation';
 import { isForeignEquityInvestmentQuery } from '../utils/foreignEquityFxRecognition';
+import { hasPartialTaxExemptionAcronym } from '../retrieval/queryTopicResolver';
 /**
  * Detects whether a query matches a Singapore statutory inquiry pattern.
  */
@@ -36,7 +37,8 @@ export function isStatutoryInquiry(query: string): boolean {
     q.includes('ordinary wage') ||
     q.includes('aw ceiling') ||
     q.includes('skills development levy') ||
-    /\b(?:sdl|sute|pte|eis)\b/i.test(q) ||
+    /\b(?:sdl|sute|eis)\b/i.test(q) ||
+    hasPartialTaxExemptionAcronym(q) ||
     q.includes('cpf rate') ||
     q.includes('cpf contribution') ||
     q.includes('senior worker') ||
@@ -744,6 +746,27 @@ export async function parseAccountingQuery(
       ]
     };
   }
+  const documentReference = extractObligationReference(parsed.rawQuery || query);
+  if (documentReference && parsed.isComplete && parsed.directGroups) {
+    const recognitions = parsed.directGroups.filter(group => !group.targetTransactionId && group.lines.some(line =>
+      (line.accountName === 'Trade Payables' && line.credit > 0) ||
+      (line.accountName === 'Trade Receivables' && line.debit > 0)
+    ));
+    if (recognitions.length === 1 && !recognitions[0].documentReference) {
+      const recognition = recognitions[0];
+      const markRecognitionEvent = (events: AccountingScenarioState['actualEvents']) => events?.map(event =>
+        event.id === recognition.id
+          ? { ...event, metadata: { ...event.metadata, documentReference } }
+          : event
+      );
+      return {
+        ...parsed,
+        directGroups: parsed.directGroups.map(group => group === recognition ? { ...group, documentReference } : group),
+        actualEvents: markRecognitionEvent(parsed.actualEvents),
+        accountingEvents: markRecognitionEvent(parsed.accountingEvents)
+      };
+    }
+  }
   return parsed;
 }
 
@@ -984,6 +1007,9 @@ async function parseAccountingQueryCore(
       return n === 'RECEIVABLE' || n === 'ASSET' || (!n && b.category === 'ASSET');
     });
     const obligationIdentity = detectObligationIdentity(query);
+    const documentReference = extractObligationReference(query);
+    const namesSettledDocument = Boolean(documentReference &&
+      settledBalances.some(balance => balance.documentReference === documentReference));
     const describesNewRecognition = !obligationIdentity.referencesSameClosedOrPriorItem &&
       /\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
     const referencesPayableSettlement =
@@ -997,11 +1023,13 @@ async function parseAccountingQueryCore(
       !/\b(?:supplier|vendor|payable)\b/i.test(query) &&
       !describesNewRecognition;
     if (
-      (openBalances.length === 0 || obligationIdentity.referencesClosedObligation) &&
       settledBalances.length > 0 &&
       hasAffirmativeCompletedSettlement(query) &&
-      (!obligationIdentity.declaresSeparateNewObligation || obligationIdentity.referencesSameClosedOrPriorItem) &&
-      (referencesPayableSettlement || referencesReceivableSettlement)
+      (namesSettledDocument || (
+        (openBalances.length === 0 || obligationIdentity.referencesClosedObligation) &&
+        (!obligationIdentity.declaresSeparateNewObligation || obligationIdentity.referencesSameClosedOrPriorItem) &&
+        (referencesPayableSettlement || referencesReceivableSettlement)
+      ))
     ) {
       const priorCommitted = currentScenario.committedDirectGroups?.length
         ? currentScenario.committedDirectGroups

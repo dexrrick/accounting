@@ -388,24 +388,29 @@ export function extractAccountingContext(
   if (currentScenario?.actualEvents && currentScenario.actualEvents.length > 0) {
     actualEvents = currentScenario.actualEvents.filter(e => !e.isHypothetical);
   } else if (priorJournals.length > 0) {
-    const documentReference = priorJournals.length === 1
+    const recognitions = priorJournals.filter(group => !group.targetTransactionId &&
+      !/\bsettle(?:ment|d)?\b/i.test(group.title));
+    const legacyDocumentReference = recognitions.length === 1
       ? extractObligationReference(currentScenario?.rawQuery || '')
       : undefined;
-    actualEvents = priorJournals.map((grp, idx) => ({
-      id: grp.id || `evt-init-${idx + 1}`,
-      transactionId: grp.transactionId || grp.id || `tx-init-${idx + 1}`,
-      targetTransactionId: grp.targetTransactionId,
-      type: (Boolean(grp.targetTransactionId) || (grp.title && grp.title.toLowerCase().includes('settle'))) ? 'settlement' : 'initial_transaction',
-      description: grp.title || 'Initial transaction',
-      amount: grp.totalDebit,
-      currency: currentScenario?.transactionCurrency || currentScenario?.functionalCurrency || 'SGD',
-      affectedAccounts: grp.lines.map(l => l.accountName),
-      journalLines: grp.lines,
-      ...(documentReference ? { metadata: { documentReference } } : {}),
-      isHypothetical: false,
-      timestamp: grp.eventDate,
-      eventDate: grp.eventDate
-    }));
+    actualEvents = priorJournals.map((grp, idx) => {
+      const documentReference = grp.documentReference ?? (grp === recognitions[0] ? legacyDocumentReference : undefined);
+      return {
+        id: grp.id || `evt-init-${idx + 1}`,
+        transactionId: grp.transactionId || grp.id || `tx-init-${idx + 1}`,
+        targetTransactionId: grp.targetTransactionId,
+        type: (Boolean(grp.targetTransactionId) || (grp.title && grp.title.toLowerCase().includes('settle'))) ? 'settlement' : 'initial_transaction',
+        description: grp.title || 'Initial transaction',
+        amount: grp.totalDebit,
+        currency: currentScenario?.transactionCurrency || currentScenario?.functionalCurrency || 'SGD',
+        affectedAccounts: grp.lines.map(l => l.accountName),
+        journalLines: grp.lines,
+        ...(documentReference ? { metadata: { documentReference } } : {}),
+        isHypothetical: false,
+        timestamp: grp.eventDate,
+        eventDate: grp.eventDate
+      };
+    });
   }
 
   // Replay actual events to derive deterministic balances and equity

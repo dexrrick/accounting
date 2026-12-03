@@ -36,6 +36,9 @@ export function detectObligationIdentity(query: string): {
 
 /** An explicit source-document identifier, rather than a description of its amount. */
 export function extractObligationReference(text: string): string | undefined {
-  return /\b(?:invoice|bill)\s*(?:(?:ref(?:erence)?|no\.?|number|id|code)\s*[:#-]?\s*|#\s*)?([a-z0-9-]*\d[a-z0-9-]*)\b/i
-    .exec(text)?.[1].toUpperCase();
+  const labelled = /\b(?:invoice|bill)(?:\s+(?:ref(?:erence)?|no\.?|number|id|code)\s*[:#-]?|\s*#)\s*([a-z0-9-]*\d[a-z0-9-]*)(?![\w/-]|[.,]\d)/i.exec(text);
+  if (labelled) return labelled[1].toUpperCase();
+
+  const bare = /\b(?:invoice|bill)\s+((?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]+)(?![\w/-]|[.,]\d)/i.exec(text);
+  return bare?.[1].toUpperCase();
 }

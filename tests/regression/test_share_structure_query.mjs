@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { answerShareStructureQuery } from '../../src/engine/shareTransferQuery.ts';
+import { processAccountingQuery } from '../../src/services/geminiService.ts';
 
 const answer = answerShareStructureQuery("company A holds 49%, 500 units of company B's share; company A holds 100% 1000 units of company C's share; company A trade company 500 units of company C's share for 300 units of company B's share for a total of 75% control company B");
 assert.ok(answer);
@@ -37,11 +38,13 @@ assert.equal(nonFixture.messageText.includes('500 ÷ 49%'), false, 'Must not har
 assert.equal(nonFixture.messageText.includes('800 units'), false, 'Must not hardcode 800 units');
 assert.equal(nonFixture.scenarioState.shareTransferAnalysis.notes.some(n => n.includes('Stated 49% control conflicts')), true);
 assert.equal(nonFixture.scenarioState.shareTransferAnalysis.notes.some(n => n.includes('Stated 75%')), false);
+const reconciledExchange = answerShareStructureQuery(nonFixture.scenarioState.rawQuery.replace('49% control', '47.5% control'));
+assert.ok(reconciledExchange?.scenarioState.isComplete);
 
 // R3-F11a: Follow-up trade recomputes afterPercent from established total issued shares instead of reusing stale percentages
 const nonFixtureFollowUp = answerShareStructureQuery(
   "company A then trade 50 units of company C's share for 25 units of company B's share",
-  nonFixture.scenarioState
+  reconciledExchange.scenarioState
 );
 assert.ok(nonFixtureFollowUp);
 assert.match(nonFixtureFollowUp.messageText, /Follow-up Applied/);
@@ -89,7 +92,7 @@ assert.equal(
 // R4-F11b: Follow-up acquisition pushing Company B ownership above 100% (1,475 / 1,000 = 147.5%) must fail closed
 const over100FollowUp = answerShareStructureQuery(
   "company A then trade 50 units of company C's share for 1000 units of company B's share",
-  nonFixture.scenarioState
+  reconciledExchange.scenarioState
 );
 assert.ok(over100FollowUp);
 assert.equal(over100FollowUp.scenarioState.isComplete, false, 'R4-F11b: >100% follow-up share acquisition must fail closed');
@@ -118,7 +121,7 @@ assert.equal(impossibleZeroPct.scenarioState.missingFields.some(f => f.fieldKey 
 
 // R5-F11c: Follow-up ceiling honors established issuer total from another holder's row
 const crossHolderIssuerState = {
-  ...nonFixture.scenarioState,
+  ...reconciledExchange.scenarioState,
   shareTransferAnalysis: {
     eventSummary: 'Multi-holder group structure',
     rows: [
@@ -147,7 +150,7 @@ assert.equal(inconsistentIssuerInitial.scenarioState.missingFields.some(f => f.f
 
 // R6-F11b: Follow-up trade against prior rows with conflicting issuer denominators must also fail closed
 const conflictingIssuerFollowUpState = {
-  ...nonFixture.scenarioState,
+  ...reconciledExchange.scenarioState,
   shareTransferAnalysis: {
     eventSummary: 'Conflicting issuer totals',
     rows: [
@@ -189,12 +192,12 @@ assert.deepEqual(retriedTrade.scenarioState.missingFields, []);
 assert.deepEqual(retriedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [500, 110]);
 
 const projectedTrade = answerShareStructureQuery(
-  "What if Company A trade 50 units of Company C's shares for 25 units of Company B's shares?",
-  nonFixture.scenarioState
+  "What if Company A trades 50 units of Company C's shares for 25 units of Company B's shares?",
+  reconciledExchange.scenarioState
 );
 assert.ok(projectedTrade);
 assert.match(projectedTrade.messageText, /110 Company C shares and 500 Company B shares/);
-assert.equal(projectedTrade.scenarioState, nonFixture.scenarioState);
+assert.equal(projectedTrade.scenarioState, reconciledExchange.scenarioState);
 const postedTrade = answerShareStructureQuery(validFollowUp, projectedTrade.scenarioState);
 assert.deepEqual(postedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [500, 110]);
 
@@ -205,5 +208,16 @@ const restatedTrade = answerShareStructureQuery(
 assert.ok(restatedTrade);
 assert.equal(restatedTrade.scenarioState.isComplete, true);
 assert.deepEqual(restatedTrade.scenarioState.shareTransferAnalysis.rows.map(row => row.afterShares), [675, 260]);
+
+assert.equal(nonFixture.scenarioState.isComplete, false);
+assert.equal(nonFixture.scenarioState.missingFields[0]?.fieldKey, 'targetControlPercent');
+for (const prior of [nonFixture.scenarioState, { ...nonFixture.scenarioState, missingFields: [] }]) {
+  const before = structuredClone(prior.shareTransferAnalysis.rows);
+  const blockedTrade = await processAccountingQuery(validFollowUp, prior, 'SFRS_I', undefined, undefined, [],
+    { journal: false, statutory: false, shareStructure: true });
+  assert.equal(blockedTrade.scenarioState.isComplete, false);
+  assert.deepEqual(blockedTrade.scenarioState.shareTransferAnalysis.rows, before);
+  assert.match(blockedTrade.messageText, /requested control percentage disagree/);
+}
 
 console.log('PASS | Share-structure query calculates holdings and flags contradictory control percentage');

@@ -584,7 +584,7 @@ export function startsNewAccountingScenario(
     if (
       referencesSameClosedOrPriorItem && !declaresSeparateNewObligation &&
       /\b(?:paid|received|settled|collected|remitted|transferred)\b/i.test(settlementLead) &&
-      /\b(?:for|covering|relating\s+to)\s+(?:the\s+)?(?:goods|products|services|inventory|equipment)\s+(?:(?:that|which)\s+)?(?:(?:we|they|the\s+company)\s+)?$/i.test(settlementLead)
+      /\b(?:for|covering|relating\s+to)\s+(?:the|those)\s+(?:[\p{L}'’-]+\s+){1,3}(?:(?:that|which)\s+)?(?:(?:we|they|the\s+company)\s+)?$/iu.test(settlementLead)
     ) return false;
   }
   // "$2,000" begins with a non-word character, so it cannot have a word

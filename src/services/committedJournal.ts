@@ -12,11 +12,14 @@ import {
 import { extractAccountingContext } from './conversationAccountingState';
 import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { defaultTransactionUnderstandingService } from './transactionUnderstandingService';
+import { resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
 
 export interface JournalValidationContext {
   rawQuery?: string;
   evidenceTexts?: string[];
   hasPriorContextAmount?: boolean;
+  /** The active scenario when it is distinct from the last committed journal. */
+  clarificationScenario?: AccountingScenarioState | null;
 }
 
 /** Returns true when a scenario carries verified positive numeric evidence from an attached image. */
@@ -55,6 +58,43 @@ function hasCumulativeGroupContinuation(
   return priorGroups.every(g => Boolean(g.id && candidateIds.has(g.id)));
 }
 
+function needsBasicClarificationProof(
+  prior: AccountingScenarioState | null | undefined,
+  candidate: AccountingScenarioState
+): boolean {
+  return prior?.scenarioType === 'BASIC_BOOKKEEPING' && !prior.isComplete &&
+    candidate.scenarioType === 'BASIC_BOOKKEEPING' && candidate.isComplete &&
+    Boolean(prior.missingFields?.some(field => ['recognitionDate', 'settlementDate', 'paymentMethod'].includes(field.fieldKey)));
+}
+
+function hasResolvedBasicClarification(
+  prior: AccountingScenarioState | null | undefined,
+  candidate: AccountingScenarioState,
+  query: string
+): boolean {
+  if (!prior || !needsBasicClarificationProof(prior, candidate) || candidate.authorityStatus !== 'DETERMINISTIC' ||
+      !hasVerifiedPriorMonetaryFacts(prior) || startsNewAccountingScenario(query, prior)) {
+    return false;
+  }
+
+  // Reconstruct the narrowly scoped engine reply. A prior amount is admissible
+  // only if the completed journal matches the facts the resolver retained.
+  const resolved = resolveBasicOwnerDrawingsFollowUp(query, prior);
+  if (!resolved?.isComplete || resolved.rawQuery !== candidate.rawQuery || resolved.amount !== candidate.amount ||
+      resolved.functionalCurrency !== candidate.functionalCurrency || resolved.transactionCurrency !== candidate.transactionCurrency) return false;
+  const groups = candidate.directGroups || [];
+  const expectedGroups = resolved.directGroups || [];
+  return groups.length > 0 && groups.length === expectedGroups.length &&
+    groups.every((group, index) => {
+      const expected = expectedGroups[index];
+      return group.eventDate === expected.eventDate && group.lines.length === expected.lines.length &&
+        group.lines.every((line, lineIndex) => {
+          const expectedLine = expected.lines[lineIndex];
+          return line.accountCode === expectedLine.accountCode && line.debit === expectedLine.debit && line.credit === expectedLine.credit;
+        });
+    });
+}
+
 /**
  * Returns true only when `prior` exists, carries verified monetary facts,
  * and `candidate` is explicitly linked to or semantically continues the same
@@ -74,6 +114,9 @@ export function hasSameTransactionPriorMonetaryEvidence(
   if (reference && reference !== extractObligationReference(prior.rawQuery || '') &&
       !extractAccountingContext(prior).outstandingBalances.some(balance => balance.documentReference === reference)) {
     return false;
+  }
+  if (needsBasicClarificationProof(prior, candidate)) {
+    return hasResolvedBasicClarification(prior, candidate, effectiveQuery);
   }
 
   // Conflicting explicit transactionIds are strictly separate transactions.
@@ -206,7 +249,8 @@ export function updateCommittedJournalScenario(
     (!resetPrevious && hasVerifiedImageMonetaryEvidence(priorScenario) && sameTransactionPrior);
   const hasPriorContextAmount = Boolean(
     validationContext?.hasPriorContextAmount ||
-    sameTransactionPrior
+    sameTransactionPrior ||
+    (!resetPrevious && hasResolvedBasicClarification(validationContext?.clarificationScenario, candidate, effectiveRawQuery))
   );
   const allowContextEvidenceTexts = !resetPrevious && (!priorScenario || sameTransactionPrior);
   const integrity = validateJournalGroups(groups, {

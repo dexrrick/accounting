@@ -76,6 +76,10 @@ export interface ExtractedDateCandidate {
 }
 
 const MONTH_NAMES_SOURCE = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const BARE_DATE_REPLY_REGEX = new RegExp(
+  `^(?:(?:on|as\\s+of|it\\s+was)\\s+)?(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?(?:${MONTH_NAMES_SOURCE})\\s+\\d{4}|(?:${MONTH_NAMES_SOURCE})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4})$`,
+  'i'
+);
 const NEGATED_DATE_PHRASE_REGEX = new RegExp(
   `\\b(?:(?:was|were|is|are)\\s+not|(?:wasn't|weren't|isn't|aren't)|not|instead\\s+of|rather\\s+than)\\s+(?:on\\s+)?(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?(?:${MONTH_NAMES_SOURCE})\\s+\\d{4}|(?:${MONTH_NAMES_SOURCE})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4})\\b`,
   'gi'
@@ -154,6 +158,7 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   }
   if (/\b(?:recognition|transaction)\s+date\b/i.test(clause)) return 'RECOGNITION';
   if (/\b(?:payment|settlement)\s+date\b/i.test(clause)) return 'SETTLEMENT';
+  if (/\b(?:sale|purchase)\s+(?:was|took\s+place|occurred)\s+(?:on|as\s+of)\s*$/i.test(beforeInClause)) return 'RECOGNITION';
   const hasRecVerb = /\b(?:bought|buy|buys|purchased|purchase|sold|sell|sells|delivered|credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit)\b/i.test(clause);
   const hasSetVerb = /\b(?:paid|pay|pays|settled|settle|remitted|remit|received|receive|collected|collect)\b/i.test(clause);
   if (hasSetVerb && !hasRecVerb) return 'SETTLEMENT';
@@ -319,7 +324,7 @@ function hasCompletedImmediateSettlement(query: string): boolean {
   return COMPLETED_PAYMENT_OR_RECEIPT_VERB_REGEX.test(query);
 }
 
-const SGD_AMOUNT_CAPTURE_SOURCE = '(?<![a-zA-Z-\\u2212\\u2013])(?:SGD\\s*|S\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
+const SGD_AMOUNT_CAPTURE_SOURCE = '(?<![a-zA-Z-\\u2212\\u2013])(?:SGD\\s*|S(?:GD?)?\\$\\s*|\\$\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:\\s*(k|m|thousand|million))?(?![\\d]|,\\d|\\.\\d|[a-zA-Z]|[-/]\\d)';
 
 function parseMatchedSgdCents(whole?: string, frac?: string, unit?: string): bigint | undefined {
   if (!whole) return undefined;
@@ -1033,6 +1038,7 @@ const MONTH_AND_DAY_TOKENS = new Set([
   'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday',
   'thursday', 'friday', 'saturday', 'sunday'
 ]);
+const PAYROLL_PERIOD_QUALIFIER_REGEX = /^(?:already|cover(?:s|ed|ing)?|includ(?:e|es|ed|ing)|exclud(?:e|es|ed|ing)|relat(?:e|es|ed|ing)|overtime|bonus|allowance|arrears)$/i;
 
 const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
   'staff', 'employees', 'workers', 'team', 'crew', 'directors', 'management',
@@ -1090,7 +1096,8 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
         secondLower &&
         (secondLower.length >= 2 || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
         !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(secondLower) &&
-        !MONTH_AND_DAY_TOKENS.has(secondLower)
+        !MONTH_AND_DAY_TOKENS.has(secondLower) &&
+        !PAYROLL_PERIOD_QUALIFIER_REGEX.test(secondLower)
       );
       if (!hasFollowingPersonalName) continue;
     }
@@ -4274,13 +4281,18 @@ export function resolveBasicOwnerDrawingsFollowUp(
       // transaction. Require a statement of the revised amount itself.
       const amountMention = amendedAmounts[0];
       const amountPrefix = amountMention ? targetText.slice(0, targetText.lastIndexOf(amountMention.raw)) : '';
-      const amountLabel = /\b(?:amount|total|price|cost|value)\s+(?:actually\s+)?(?:is|was|equals?|should\s+be|should\s+have\s+been|to)\s*$/i;
+      const amountLabel = /\b(?:amount|total|price|cost|value|sale|purchase)\s+(?:actually\s+)?(?:is|was|equals?|should\s+be|should\s+have\s+been|to)\s*$/i;
       const bareCorrection = /^\s*(?:actually|correction|i\s+mean)[\s,:-]*(?:(?:it\s+(?:was|is)\s+)?)$/i;
       const amountSuffix = amountMention
         ? targetText.slice(targetText.lastIndexOf(amountMention.raw) + amountMention.raw.length).trim()
         : '';
+      // A contrast can leave a delimiter after the superseded amount is removed.
+      const replacementSuffix = amountSuffix.replace(/[,.!?\s]+$/, '');
+      const hasOnlyReplacementDate = Boolean(
+        uniqueDate && /^(?:on|as\s+of)\s+/i.test(replacementSuffix) && BARE_DATE_REPLY_REGEX.test(replacementSuffix)
+      );
       const affirmsReplacement = (amountLabel.test(amountPrefix) || bareCorrection.test(amountPrefix)) &&
-        /^[.!?]*$/.test(amountSuffix);
+        (!replacementSuffix || hasOnlyReplacementDate);
       const canAmendAmount =
         currentScenario.directGroups!.length === 1 &&
         currentScenario.directGroups![0].lines.length === 2 &&
@@ -4495,8 +4507,9 @@ export function resolveBasicOwnerDrawingsFollowUp(
 
   // paymentMethod follow-up
   if (missingKeys.has('paymentMethod')) {
-    const isCash = /^(?:(?:paid\s+)?in\s+cash|(?:with|by)\s+cash|cash|from\s+petty\s+cash|physical\s+cash)$/i.test(answer);
-    const isBank = /^(?:(?:paid\s+)?(?:by|via|through)\s+(?:a\s+)?bank(?:\s+transfer)?|bank\s+transfer|bank|from\s+(?:the\s+|our\s+)?bank(?:\s+account)?|(?:the\s+|our\s+)?bank(?:\s+account)?|from\s+bank|(?:by|via)\s+cheque|(?:by|via)\s+check|(?:via|by)\s+giro|(?:via|by)\s+paynow|by\s+wire|wire\s+transfer)$/i.test(answer);
+    const methodAnswer = answer.replace(/^(?:(?:it\s+was|we)\s+)?paid\s+/i, '');
+    const isCash = /^(?:in\s+cash|(?:with|by)\s+cash|cash|from\s+petty\s+cash|physical\s+cash)$/i.test(methodAnswer);
+    const isBank = /^(?:(?:by|via|through)\s+(?:a\s+)?bank(?:\s+transfer)?|bank\s+transfer|bank|(?:from\s+)?(?:(?:the|our)\s+)?(?:business\s+)?bank(?:\s+account)?|(?:by|via)\s+(?:cheque|check|giro|paynow)|by\s+wire|wire\s+transfer)$/i.test(methodAnswer);
     const isCredit = /^(?:on\s+credit|on\s+account|credit)$/i.test(answer);
 
     const hasPayrollOrCpfTerms = /\b(?:CPF|payroll|salar(?:y|ies)|wages?)\b/i.test(original);
@@ -4510,6 +4523,7 @@ export function resolveBasicOwnerDrawingsFollowUp(
     else if (isCredit) normalizedPhrase = 'on credit';
 
     if (normalizedPhrase) {
+      if (query.trim().endsWith('?')) return currentScenario;
       return matchBasicTransaction(`${baseQuery} ${normalizedPhrase}`);
     }
   }
@@ -4518,7 +4532,8 @@ export function resolveBasicOwnerDrawingsFollowUp(
   if (missingKeys.has('recognitionDate') || missingKeys.has('settlementDate')) {
     const requestsRecognition = missingKeys.has('recognitionDate');
     const targetKey = requestsRecognition ? 'recognitionDate' : 'settlementDate';
-    const targetLabel = requestsRecognition ? 'Transaction recognition date' : 'Payment/settlement date';
+    const targetLabel = currentScenario.missingFields.find(field => field.fieldKey === targetKey)?.fieldName ??
+      (requestsRecognition ? 'Transaction recognition date' : 'Payment/settlement date');
     const dateCheck = extractAllExplicitTransactionDates(query);
     if (dateCheck.invalid) {
       return {
@@ -4530,9 +4545,14 @@ export function resolveBasicOwnerDrawingsFollowUp(
       };
     }
     const expectedRole = requestsRecognition ? 'RECOGNITION' : 'SETTLEMENT';
-    const bareDateReply = /^(?:(?:on|as\s+of|it\s+was)\s+)?(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?[a-z]+\s+\d{4}|[a-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})$/i.test(answer);
+    const expectedRecognition = /\b(purchase|sale)\b/i.exec(targetLabel)?.[1].toLowerCase();
+    const replyRecognition = /^(?:(?:the|our)\s+)?(?:original\s+)?(purchase|sale)\b/i.exec(answer)?.[1].toLowerCase();
+    const matchesRecognition = !requestsRecognition || !expectedRecognition || !replyRecognition ||
+      expectedRecognition === replyRecognition;
+    const bareDateReply = BARE_DATE_REPLY_REGEX.test(answer);
     const matchingDates = dateCheck.dates.filter(d =>
-      d.clauseRole === expectedRole || (bareDateReply && d.clauseRole === 'OTHER')
+      matchesRecognition && !query.trim().endsWith('?') &&
+      (d.clauseRole === expectedRole || (bareDateReply && d.clauseRole === 'OTHER'))
     );
     if (dateCheck.dates.length > 0 && matchingDates.length !== 1) {
       return {

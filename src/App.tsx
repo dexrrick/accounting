@@ -256,6 +256,7 @@ export const App: React.FC = () => {
           options?.startNewScenario,
           {
             rawQuery: text,
+            clarificationScenario: requestScenario,
             evidenceTexts: relevantChatHistory
               .filter(message => message.sender === 'user')
               .map(message => message.text)

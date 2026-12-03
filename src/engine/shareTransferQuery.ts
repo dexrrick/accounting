@@ -4,12 +4,21 @@ const number = (raw: string) => /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(ra
   ? Number(raw.replace(/,/g, ''))
   : NaN;
 const fmt = (value: number) => new Intl.NumberFormat('en-SG', { maximumFractionDigits: 2 }).format(value);
+const TARGET_CONTROL_PATTERN = /(?:total of|to)\s+(\d+(?:\.\d+)?)%\s+(?:control|holding)/i;
 
 /** Parses the common group-exchange phrasing into an ownership analysis. */
 export function answerShareStructureQuery(query: string, currentScenario?: AccountingScenarioState | null): { messageText: string; scenarioState: AccountingScenarioState } | null {
   const q = query.replace(/\s+/g, ' ').trim();
-  const followUp = /^(?:(what\s+if|if|could|would|should|suppose(?:\s+that)?|assuming(?:\s+that)?)\s+)?(?:then\s+)?company\s+([a-z0-9]+)\s+(?:then\s+)?trade\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?[.!?]?$/i.exec(q);
+  const followUp = /^(?:(what\s+if|if|could|would|should|suppose(?:\s+that)?|assuming(?:\s+that)?)\s+)?(?:then\s+)?company\s+([a-z0-9]+)\s+(?:then\s+)?trades?\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?\s+for\s+([\d,]+)\s+units?\s+of\s+company\s+([a-z0-9]+)['’]?s?\s+shares?[.!?]?$/i.exec(q);
   if (followUp && currentScenario?.shareTransferAnalysis) {
+    const pendingFields = currentScenario.missingFields ?? [];
+    if (pendingFields.some(field => field.fieldKey === 'targetControlPercent') ||
+        (currentScenario.isComplete === false && pendingFields.length === 0 && TARGET_CONTROL_PATTERN.test(currentScenario.rawQuery))) {
+      return {
+        messageText: '### Share Structure Follow-up — Clarification Required\n\nThe previous trade quantities and requested control percentage disagree. Please confirm the corrected quantities or target percentage before applying another trade.',
+        scenarioState: currentScenario
+      };
+    }
     const [, hypotheticalLead, holderCode, rawSurrendered, sourceCode, rawReceived, destinationCode] = followUp;
     const isProjection = Boolean(hypotheticalLead) || q.endsWith('?');
     const holder = `Company ${holderCode.toUpperCase()}`;
@@ -342,7 +351,7 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
   const bAfterPct = bAfterUnits / bTotal * 100;
   const cAfterUnits = cBeforeUnits - cTransferred;
   const cAfterPct = cTotal > 0 ? cAfterUnits / cTotal * 100 : 0;
-  const requestedControl = /(?:total of|to)\s+(\d+(?:\.\d+)?)%\s+(?:control|holding)/i.exec(q)?.[1];
+  const requestedControl = TARGET_CONTROL_PATTERN.exec(q)?.[1];
   const targetPercent = requestedControl === undefined ? undefined : number(requestedControl);
   const mismatch = targetPercent !== undefined && Math.abs(targetPercent - bAfterPct) > 0.01;
   const targetIssuedShares = targetPercent !== undefined && targetPercent > 0 && targetPercent <= 100
@@ -356,5 +365,11 @@ export function answerShareStructureQuery(query: string, currentScenario?: Accou
     : '';
 
   const messageText = `### Group Share Transfer — Ownership Analysis\n\nThe before/after holdings and percentages are shown in the Group Share-Transfer Calculator below.\n\n- Implied ${companyB} issued shares: ${fmt(bTotal)} (${fmt(bBeforeUnits)} ÷ ${bBeforePct}%).\n- ${companyB} post-transfer holding: **${fmt(bAfterUnits)} shares (${bAfterPct.toFixed(2)}%)**.\n- ${companyC} post-transfer holding: **${fmt(cAfterUnits)} shares (${cAfterPct.toFixed(2)}%)**.\n\n> **Counterparty needed for a full group schedule:** the prompt does not say who receives the ${companyC} shares or transfers the ${companyB} shares. The calculator therefore shows ${holder}'s position only and does not invent the counterparty leg.\n\nThis is a share-structure calculation only. It does not determine consideration value, accounting entries, tax, or whether shareholder approvals are required.${caveat}`;
-  return { messageText, scenarioState: { scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS', rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', functionalCurrency: 'SGD', transactionCurrency: 'SGD', queryIntent: 'STATUTORY_ADVISORY', primaryDomain: 'GENERAL', directGroups: [], keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }], shareTransferAnalysis: { eventSummary: `${holder} transfers ${fmt(cTransferred)} ${companyC} shares and receives ${fmt(bReceived)} ${companyB} shares.`, rows: [{ company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bAfterUnits, beforePercent: bBeforePct, afterPercent: bAfterPct }, { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cAfterUnits, beforePercent: cBeforePct, afterPercent: cAfterPct }], notes: [mismatch ? `Stated ${requestedControl}% control conflicts with the calculated ${bAfterPct.toFixed(2)}%.` : 'All stated ownership percentages reconcile.', 'Add the transfer counterparty and its pre-transfer position to show the complete group schedule.'] }, isComplete: !mismatch, missingFields: [] } };
+  const missingFields = mismatch ? [{
+    fieldKey: 'targetControlPercent',
+    fieldName: 'Target control percentage',
+    prompt: `Confirm the share counts or target ownership for ${companyB}. The stated exchange yields ${bAfterPct.toFixed(2)}%, while the requested target is ${requestedControl}%.`,
+    whyNeeded: 'A follow-up trade needs a confirmed starting position.'
+  }] : [];
+  return { messageText, scenarioState: { scenarioType: 'GROUP_SHARE_TRANSFER_ANALYSIS', rawQuery: query, transactionTitle: 'Group Share Transfer and Holding Analysis', functionalCurrency: 'SGD', transactionCurrency: 'SGD', queryIntent: 'STATUTORY_ADVISORY', primaryDomain: 'GENERAL', directGroups: [], keyParameters: [{ label: 'Calculation', value: 'Share holdings and control only', badge: 'No Journal' }], shareTransferAnalysis: { eventSummary: `${holder} transfers ${fmt(cTransferred)} ${companyC} shares and receives ${fmt(bReceived)} ${companyB} shares.`, rows: [{ company: companyB, holder, beforeShares: bBeforeUnits, afterShares: bAfterUnits, beforePercent: bBeforePct, afterPercent: bAfterPct }, { company: companyC, holder, beforeShares: cBeforeUnits, afterShares: cAfterUnits, beforePercent: cBeforePct, afterPercent: cAfterPct }], notes: [mismatch ? `Stated ${requestedControl}% control conflicts with the calculated ${bAfterPct.toFixed(2)}%.` : 'All stated ownership percentages reconcile.', 'Add the transfer counterparty and its pre-transfer position to show the complete group schedule.'] }, isComplete: !mismatch, missingFields } };
 }
