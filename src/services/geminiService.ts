@@ -23,6 +23,7 @@ import {
   type SourceMapFallbackTrace
 } from './groundingContextBuilder';
 import { RequestProfiler } from './telemetry';
+import { emitLlmUsage, readLlmUsage, type LlmUsage, type LlmUsageCallback } from './aiUsage';
 import { defaultSourceFreshnessManager } from '../standards/sourceFreshnessManager';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { isSingleMonthlySalaryAmendment, resolveFactAmendment } from './factAmendmentService';
@@ -116,7 +117,7 @@ export interface AccountingQueryDiagnostics {
 
 /** AI may identify factual events only; strict normalization blocks journals and invented schema. */
 export async function extractEventSequenceWithGemini(
-  text: string, apiKey: string, modelName: string, signal?: AbortSignal
+  text: string, apiKey: string, modelName: string, signal?: AbortSignal, onUsage?: LlmUsageCallback
 ): Promise<AccountingEventSequence | undefined> {
   throwIfRequestAborted(signal);
   const timeoutMs = signal ? getRequestTimeoutMs(signal, 45_000) : 45_000;
@@ -127,8 +128,10 @@ export async function extractEventSequenceWithGemini(
     signal
   }, timeoutMs);
   if (!response.ok) throw new Error(`Gemini event extraction returned HTTP ${response.status}.`);
-  const responseText = (await response.json())?.candidates?.[0]?.content?.parts?.[0]?.text;
+  const data = await response.json();
   throwIfRequestAborted(signal);
+  if (onUsage) emitLlmUsage(readLlmUsage('gemini', data?.usageMetadata), onUsage);
+  const responseText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   return responseText ? normaliseAiEventSequence(repairAndParseAIJson(responseText)) : undefined;
 }
 
@@ -261,7 +264,8 @@ export async function extractImageEvidenceWithGemini(
   apiKey: string,
   modelName: string,
   attachments: ChatImageAttachment[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onUsage?: LlmUsageCallback
 ): Promise<ExtractedImageEvidence[]> {
   if (!attachments.length) return [];
   if (!supportsGeminiVision(modelName)) throw new Error('The selected Gemini model cannot analyse images.');
@@ -292,6 +296,7 @@ export async function extractImageEvidenceWithGemini(
     }, timeoutMs);
     if (!response.ok) throw new Error(`Gemini image extraction failed with HTTP ${response.status}.`);
     const data = await response.json();
+    if (onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage('gemini', data?.usageMetadata), onUsage);
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) throw new Error('Gemini could not read the attached image.');
     return normaliseImageEvidence(repairAndParseAIJson(text)?.imageEvidence, attachments);
@@ -516,17 +521,40 @@ export async function processAccountingQuery(
 ): Promise<GeminiResponse> {
   const deadline = createRequestDeadline(callerSignal);
   try {
+    let profiledModel = modelName;
+    if (providerOrApiKey && typeof providerOrApiKey === 'object') {
+      if (providerOrApiKey.activeProvider === 'azure') {
+        const deployment = providerOrApiKey.azure?.deploymentName;
+        profiledModel = typeof deployment === 'string' && deployment.trim() ? `azure-${deployment.trim()}` : 'azure';
+      } else if (providerOrApiKey.activeProvider === 'openai') {
+        const model = providerOrApiKey.openai?.model;
+        profiledModel = typeof model === 'string' && model ? `openai-${model}` : 'openai-gpt-4o';
+      } else if (providerOrApiKey.activeProvider === 'gemini') {
+        const model = providerOrApiKey.gemini?.model;
+        if (typeof model === 'string' && model) profiledModel = model;
+      }
+    }
+    const profiler = new RequestProfiler(userInput, profiledModel);
     const operation = () => processAccountingQueryWithinDeadline(
-      userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory,
+      profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory,
       outputPreference, diagnostics, journalRecallProposal, deadline.signal
     );
-    return await raceRequestWithAbort(operation, deadline);
+    const response = await raceRequestWithAbort(operation, deadline).catch(error => {
+      if (deadline.timedOut()) {
+        profiler.recordTimeout();
+        profiler.logSummary();
+      }
+      throw error;
+    });
+    profiler.logSummary();
+    return response;
   } finally {
     deadline.dispose();
   }
 }
 
 async function processAccountingQueryWithinDeadline(
+  profiler: RequestProfiler,
   userInput: string,
   currentScenario: AccountingScenarioState | null,
   standard: AccountingStandard,
@@ -541,18 +569,20 @@ async function processAccountingQueryWithinDeadline(
   throwIfRequestAborted(signal);
   let groundedContext: GroundedReasoningContext | undefined;
   let authorityWorkstreams: AuthorityWorkstreamsResult | undefined;
+  let authorityEvidencePresentation: AuthorityEvidencePresentation | undefined;
   let deterministicScenario: AccountingScenarioState | undefined;
   let synthesisHistory = chatHistory;
   let conversationBoundaryMessageId: string | undefined;
   const response = await processAccountingQueryCore(
-    userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
+    profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
     {
       onGroundedContext: context => {
         groundedContext = context;
         diagnostics?.onGroundedContext?.(context);
       },
-      onAuthorityWorkstreams: result => {
+      onAuthorityWorkstreams: (result, presentation) => {
         authorityWorkstreams = result;
+        authorityEvidencePresentation = presentation;
         diagnostics?.onAuthorityWorkstreams?.(result);
       }
     },
@@ -610,7 +640,7 @@ async function processAccountingQueryWithinDeadline(
     const synthesis = await tryGenerateGroundedSynthesis({
       query: userInput, standard, provider: providerOrApiKey, history: synthesisHistory,
       response, context: groundedContext, workstreams: authorityWorkstreams
-    }, { signal });
+    }, { signal, onLlmUsage: profiler.recordLlmUsage });
     throwIfRequestAborted(signal);
     if (!synthesis) {
       const accountingOnlyPlan = hasOnlyAccountingAuthorityPlan(authorityWorkstreams) ||
@@ -628,9 +658,9 @@ async function processAccountingQueryWithinDeadline(
       ));
       if (hasConfiguredProvider(providerOrApiKey) && statutoryRequest) {
         const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
-        return createGroundedSynthesisFailureResponse(
-          response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER', deterministicScenario,
-          currentScenario, synthesisUserEvidenceTexts
+        return buildGroundedSynthesisFailureResponse(
+          authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER',
+          deterministicScenario, currentScenario, synthesisUserEvidenceTexts
         );
       }
       return response;
@@ -651,15 +681,18 @@ async function processAccountingQueryWithinDeadline(
     const advisoryFailureStatus = classifyAdvisoryFailure(error);
     console.warn('[Evidence-grounded synthesis] Re-rendering admitted evidence after synthesis failure.', advisoryFailureStatus);
     const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
-    return createGroundedSynthesisFailureResponse(
-      response, userInput, standard, authorityWorkstreams, groundedContext, advisoryFailureStatus, deterministicScenario,
-      currentScenario, synthesisUserEvidenceTexts
+    return buildGroundedSynthesisFailureResponse(
+      authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext,
+      advisoryFailureStatus, deterministicScenario, currentScenario, synthesisUserEvidenceTexts
     );
   }
 }
 
 /** Rebuild the visible answer from admitted evidence after synthesis fails. */
-export function createGroundedSynthesisFailureResponse(
+export const createGroundedSynthesisFailureResponse = buildGroundedSynthesisFailureResponse.bind(undefined, undefined);
+
+function buildGroundedSynthesisFailureResponse(
+  admittedPresentation: AuthorityEvidencePresentation | undefined,
   response: GeminiResponse,
   userInput: string,
   standard: AccountingStandard,
@@ -757,7 +790,7 @@ export function createGroundedSynthesisFailureResponse(
     messageText += `\n\n### Additional admitted IRAS evidence\n\n${fallback.messageText}`;
   };
   if (authorityWorkstreams?.query === userInput) {
-    const presentation = createAuthorityEvidencePresentation(authorityWorkstreams);
+    const presentation = admittedPresentation ?? createAuthorityEvidencePresentation(authorityWorkstreams);
     authorityEvidencePresentation = presentation;
     messageText = renderAuthorityEvidenceResponseText(
       presentation, balancedJournalAvailable
@@ -1054,6 +1087,7 @@ function contextualIrasIssueMatchesWorkstreams(
 }
 
 async function processAccountingQueryCore(
+  profiler: RequestProfiler,
   userInput: string,
   currentScenario: AccountingScenarioState | null,
   standard: AccountingStandard,
@@ -1062,13 +1096,14 @@ async function processAccountingQueryCore(
   chatHistory: ChatMessage[] = [],
   outputPreference?: OutputPreference,
   journalRecallProposal?: AccountingScenarioState,
-  diagnostics?: AccountingQueryDiagnostics,
+  diagnostics?: Pick<AccountingQueryDiagnostics, 'onGroundedContext'> & {
+    onAuthorityWorkstreams?: (result: AuthorityWorkstreamsResult, presentation: AuthorityEvidencePresentation) => void;
+  },
   onConversationScope?: (history: ChatMessage[]) => void,
   onDeterministicScenario?: (scenario: AccountingScenarioState) => void,
   signal?: AbortSignal
 ): Promise<GeminiResponse> {
   throwIfRequestAborted(signal);
-  const profiler = new RequestProfiler(userInput, modelName);
   let imageAttachments = getCurrentImageAttachments(chatHistory);
   let hasImages = imageAttachments.length > 0;
   let relevantChatHistory = chatHistory;
@@ -1096,7 +1131,6 @@ async function processAccountingQueryCore(
     ? { intent: 'QUESTION' as const }
     : rawAmendmentResolution;
   let authorityEvidencePresentation: AuthorityEvidencePresentation | undefined;
-  let authorityEvidenceMessage: string | undefined;
   let authorityEvidenceQueryIntent: AccountingScenarioState['queryIntent'];
   let requestCompletenessContext: RequestCompletenessContext | undefined;
   let advisoryFailureStatus: AdvisoryFailureStatus | undefined;
@@ -1145,7 +1179,7 @@ async function processAccountingQueryCore(
       : scenarioState;
     return {
       ...response,
-      ...(authorityMessage || authorityEvidenceMessage ? { messageText: authorityMessage || authorityEvidenceMessage } : {}),
+      ...(authorityMessage ? { messageText: authorityMessage } : {}),
       scenarioState: amendmentResolution.amendments?.length ? {
         ...scenarioWithCompleteness,
         ...(typeof deterministicScenario?.amount === 'number' && scenarioWithCompleteness.amount === undefined
@@ -1177,8 +1211,6 @@ async function processAccountingQueryCore(
       : [];
     const lastGroup = committedGroups[committedGroups.length - 1];
     profiler.recordFirstVisibleResponse();
-    profiler.setTokenCounts(0, 0, 0);
-    profiler.logSummary();
 
     if (currentScenario && lastGroup) {
       return attachAmendmentProvenance({
@@ -1252,8 +1284,6 @@ async function processAccountingQueryCore(
     if (verified && verified !== activeScenario) {
       onDeterministicScenario?.(clarified);
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return { ...renderStructuredOfflineResponse(verified, standard), displayFullAnswer: true };
     }
   }
@@ -1309,12 +1339,12 @@ async function processAccountingQueryCore(
     try {
       const advisory = await generateAiFirstAdvisory(
         userInput, activeScenario, standard, providerOrApiKey, relevantChatHistory,
-        { onGroundedContext: context => diagnostics?.onGroundedContext?.(context), signal }
+        { onGroundedContext: context => diagnostics?.onGroundedContext?.(context), signal,
+          onUsage: profiler.usageObserver('conceptual_advisory') }
       );
       throwIfRequestAborted(signal);
       profiler.setQueryMode('AI_FIRST_ADVISORY');
       profiler.recordFirstVisibleResponse();
-      profiler.logSummary();
       return attachAmendmentProvenance({
         messageText: advisory.messageText,
         scenarioState: advisory.scenarioState,
@@ -1800,7 +1830,6 @@ async function processAccountingQueryCore(
       profiler.setQueryMode('IRAS_LOCAL_VERIFIED_CALCULATION');
       diagnostics?.onGroundedContext?.(localContext);
       profiler.recordFirstVisibleResponse();
-      profiler.logSummary();
       return attachAmendmentProvenance(renderIrasEvidenceResponse({}, localContext, userInput, null, standard, 'LOCAL'));
     }
   }
@@ -1810,7 +1839,7 @@ async function processAccountingQueryCore(
     ? buildAdvisoryConversation(relevantChatHistory, userInput)
     : undefined;
   const rawQuestionUnderstanding = await interpretSemanticQuestion(
-    userInput, providerOrApiKey, undefined, semanticConversation, signal
+    userInput, providerOrApiKey, undefined, semanticConversation, signal, profiler.usageObserver('question_understanding')
   );
   throwIfRequestAborted(signal);
   if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
@@ -1892,12 +1921,8 @@ async function processAccountingQueryCore(
       signal
     });
     throwIfRequestAborted(signal);
-    diagnostics?.onAuthorityWorkstreams?.(authorityResult);
     authorityEvidencePresentation = createAuthorityEvidencePresentation(authorityResult);
-    authorityEvidenceMessage = renderAuthorityEvidenceResponseText(
-      authorityEvidencePresentation,
-      classification.intent === 'HYBRID' && Boolean(activeScenario?.directGroups?.some(group => group.isBalanced && group.lines.length > 0))
-    );
+    diagnostics?.onAuthorityWorkstreams?.(authorityResult, authorityEvidencePresentation);
     profiler.setQueryMode('AUTHORITY_WORKSTREAM_EVIDENCE');
     const materialPlanRequestsAccounting = reconciledQuestionUnderstanding.issuePlan.issues.some(issue =>
       issue.unresolvedReason !== 'UNASSIGNED_QUERY_TOPIC' &&
@@ -1944,10 +1969,8 @@ async function processAccountingQueryCore(
       };
       onDeterministicScenario?.(authorityScenario);
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return attachAmendmentProvenance({
-        messageText: authorityEvidenceMessage,
+        messageText: '',
         scenarioState: authorityScenario
       });
     }
@@ -1970,7 +1993,7 @@ async function processAccountingQueryCore(
   const governedOfflineResponse = async (scenario: AccountingScenarioState): Promise<GeminiResponse> => {
     if (!irasEvidenceRequired) return renderStructuredOfflineResponse(scenario, standard);
     const context = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
-      questionUnderstanding, requestCompletenessContext, signal,
+      questionUnderstanding, requestCompletenessContext, signal, onLlmUsage: profiler.recordLlmUsage,
       fetchOptions: signal ? { signal } : undefined
     });
     throwIfRequestAborted(signal);
@@ -2007,7 +2030,9 @@ async function processAccountingQueryCore(
       if (!irasEvidenceRequired && apiKey?.trim() && apiKey.trim().length > 10) {
         const extractionStarted = performance.now();
         try {
-          aiCandidate = await extractEventSequenceWithGemini(userInput, apiKey.trim(), geminiConfig?.model || modelName, signal);
+          aiCandidate = await extractEventSequenceWithGemini(
+            userInput, apiKey.trim(), geminiConfig?.model || modelName, signal, profiler.usageObserver('event_extraction')
+          );
         } finally {
           profiler.recordGeminiCall({ durationMs: performance.now() - extractionStarted });
         }
@@ -2019,7 +2044,6 @@ async function processAccountingQueryCore(
     if (aiExtractionRequired && !aiCandidate) {
       profiler.setQueryMode('EVENT_SEQUENCE');
       profiler.recordFirstVisibleResponse();
-      profiler.logSummary();
       const clarification: MissingFieldInfo = { fieldKey: 'aiEventExtraction', fieldName: 'AI event extraction', prompt: aiExtractionFailure || 'Gemini responded, but its event-fact sequence did not pass validation. Please retry or check the configured model.', whyNeeded: 'Multi-event journals are configured to require validated AI fact extraction before deterministic accounting treatment.' };
       return attachAmendmentProvenance({ messageText: `### AI Event Extraction Failed\n\n${clarification.prompt}`, scenarioState: { scenarioType: 'EVENT_SEQUENCE', rawQuery: userInput, transactionTitle: 'Pending AI event extraction', functionalCurrency: 'SGD', transactionCurrency: 'SGD', directGroups: [], isComplete: false, missingFields: [] }, providerStatus: 'FAILED' });
     }
@@ -2034,8 +2058,6 @@ async function processAccountingQueryCore(
       };
       onDeterministicScenario?.(sequenceScenario);
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       if (resolution.clarifications.length) {
         if (irasEvidenceRequired) {
           const response = await governedOfflineResponse(sequenceScenario);
@@ -2058,8 +2080,6 @@ async function processAccountingQueryCore(
     const standardsAnswer = answerSfrsi9KnowledgeQuery(userInput, standard);
     if (standardsAnswer) {
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return attachAmendmentProvenance(standardsAnswer);
     }
     // The reviewed SFRS(I) 9 pack keeps first priority. These selective
@@ -2068,8 +2088,6 @@ async function processAccountingQueryCore(
     const consolidationAnswer = answerConsolidationKnowledgeQuery(userInput, standard);
     if (consolidationAnswer) {
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return attachAmendmentProvenance(consolidationAnswer);
     }
   }
@@ -2106,8 +2124,6 @@ async function processAccountingQueryCore(
     : undefined;
   if (!hasImages && deterministicJournal) {
     profiler.recordFirstVisibleResponse();
-    profiler.setTokenCounts(0, 0, 0);
-    profiler.logSummary();
     return {
       ...attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicJournal, standard)),
       displayFullAnswer: true
@@ -2116,8 +2132,6 @@ async function processAccountingQueryCore(
 
   if (deterministicScenario.scenarioType === 'DEFERRED_TAX_IAS12' && !hasImages) {
     profiler.recordFirstVisibleResponse();
-    profiler.setTokenCounts(0, 0, 0);
-    profiler.logSummary();
     return attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard));
   }
 
@@ -2159,8 +2173,6 @@ async function processAccountingQueryCore(
         ? deterministicScenario
         : { ...deterministicScenario, directGroups: groups };
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return attachAmendmentProvenance(await governedOfflineResponse(groundedScenario));
     }
     if (groups.length > 0 && !integrity.isValid) {
@@ -2214,8 +2226,6 @@ async function processAccountingQueryCore(
       !isAdvisoryFactDiscoveryQuestion &&
       (!deterministicScenario.directGroups || deterministicScenario.directGroups.length === 0)) {
     profiler.recordFirstVisibleResponse();
-    profiler.setTokenCounts(0, 0, 0);
-    profiler.logSummary();
     if (irasEvidenceRequired) return attachAmendmentProvenance(await governedOfflineResponse(deterministicScenario));
     return attachAmendmentProvenance({
       messageText: `### Clarification Required\n\n${materialClarification.prompt}`,
@@ -2240,8 +2250,6 @@ async function processAccountingQueryCore(
     });
     if (payrollIntegrity.isValid) {
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
       return attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard));
     }
   }
@@ -2251,15 +2259,13 @@ async function processAccountingQueryCore(
   // prose that falls outside the admitted per-issue evidence projection.
   if (authorityEvidencePresentation) {
     profiler.recordFirstVisibleResponse();
-    profiler.setTokenCounts(0, 0, 0);
-    profiler.logSummary();
     return attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard));
   }
 
   // 2. Build grounded context to evaluate evidence provenance and classification
   const tGround0 = Date.now();
   const builtGroundedContext = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
-    questionUnderstanding, requestCompletenessContext, signal,
+    questionUnderstanding, requestCompletenessContext, signal, onLlmUsage: profiler.recordLlmUsage,
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
@@ -2305,7 +2311,6 @@ async function processAccountingQueryCore(
       quality.eligibleRecords.every(record => record.provenance !== 'LIVE_EXTERNAL');
     if (!accountingRequested && (localCoversQuestion || quality.status === 'INSUFFICIENT')) {
       profiler.recordFirstVisibleResponse();
-      profiler.logSummary();
       return attachAmendmentProvenance(renderIrasEvidenceResponse(
         {}, groundedContext, userInput, deterministicScenario, standard,
         localCoversQuestion ? 'LOCAL' : 'BLOCKED'
@@ -2318,8 +2323,6 @@ async function processAccountingQueryCore(
     const fastPathCheck = evaluateFastPathEligibility(userInput, deterministicScenario, groundedContext);
     if (fastPathCheck.canBypass) {
       profiler.recordFirstVisibleResponse();
-      profiler.setTokenCounts(0, 0, 0);
-      profiler.logSummary();
 
       return attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard, null, groundedContext));
     }
@@ -2337,7 +2340,7 @@ async function processAccountingQueryCore(
       }
       if (active === 'azure' && providerOrApiKey.azure?.apiKey && providerOrApiKey.azure.endpoint) {
         try {
-          return validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal)));
+          return validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal, profiler)));
         } catch (err: any) {
         throwIfRequestAborted(signal);
           console.warn('Azure OpenAI API call failed, falling back to smart universal engine:', err);
@@ -2375,7 +2378,8 @@ async function processAccountingQueryCore(
             relevantChatHistory,
             groundedContext,
             deterministicScenario,
-            signal
+            signal,
+            profiler
           )));
         } catch (err: any) {
           throwIfRequestAborted(signal);
@@ -2421,13 +2425,11 @@ async function processAccountingQueryCore(
       apiErrorMessage ? 'PROVIDER_FAILURE' : 'BLOCKED'
     );
     if (apiErrorMessage) response.providerStatus = 'FAILED';
-    profiler.logSummary();
     return attachAmendmentProvenance(response);
   }
   const fallbackResponse = attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard, apiErrorMessage, groundedContext));
   if (apiErrorMessage) fallbackResponse.providerStatus = 'FAILED';
   fallbackResponse.imageAnalysisFailed = hasImages && Boolean(apiErrorMessage);
-  profiler.logSummary();
   return fallbackResponse;
 }
 
@@ -3181,11 +3183,13 @@ export async function callGeminiAPI(
     throw new Error('The selected Gemini model cannot analyse images.');
   }
   const profiler = existingProfiler || new RequestProfiler(userInput, modelName);
-  const imageEvidence = await extractImageEvidenceWithGemini(apiKey, modelName, imageAttachments, signal);
+  const imageEvidence = await extractImageEvidenceWithGemini(
+    apiKey, modelName, imageAttachments, signal, profiler.usageObserver('image_extraction')
+  );
   const imageEvidenceSummary = formatImageEvidenceForAccounting(imageEvidence);
   const tGround0 = Date.now();
   const context = groundedContext || await buildGroundedReasoningContext(userInput, currentScenario, undefined, apiKey, {
-    signal, fetchOptions: signal ? { signal } : undefined
+    signal, onLlmUsage: profiler.recordLlmUsage, fetchOptions: signal ? { signal } : undefined
   });
   if (context.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(context.sourceMapFallbackTrace);
   const systemInstruction = formatGroundedSystemPrompt(context, standard);
@@ -3283,7 +3287,12 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
 
   const tReq0 = Date.now();
   let rawJsonText = '';
-  let usage: any = null;
+  let streamTokens: LlmUsage | undefined;
+  let restTokens: LlmUsage | undefined;
+  const updateStreamUsage = (metadata: unknown) => {
+    const tokens = readLlmUsage('gemini', metadata);
+    if (tokens) streamTokens = { ...streamTokens, ...tokens };
+  };
 
   try {
     throwIfRequestAborted(signal);
@@ -3320,11 +3329,20 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
               const chunkJson = JSON.parse(trimmed.slice(6));
               const partText = chunkJson?.candidates?.[0]?.content?.parts?.[0]?.text;
               if (partText) rawJsonText += partText;
-              if (chunkJson?.usageMetadata) usage = chunkJson.usageMetadata;
+              updateStreamUsage(chunkJson?.usageMetadata);
             } catch {
               // Ignore partial SSE delimiter chunks
             }
           }
+        }
+      }
+      // The final event can carry usage without a trailing newline.
+      const trailingEvent = buffer.trim();
+      if (trailingEvent.startsWith('data: ')) {
+        try {
+          updateStreamUsage(JSON.parse(trailingEvent.slice(6))?.usageMetadata);
+        } catch {
+          // The stream can end with an incomplete event.
         }
       }
     } else {
@@ -3355,7 +3373,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
       }
 
       const data = await res.json();
-      usage = data?.usageMetadata;
+      restTokens = readLlmUsage('gemini', data?.usageMetadata);
       rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     } catch (stdErr: any) {
       clearTimeout(timeoutId);
@@ -3370,17 +3388,14 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', onExternalAbort);
+    const onUsage = profiler.usageObserver('accounting_response');
+    emitLlmUsage(streamTokens, onUsage);
+    emitLlmUsage(restTokens, onUsage);
+    const tokens = restTokens ?? streamTokens;
+    if (tokens) profiler.setTokenCounts(tokens.inputTokens ?? 0, tokens.outputTokens ?? 0, tokens.thinkingTokens);
   }
 
   profiler.recordStage('gemini_request', Date.now() - tReq0);
-
-  if (usage) {
-    profiler.setTokenCounts(
-      usage.promptTokenCount || 0,
-      usage.candidatesTokenCount || 0,
-      usage.candidatesTokensDetails?.[0]?.thinkingTokenCount || 0
-    );
-  }
 
   if (!rawJsonText) {
     throw new Error('No content returned by Gemini');
@@ -3479,8 +3494,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
   profiler.recordStage('assembly', Date.now() - tPost0);
   profiler.recordFirstVisibleResponse();
 
-  // Transparent telemetry console output
-  profiler.logSummary();
+  if (!existingProfiler) profiler.logSummary();
 
   return result;
 }

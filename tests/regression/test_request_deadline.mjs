@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { handleGeminiProxyRequest } from '../../src/worker/geminiProxy.ts';
-import { createRequestDeadline, throwIfRequestAborted } from '../../src/services/requestDeadline.ts';
+import { ACCOUNTING_REQUEST_DEADLINE_MS, createRequestDeadline, throwIfRequestAborted } from '../../src/services/requestDeadline.ts';
 import { TransactionUnderstandingService, defaultTransactionUnderstandingService } from '../../src/services/transactionUnderstandingService.ts';
+import { RequestProfiler } from '../../src/services/telemetry.ts';
 
 const originalFetch = globalThis.fetch;
 const waitFor = async (predicate, label) => {
@@ -81,6 +82,37 @@ try {
   assert.equal(providerSignal.aborted, true, 'the caller signal reaches the in-flight provider fetch');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(queryCalls, 1, 'an aborted provider request does not start another request stage');
+
+  const reports = [];
+  const finalize = RequestProfiler.prototype.finalize;
+  RequestProfiler.prototype.finalize = function () {
+    const report = finalize.call(this);
+    reports.push(report);
+    return report;
+  };
+  let deadlineCalls = 0;
+  globalThis.fetch = async () => {
+    if (++deadlineCalls === 2) Date.now = () => originalNow() + ACCOUNTING_REQUEST_DEADLINE_MS + 1_000;
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: '{}' }] } }],
+      usageMetadata: { promptTokenCount: 60, candidatesTokenCount: 10 }
+    });
+  };
+  try {
+    await assert.rejects(processAccountingQuery(
+      'Prepare a journal for transaction 2: acquire equipment and later dispose of it.',
+      null, 'SFRS_I', 'offline-test-gemini-key', 'gemini-3.5-flash-lite', [], { journal: true }
+    ), error => error.name === 'RequestTimeoutError');
+    assert.equal(deadlineCalls, 2);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].timeout_count, 1);
+    assert.deepEqual(reports[0].llm_usage, [{
+      stage: 'question_understanding', provider: 'gemini', inputTokens: 60, outputTokens: 10
+    }]);
+  } finally {
+    Date.now = originalNow;
+    RequestProfiler.prototype.finalize = finalize;
+  }
 
   const extractionController = new AbortController();
   let extractionCalls = 0;

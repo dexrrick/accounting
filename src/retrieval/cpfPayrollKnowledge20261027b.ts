@@ -1315,18 +1315,6 @@ function sourceSupportsRule(
   });
 }
 
-/**
- * Safe display helper: the calculator still needs all facts, so this function
- * renders a resolved amount only when the caller supplies the complete typed
- * input and has not claimed a mixed or special-case population.
- */
-export function renderCpfPayrollCalculation(input: CpfPayrollCalculationInput): string {
-  const result = calculateCpfPayroll2026(input);
-  if (result.status === 'UNSUPPORTED') return `CPF amount not determined: ${result.reason}`;
-  if (result.status === 'REVIEW_REQUIRED') return `CPF amount requires review: ${result.reason}`;
-  return `For ${result.period}, CPF-subject Ordinary Wages are ${formatSgd(result.ordinaryWageSubjectCents)} and CPF-subject Additional Wages are ${formatSgd(result.additionalWageSubjectCents)}. Total CPF contribution is ${formatSgd(result.totalContributionCents)}, consisting of employee share ${formatSgd(result.employeeContributionCents)} and employer share ${formatSgd(result.employerContributionCents)}. ${result.explanation}`;
-}
-
 export const CPF_PAYROLL_KNOWLEDGE_POINTERS_20261027B = Object.freeze(
   CPF_PAYROLL_KNOWLEDGE_RULES_20261027B.map(rule => ({
     authority: rule.authority,

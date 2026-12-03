@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { ACCEPTED_IMAGE_TYPES, extractBase64Data, MAX_IMAGE_FILE_SIZE, validateImageFile } from '../../src/utils/imageUtils.ts';
-import { buildJournalGroupsFromImageEvidence, buildTransactionGroupsFromImageEvidence, createGeminiImageParts, extractImageEvidenceWithGemini, flattenImageEvidence, getMaterialImageUncertainties, processAccountingQuery, supportsGeminiVision } from '../../src/services/geminiService.ts';
+import { buildJournalGroupsFromImageEvidence, buildTransactionGroupsFromImageEvidence, callGeminiAPI, createGeminiImageParts, extractEventSequenceWithGemini, extractImageEvidenceWithGemini, flattenImageEvidence, getMaterialImageUncertainties, processAccountingQuery, supportsGeminiVision } from '../../src/services/geminiService.ts';
+import { buildGroundedReasoningContext } from '../../src/services/groundingContextBuilder.ts';
+import { RequestProfiler } from '../../src/services/telemetry.ts';
 import { invoiceVisionResponse } from '../fixtures/visionEvidenceFixtures.mjs';
 import { compileFeedbackReport } from '../../src/services/feedback.ts';
 
@@ -32,6 +34,43 @@ const extracted = await extractImageEvidenceWithGemini('test-key', 'gemini-3.5-f
 globalThis.fetch = originalFetch;
 assert.equal(extracted[0].imageId, 'img-1');
 assert.equal(extracted[0].fields.find((field) => field.field === 'total')?.value, 10900);
+
+const query = 'Prepare the journal for SGD 55 of stationery paid in cash.';
+const context = await buildGroundedReasoningContext(query);
+const profiler = new RequestProfiler(query);
+const usageMetadata = { promptTokenCount: 80, candidatesTokenCount: 12, cachedContentTokenCount: 30, thoughtsTokenCount: 4 };
+const candidate = value => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] });
+const image = { id: 'img-1', fileName: 'invoice.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,c2FmZQ==', size: 4 };
+const requestedCalls = [];
+globalThis.fetch = async (url, init) => {
+  const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+  if (prompt.startsWith('Extract chronological accounting EVENT FACTS')) {
+    requestedCalls.push('event_extraction');
+    return Response.json({ ...candidate({ events: [] }), usageMetadata });
+  }
+  if (prompt.startsWith('Extract only visible document evidence')) {
+    requestedCalls.push('image_extraction');
+    return Response.json({ ...candidate(invoiceVisionResponse), usageMetadata });
+  }
+  assert.match(String(url), /streamGenerateContent/);
+  requestedCalls.push('accounting_response');
+  return new Response([
+    `data: ${JSON.stringify({ ...candidate({}), usageMetadata: { promptTokenCount: 80, cachedContentTokenCount: 30 } })}\n\n`,
+    `data: ${JSON.stringify({ usageMetadata: { candidatesTokenCount: 12, thoughtsTokenCount: 4 } })}`
+  ].join(''));
+};
+try {
+  await extractEventSequenceWithGemini(query, 'test-key', 'gemini-3.5-flash-lite', undefined, profiler.usageObserver('event_extraction'));
+  const response = await callGeminiAPI(query, null, 'SFRS_I', 'test-key', 'gemini-3.5-flash-lite',
+    [], context, null, profiler, [image]);
+  assert.equal(response.scenarioState.imageEvidence[0].imageId, 'img-1');
+  assert.deepEqual(requestedCalls, ['event_extraction', 'image_extraction', 'accounting_response']);
+  assert.deepEqual(profiler.generateReport().llm_usage, requestedCalls.map(stage => ({
+    stage, provider: 'gemini', inputTokens: 80, outputTokens: 12, cachedInputTokens: 30, thinkingTokens: 4
+  })));
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 globalThis.window = { location: { href: 'https://example.test' } };
 const feedback = compileFeedbackReport({

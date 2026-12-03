@@ -13,6 +13,7 @@ import { defaultSourceCache } from '../../src/retrieval/sourceCache.ts';
 import { STATUTORY_COVERAGE_OFFICIAL_PAGE_FIXTURES } from '../fixtures/statutoryCoverageOfficialPages.mjs';
 import { validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { validateJournalGroups } from '../../src/verification/journalIntegrity.ts';
+import { RequestProfiler } from '../../src/services/telemetry.ts';
 
 const query = 'Can my client claim GST input tax on an office expense, and what is the accounting treatment?';
 const verifiedLink = { title: 'IRAS guidance', url: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)' };
@@ -61,8 +62,13 @@ let accountingOnlyMetadataMode = false;
 let mockFailure;
 let phase2Case;
 const phase2OfficialFetches = [];
-const modelReply = value => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }),
-  { headers: { 'content-type': 'application/json' } });
+const modelReply = value => Response.json({
+  choices: [{ message: { content: JSON.stringify(value) } }],
+  usage: {
+    prompt_tokens: 120, completion_tokens: 22,
+    prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 6 }
+  }
+});
 
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'object' && input?.url ? input.url : String(input);
@@ -233,9 +239,21 @@ try {
   defaultSourceCache.clear();
   let capturedWorkstreams;
   let capturedContext;
-  const result = await processAccountingQuery(query, null, 'SFRS_I', provider, 'unused', [
-    { id: 'current-question', sender: 'user', timestamp: '', text: query }
-  ], undefined, { onAuthorityWorkstreams: value => { capturedWorkstreams = value; }, onGroundedContext: value => { capturedContext = value; } });
+  const reports = [];
+  const finalize = RequestProfiler.prototype.finalize;
+  RequestProfiler.prototype.finalize = function () {
+    const report = finalize.call(this);
+    reports.push(report);
+    return report;
+  };
+  let result;
+  try {
+    result = await processAccountingQuery(query, null, 'SFRS_I', provider, 'unused', [
+      { id: 'current-question', sender: 'user', timestamp: '', text: query }
+    ], undefined, { onAuthorityWorkstreams: value => { capturedWorkstreams = value; }, onGroundedContext: value => { capturedContext = value; } });
+  } finally {
+    RequestProfiler.prototype.finalize = finalize;
+  }
   assert.ifError(mockFailure);
   assert.ok(capturedWorkstreams?.workstreams.some(stream => stream.verifiedClaims.length > 0) || capturedContext?.evidenceQuality?.eligibleRecords.length > 0, 'the existing authority pipeline admits the fixture evidence');
   assert.equal(result.answerPath, 'AI_GROUNDED_SYNTHESIS', 'the production query result enters evidence-grounded synthesis');
@@ -251,6 +269,10 @@ try {
     'the full query receives one synthesis-generation call');
   assert.equal(providerStages.filter(stage => stage === 'support-check').length, 1,
     'the full query receives one scoped batch support check and no repair generation');
+  assert.equal(reports.length, 1, 'the request publishes one usage report after synthesis');
+  assert.deepEqual(reports[0].llm_usage, ['question_understanding', 'grounded_synthesis', 'claim_verification'].map(stage => ({
+    stage, provider: 'openai', inputTokens: 120, outputTokens: 22, cachedInputTokens: 40, thinkingTokens: 6
+  })));
 
   const mixedQuery = 'On 03/11/2026, purchased office equipment for SGD 1,250 and paid from the business bank. Can my client claim GST input tax on this office expense, and what is its accounting treatment?';
   const conflictingHistory = [

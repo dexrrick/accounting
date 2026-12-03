@@ -13,7 +13,7 @@ const [workerBuild] = await build({
     write: false,
     lib: { entry, formats: ['es'], fileName: () => '_worker.js' },
     rollupOptions: {
-      output: { format: 'es', inlineDynamicImports: true }
+      output: { format: 'es', codeSplitting: false }
     }
   }
 });

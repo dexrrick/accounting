@@ -11,6 +11,7 @@ import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge2
 import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from '../engine/acraAnnualReturnApplication';
 import type { ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
+import type { LlmUsageCallback } from './aiUsage';
 import { getRequestTimeoutMs } from './requestDeadline';
 import {
   ensureRequestCompletenessContext,
@@ -1034,7 +1035,8 @@ export async function interpretSemanticQuestion(
   provider?: ProviderSettings | string,
   callStructured: typeof executeStructuredLlmCall = executeStructuredLlmCall,
   conversation?: AdvisoryConversation,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onUsage?: LlmUsageCallback
 ): Promise<SemanticQuestionUnderstanding> {
   const transportAttempts: TransportAttemptDiagnostic[] = [];
   if (!hasConfiguredProvider(provider)) return {
@@ -1065,7 +1067,8 @@ export async function interpretSemanticQuestion(
       retryGeminiTransientFailures: true,
       captureTransportAttemptDiagnostics: transportAttempts
     } : {}),
-    ...(signal ? { signal } : {})
+    ...(signal ? { signal } : {}),
+    ...(onUsage ? { onUsage } : {})
   };
   try {
     const response = await callStructured(prompt, SYSTEM_INSTRUCTION, provider, structuredOptions);
@@ -2172,12 +2175,6 @@ function deriveRequestedIssueSpecificity(
   // Unknown intent is deliberately conservative. A provider hint or the root
   // OR flag must never turn an unresolved issue into source-only evidence.
   return issueRequiresUserSpecificFacts(query, issue.operation, issue.subject, alignToIssue) ?? true;
-}
-
-/** Specificity metadata is derived, so disagreement with a historical provider flag is not a contradiction. */
-export function hasSemanticQueryContractContradiction(query: string, value: unknown): boolean {
-  void query;
-  return isRecord(value) && hasSemanticContractContradiction(value);
 }
 
 function validatedSemanticForQuery(query: string, understanding: SemanticQuestionUnderstanding): SemanticQuestionInterpretation | undefined {

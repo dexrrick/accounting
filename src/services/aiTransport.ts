@@ -9,6 +9,7 @@
 
 import type { ProviderSettings } from '../types/provider';
 import { fetchGemini } from './geminiProxyTransport';
+import { emitLlmUsage, readLlmUsage, type LlmUsageCallback } from './aiUsage';
 
 export const MAX_STRUCTURED_LLM_INPUT_CHARS = 100_000;
 const MAX_GEMINI_ERROR_BODY_BYTES = 8_192;
@@ -142,6 +143,8 @@ export function toSafeProviderError(provider: string, status: number): Error {
 }
 
 export interface StructuredLlmOptions {
+  /** Optional, best-effort observer for provider-reported token counts. */
+  onUsage?: LlmUsageCallback;
   jsonMode?: boolean;
   model?: string;
   /** Optional JSON Schema constraint supported by Gemini structured output. Other providers ignore it. */
@@ -307,7 +310,7 @@ async function executeStructuredLlmCallOnce(
     if (typeof providerOrApiKey === 'string' && providerOrApiKey.trim().length > 10) {
       const apiKey = providerOrApiKey.trim();
       const model = options.model || 'gemini-3.5-flash-lite';
-      return await callGeminiDirect(apiKey, model, prompt, systemInstruction, controller.signal, options.temperature, options.jsonMode !== false, options.responseJsonSchema, options.onGeminiErrorDiagnostic, timeoutMs);
+      return await callGeminiDirect(apiKey, model, prompt, systemInstruction, controller.signal, options, timeoutMs);
     }
 
     // 2. Structured ProviderSettings
@@ -320,7 +323,7 @@ async function executeStructuredLlmCallOnce(
           throw new Error('Gemini API key is not configured or too short.');
         }
         const model = options.model || providerOrApiKey.gemini?.model || 'gemini-3.5-flash-lite';
-        return await callGeminiDirect(apiKey, model, prompt, systemInstruction, controller.signal, options.temperature, options.jsonMode !== false, options.responseJsonSchema, options.onGeminiErrorDiagnostic, timeoutMs);
+        return await callGeminiDirect(apiKey, model, prompt, systemInstruction, controller.signal, options, timeoutMs);
       }
 
       if (active === 'azure') {
@@ -354,6 +357,7 @@ async function executeStructuredLlmCallOnce(
           throw toSafeProviderError('Azure OpenAI', res.status);
         }
         const data = await res.json();
+        if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage('azure', data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
         if (!text) throw new Error('Empty response from Azure OpenAI');
         return text;
@@ -390,6 +394,7 @@ async function executeStructuredLlmCallOnce(
           throw toSafeProviderError('OpenAI', res.status);
         }
         const data = await res.json();
+        if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage('openai', data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
         if (!text) throw new Error('Empty response from OpenAI');
         return text;
@@ -475,13 +480,12 @@ async function callGeminiDirect(
   prompt: string,
   systemInstruction: string,
   signal: AbortSignal,
-  temperature: number = 0.1,
-  jsonMode: boolean = true,
-  responseJsonSchema?: Readonly<Record<string, unknown>>,
-  onGeminiDiagnostic?: GeminiProviderDiagnosticCallback,
-  requestTimeoutMs = 45_000
+  options: StructuredLlmOptions,
+  requestTimeoutMs: number
 ): Promise<string> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const { temperature = 0.1, responseJsonSchema, onGeminiErrorDiagnostic, onUsage } = options;
+  const jsonMode = options.jsonMode !== false;
 
   const requestBody: any = {
     contents: [
@@ -517,13 +521,14 @@ async function callGeminiDirect(
   }, requestTimeoutMs);
 
   if (!res.ok) {
-    if (onGeminiDiagnostic) {
-      await emitGeminiDiagnostic(res, onGeminiDiagnostic);
+    if (onGeminiErrorDiagnostic) {
+      await emitGeminiDiagnostic(res, onGeminiErrorDiagnostic);
     }
     throw toSafeProviderError('Gemini API', res.status);
   }
 
   const data = await res.json();
+  if (onUsage && !signal.aborted) emitLlmUsage(readLlmUsage('gemini', data?.usageMetadata), onUsage);
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) {
     throw new Error('Empty response from Gemini API');
