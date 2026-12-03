@@ -11,6 +11,8 @@ import {
 } from './groundingContextBuilder';
 import { RequestProfiler } from './telemetry';
 import { readLlmUsage } from './aiUsage';
+import { enforceAccountingResponseGuardrails } from './accountingResponseGuardrails';
+import { condenseAccountingHistory } from './accountingPromptHistory';
 import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
 
 /**
@@ -59,23 +61,19 @@ export function buildAccountingMessages(
     { role: 'system', content: systemInstruction }
   ];
 
-  const conversationTurns = (chatHistory || [])
-    .filter((m) => m.id !== 'welcome-msg' && m.text && !m.text.startsWith('⚠️ **Processing Error**'))
-    .slice(-8);
-
-  for (const m of conversationTurns) {
-    messages.push({
-      role: m.sender === 'user' ? 'user' : 'assistant',
-      content: m.text
-    });
+  const conversationTurns = condenseAccountingHistory(chatHistory, Boolean(groundedContext?.evidenceQuality));
+  const lastTurn = conversationTurns.at(-1);
+  if (lastTurn?.role === 'user' && lastTurn.content.trim() === userInput.trim()) {
+    conversationTurns.pop();
   }
+  messages.push(...conversationTurns);
 
   const activeScenarioSummary = currentScenario ? `
 [CURRENT ACTIVE TRANSACTION CONTEXT]
 Transaction Title: ${currentScenario.transactionTitle || 'N/A'}
 Functional Currency: ${currentScenario.functionalCurrency || 'SGD'}
 Active Parameters:
-${JSON.stringify(currentScenario.keyParameters || [], null, 2)}
+${JSON.stringify(groundedContext?.evidenceQuality ? [] : currentScenario.keyParameters || [], null, 2)}
 Active Double Entry Journal Groups:
 ${currentScenario.directGroups?.map((g, idx) => `Group #${idx + 1} (${g.eventDate}) - ${g.title}:\n` + g.lines.map(l => `  ${l.debit > 0 ? `Debit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.debit}` : `Credit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.credit}`}`).join('\n')).join('\n') || 'None'}
 ` : '';
@@ -111,7 +109,11 @@ export function parseAccountingAIResponse(
     currentInformationRequired: false
   };
 
-  return postProcessAIResponse(parsed, currentScenario, userInput, fallbackContext, deterministicScenario, standard);
+  const result = postProcessAIResponse(parsed, currentScenario, userInput, fallbackContext, deterministicScenario, standard);
+  return enforceAccountingResponseGuardrails(
+    result, fallbackContext.semanticUnderstanding, currentScenario,
+    deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency
+  );
 }
 
 export async function callAzureOpenAI(

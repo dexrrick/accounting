@@ -72,6 +72,66 @@ try {
   globalThis.fetch = originalFetch;
 }
 
+try {
+  for (const status of [400, 401, 403, 404, 413, 429, 500, 502, 503, 504]) {
+    const calls = [];
+    globalThis.fetch = async input => {
+      calls.push(String(input));
+      return calls.length === 1
+        ? new Response('private upstream error', { status })
+        : Response.json(candidate({}));
+    };
+    const request = callGeminiAPI(query, null, 'SFRS_I', 'test-key', 'gemini-3.5-flash-lite',
+      [], context, null, new RequestProfiler(query));
+    if (status < 500) {
+      await assert.rejects(request, error => {
+        assert.match(error.message, new RegExp(`HTTP ${status}`));
+        assert.doesNotMatch(error.message, /private upstream error/);
+        return true;
+      });
+      assert.equal(calls.length, 1);
+    } else {
+      await request;
+      assert.equal(calls.length, 2);
+      assert.match(calls[1], /:generateContent$/);
+    }
+    assert.match(calls[0], /:streamGenerateContent/);
+  }
+
+  let imageProviderCalls = 0;
+  globalThis.fetch = async () => {
+    imageProviderCalls++;
+    throw new Error('Unsupported image requests must stop before fetching');
+  };
+  for (const activeProvider of ['azure', 'openai', 'offline']) {
+    const attachmentQuery = 'Please check the attached invoice for SGD 5,000.';
+    const response = await processAccountingQuery(attachmentQuery, null, 'SFRS_I', {
+      activeProvider,
+      azure: { endpoint: 'test-azure', apiKey: 'offline-test-key' },
+      openai: { apiKey: 'offline-test-key' }
+    }, undefined, [{ id: 'attached', sender: 'user', text: attachmentQuery, images: [image] }]);
+    assert.match(response.messageText, /Select a Gemini model/);
+    assert.equal(response.providerStatus, 'NOT_ATTEMPTED');
+    assert.equal(response.imageAnalysisFailed, true);
+    assert.deepEqual(response.scenarioState.directGroups, []);
+  }
+  assert.equal(imageProviderCalls, 0);
+  const historicalAttachment = await processAccountingQuery('What does amortisation mean?', null, 'SFRS_I', {
+    activeProvider: 'offline'
+  }, undefined, [{ id: 'historical', sender: 'user', text: 'Read the previous invoice', images: [image] }]);
+  assert.doesNotMatch(historicalAttachment.messageText, /Image analysis unavailable/);
+  const repeatedQuestion = 'New scenario: what does amortisation mean?';
+  const olderMatchingAttachment = await processAccountingQuery(repeatedQuestion, null, 'SFRS_I', {
+    activeProvider: 'offline'
+  }, undefined, [
+    { id: 'earlier', sender: 'user', text: repeatedQuestion, images: [image] },
+    { id: 'latest', sender: 'user', text: 'Thanks for checking that.' }
+  ]);
+  assert.doesNotMatch(olderMatchingAttachment.messageText, /Image analysis unavailable/);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
 globalThis.window = { location: { href: 'https://example.test' } };
 const feedback = compileFeedbackReport({
   description: 'Vision request failed', messages: [{ id: 'u1', sender: 'user', timestamp: '15/09/2026', text: 'Check this invoice', images: [{ id: 'img-1', fileName: 'invoice.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,private-image-content', size: 4 }] }], scenario: null,

@@ -3356,7 +3356,107 @@ EVIDENCE-FIRST REASONING PRINCIPLES (MANDATORY SAFEGUARDS)
 10. INCOMPLETE EVIDENCE: If evidence conflicts or is incomplete, state the limitation instead of guessing.
 11. CONCEPTUAL EXPLANATIONS: General model knowledge may be used for explanatory context, but must NOT be presented as verified authoritative evidence or given fabricated citations.
 12. SIMPLE-QUESTION DEFAULT: For a short request to define or explain a term, answer the question directly even when no repository record is retrieved. Give a concise general explanation, explicitly label it as general explanatory context, and do not invent a statute, regulator, section, rate, threshold, deadline, eligibility condition, or source link. Do NOT respond only with "I couldn't verify the applicable current source from the available evidence." That wording is reserved for a request that actually requires a current legal, regulatory, tax, rate, threshold, deadline, or eligibility conclusion.
+`;
 
+  // Keep the selected schema in the static prefix for provider prompt caching.
+  if (context.classification.intent === 'STATUTORY_ADVISORY') {
+    prompt += `
+================================================================================
+RESPONSE FORMAT SPECIFICATION (COMPACT STATUTORY DECISION SCHEMA)
+================================================================================
+CRITICAL FOR LATENCY & ACCURACY:
+Do NOT write verbose markdown essays or redundant nested structures in JSON.
+Deterministic application code automatically renders the markdown headers, citation badges, and UI cards.
+Return ONLY this concise, compact JSON payload:
+{
+  "directAnswer": "Clear, direct answer. If no supplied evidence supports a legal claim, provide a general explanation clearly labelled as non-authoritative explanatory context rather than inventing a citation or returning only a verification disclaimer.",
+  "keyRules": [
+    "Specific statutory rule 1 with statutory numbers/thresholds/formula",
+    "Specific statutory rule 2..."
+  ],
+  "caveats": [
+    "Qualifying condition or exception 1..."
+  ],
+  "statuteReferences": [
+    {
+      "standard": "Act Name (e.g. Employment Act 1968)",
+      "paragraph": "Section or Part (e.g. Part IV §38)",
+      "authority": "MOM" | "CPF" | "IRAS" | "ACRA",
+      "officialSourceUrl": "https://sso.agc.gov.sg/..."
+    }
+  ]
+}
+Return pure JSON only.
+`;
+  } else if (context.classification.intent === 'TRANSACTION' || context.classification.journalEntryRequired) {
+    prompt += `
+================================================================================
+RESPONSE FORMAT SPECIFICATION (COMPACT TRANSACTION & JOURNAL DECISION SCHEMA)
+================================================================================
+CRITICAL FOR LATENCY & ACCURACY:
+Do NOT write verbose markdown essays, redundant nested structures, or monetary amounts in JSON.
+The deterministic accounting engine automatically computes debit/credit balancing, monetary amounts, foreign exchange rates, and UI parameters.
+Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,000, $50,000, etc.). Focus strictly on accounting classification, applicable standard, required account names, categories, debit/credit orientation, and missing valuation facts.
+Return ONLY this concise, compact JSON payload:
+{
+  "transactionNature": "Brief title/nature of the transaction",
+  "treatment": "Authoritative financial reporting treatment under ${stdLabel}",
+  "requiredAccounts": [
+    {
+      "accountName": "Account Name (e.g. Office Equipment)",
+      "category": "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE",
+      "debitCredit": "DEBIT" | "CREDIT",
+      "rationale": "Why debited/credited"
+    }
+  ],
+  "bifurcateFx": true | false,
+  "tradeDiscountHandling": "string",
+  "missingFacts": ["Any missing facts required to establish final treatment"],
+  "assumptions": [
+    { "field": "string", "assumedValue": "string", "basis": "string", "materiality": "HIGH" | "MEDIUM" | "LOW" }
+  ],
+  "citations": [
+    {
+      "standard": "SFRS(I) Standard or Act Name",
+      "paragraph": "§Paragraph or Section",
+      "authority": "ASC" | "ACRA" | "IRAS" | "MOM" | "CPF",
+      "officialSourceUrl": "string"
+    }
+  ]
+}
+Return pure JSON only.
+`;
+  } else {
+    prompt += `
+================================================================================
+RESPONSE FORMAT SPECIFICATION (COMPACT ACCOUNTING REASONING SCHEMA)
+================================================================================
+CRITICAL FOR LATENCY & ACCURACY:
+Do NOT write verbose markdown essays or duplicate boilerplate. Focus strictly on professional reasoning and technical treatment.
+Return ONLY this concise, compact JSON payload:
+{
+  "decision": "Core conclusion on recognition, measurement, or compliance",
+  "treatment": "Detailed financial reporting treatment under ${stdLabel}",
+  "reasoning": "Technical rationale applying the standard or statutory provision to user facts",
+  "singaporeTaxImpact": "Tax deductibility under Income Tax Act, capital allowances, or GST impact",
+  "missingFacts": ["Any missing material facts required before reaching final conclusion"],
+  "assumptions": [
+    { "field": "string", "assumedValue": "string", "basis": "string", "materiality": "HIGH" | "MEDIUM" | "LOW" }
+  ],
+  "citations": [
+    {
+      "standard": "Standard or Act Name",
+      "paragraph": "§Paragraph or Section",
+      "authority": "ASC" | "ACRA" | "IRAS" | "MOM" | "CPF",
+      "officialSourceUrl": "string"
+    }
+  ]
+}
+Return pure JSON only.
+`;
+  }
+
+  prompt += `
 ================================================================================
 GROUNDED REASONING CONTEXT SUPPLIED TO YOU
 ================================================================================
@@ -3483,104 +3583,6 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
     }
   } else {
     prompt += `• Standard accounting accrual and math balancing conventions apply.\n`;
-  }
-
-  // Section 8: Compact Decision Schema Specification
-  if (context.classification.intent === 'STATUTORY_ADVISORY') {
-    prompt += `
-================================================================================
-RESPONSE FORMAT SPECIFICATION (COMPACT STATUTORY DECISION SCHEMA)
-================================================================================
-CRITICAL FOR LATENCY & ACCURACY:
-Do NOT write verbose markdown essays or redundant nested structures in JSON.
-Deterministic application code automatically renders the markdown headers, citation badges, and UI cards.
-Return ONLY this concise, compact JSON payload:
-{
-  "directAnswer": "Clear, direct answer. If no supplied evidence supports a legal claim, provide a general explanation clearly labelled as non-authoritative explanatory context rather than inventing a citation or returning only a verification disclaimer.",
-  "keyRules": [
-    "Specific statutory rule 1 with statutory numbers/thresholds/formula",
-    "Specific statutory rule 2..."
-  ],
-  "caveats": [
-    "Qualifying condition or exception 1..."
-  ],
-  "statuteReferences": [
-    {
-      "standard": "Act Name (e.g. Employment Act 1968)",
-      "paragraph": "Section or Part (e.g. Part IV §38)",
-      "authority": "MOM" | "CPF" | "IRAS" | "ACRA",
-      "officialSourceUrl": "https://sso.agc.gov.sg/..."
-    }
-  ]
-}
-Return pure JSON only.
-`;
-  } else if (context.classification.intent === 'TRANSACTION' || context.classification.journalEntryRequired) {
-    prompt += `
-================================================================================
-RESPONSE FORMAT SPECIFICATION (COMPACT TRANSACTION & JOURNAL DECISION SCHEMA)
-================================================================================
-CRITICAL FOR LATENCY & ACCURACY:
-Do NOT write verbose markdown essays, redundant nested structures, or monetary amounts in JSON.
-The deterministic accounting engine automatically computes debit/credit balancing, monetary amounts, foreign exchange rates, and UI parameters.
-Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,000, $50,000, etc.). Focus strictly on accounting classification, applicable standard, required account names, categories, debit/credit orientation, and missing valuation facts.
-Return ONLY this concise, compact JSON payload:
-{
-  "transactionNature": "Brief title/nature of the transaction",
-  "treatment": "Authoritative financial reporting treatment under ${stdLabel}",
-  "requiredAccounts": [
-    {
-      "accountName": "Account Name (e.g. Office Equipment)",
-      "category": "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE",
-      "debitCredit": "DEBIT" | "CREDIT",
-      "rationale": "Why debited/credited"
-    }
-  ],
-  "bifurcateFx": true | false,
-  "tradeDiscountHandling": "string",
-  "missingFacts": ["Any missing facts required to establish final treatment"],
-  "assumptions": [
-    { "field": "string", "assumedValue": "string", "basis": "string", "materiality": "HIGH" | "MEDIUM" | "LOW" }
-  ],
-  "citations": [
-    {
-      "standard": "SFRS(I) Standard or Act Name",
-      "paragraph": "§Paragraph or Section",
-      "authority": "ASC" | "ACRA" | "IRAS" | "MOM" | "CPF",
-      "officialSourceUrl": "string"
-    }
-  ]
-}
-Return pure JSON only.
-`;
-  } else {
-    prompt += `
-================================================================================
-RESPONSE FORMAT SPECIFICATION (COMPACT ACCOUNTING REASONING SCHEMA)
-================================================================================
-CRITICAL FOR LATENCY & ACCURACY:
-Do NOT write verbose markdown essays or duplicate boilerplate. Focus strictly on professional reasoning and technical treatment.
-Return ONLY this concise, compact JSON payload:
-{
-  "decision": "Core conclusion on recognition, measurement, or compliance",
-  "treatment": "Detailed financial reporting treatment under ${stdLabel}",
-  "reasoning": "Technical rationale applying the standard or statutory provision to user facts",
-  "singaporeTaxImpact": "Tax deductibility under Income Tax Act, capital allowances, or GST impact",
-  "missingFacts": ["Any missing material facts required before reaching final conclusion"],
-  "assumptions": [
-    { "field": "string", "assumedValue": "string", "basis": "string", "materiality": "HIGH" | "MEDIUM" | "LOW" }
-  ],
-  "citations": [
-    {
-      "standard": "Standard or Act Name",
-      "paragraph": "§Paragraph or Section",
-      "authority": "ASC" | "ACRA" | "IRAS" | "MOM" | "CPF",
-      "officialSourceUrl": "string"
-    }
-  ]
-}
-Return pure JSON only.
-`;
   }
 
   return prompt;
