@@ -10,12 +10,16 @@ import {
   startsNewAccountingScenario
 } from './conversationBoundary';
 import { extractAccountingContext } from './conversationAccountingState';
+import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { defaultTransactionUnderstandingService } from './transactionUnderstandingService';
+import { resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
 
 export interface JournalValidationContext {
   rawQuery?: string;
   evidenceTexts?: string[];
   hasPriorContextAmount?: boolean;
+  /** The active scenario when it is distinct from the last committed journal. */
+  clarificationScenario?: AccountingScenarioState | null;
 }
 
 /** Returns true when a scenario carries verified positive numeric evidence from an attached image. */
@@ -54,6 +58,43 @@ function hasCumulativeGroupContinuation(
   return priorGroups.every(g => Boolean(g.id && candidateIds.has(g.id)));
 }
 
+function needsBasicClarificationProof(
+  prior: AccountingScenarioState | null | undefined,
+  candidate: AccountingScenarioState
+): boolean {
+  return prior?.scenarioType === 'BASIC_BOOKKEEPING' && !prior.isComplete &&
+    candidate.scenarioType === 'BASIC_BOOKKEEPING' && candidate.isComplete &&
+    Boolean(prior.missingFields?.length);
+}
+
+function hasResolvedBasicClarification(
+  prior: AccountingScenarioState | null | undefined,
+  candidate: AccountingScenarioState,
+  query: string
+): boolean {
+  if (!prior || !needsBasicClarificationProof(prior, candidate) || candidate.authorityStatus !== 'DETERMINISTIC' ||
+      !hasVerifiedPriorMonetaryFacts(prior) || startsNewAccountingScenario(query, prior)) {
+    return false;
+  }
+
+  // Reconstruct the narrowly scoped engine reply. A prior amount is admissible
+  // only if the completed journal matches the facts the resolver retained.
+  const resolved = resolveBasicOwnerDrawingsFollowUp(query, prior);
+  if (!resolved?.isComplete || resolved.rawQuery !== candidate.rawQuery || resolved.amount !== candidate.amount ||
+      resolved.functionalCurrency !== candidate.functionalCurrency || resolved.transactionCurrency !== candidate.transactionCurrency) return false;
+  const groups = candidate.directGroups || [];
+  const expectedGroups = resolved.directGroups || [];
+  return groups.length > 0 && groups.length === expectedGroups.length &&
+    groups.every((group, index) => {
+      const expected = expectedGroups[index];
+      return group.eventDate === expected.eventDate && group.lines.length === expected.lines.length &&
+        group.lines.every((line, lineIndex) => {
+          const expectedLine = expected.lines[lineIndex];
+          return line.accountCode === expectedLine.accountCode && line.debit === expectedLine.debit && line.credit === expectedLine.credit;
+        });
+    });
+}
+
 /**
  * Returns true only when `prior` exists, carries verified monetary facts,
  * and `candidate` is explicitly linked to or semantically continues the same
@@ -65,6 +106,18 @@ export function hasSameTransactionPriorMonetaryEvidence(
   rawQuery?: string
 ): boolean {
   if (!prior || !hasVerifiedPriorMonetaryFacts(prior)) return false;
+  const effectiveQuery = (rawQuery ?? candidate.rawQuery ?? '').trim();
+  if (!effectiveQuery || startsNewAccountingScenario(effectiveQuery, prior)) return false;
+  const obligation = detectObligationIdentity(effectiveQuery);
+  if (obligation.declaresSeparateNewObligation) return false;
+  const reference = extractObligationReference(effectiveQuery);
+  if (reference && reference !== extractObligationReference(prior.rawQuery || '') &&
+      !extractAccountingContext(prior).outstandingBalances.some(balance => balance.documentReference === reference)) {
+    return false;
+  }
+  if (needsBasicClarificationProof(prior, candidate)) {
+    return hasResolvedBasicClarification(prior, candidate, effectiveQuery);
+  }
 
   // Conflicting explicit transactionIds are strictly separate transactions.
   if (prior.transactionId && candidate.transactionId) {
@@ -84,9 +137,6 @@ export function hasSameTransactionPriorMonetaryEvidence(
     if (candidateTargetsPrior) return true;
   }
 
-  const effectiveQuery = (rawQuery ?? candidate.rawQuery ?? '').trim();
-  if (effectiveQuery && startsNewAccountingScenario(effectiveQuery, prior)) return false;
-
   // Shared verified image evidence linkage.
   const priorImageIds = new Set((prior.imageEvidence || []).map(img => img.imageId).filter(Boolean));
   if (priorImageIds.size > 0 && hasVerifiedImageMonetaryEvidence(prior)) {
@@ -94,38 +144,58 @@ export function hasSameTransactionPriorMonetaryEvidence(
     if (sharesImage) return true;
   }
 
-  if (!effectiveQuery) return false;
   if (isJournalDisplayRequest(effectiveQuery)) return true;
 
   const relation = assessConversationRelation(effectiveQuery, prior, prior);
   if (relation !== 'RELATED') return false;
 
-  // 1. Completing a pending incomplete transaction via clarification reply.
-  if (!prior.isComplete && (prior.missingFields?.length ?? 0) > 0) {
-    return true;
+  const priorContext = extractAccountingContext(prior);
+  const hasOpenBalance = priorContext.outstandingBalances.some(balance => balance.remainingAmount > 0);
+  const isAmendmentRequest =
+    Boolean(candidate.factAmendments?.length) ||
+    resolveFactAmendment(effectiveQuery, prior).intent === 'FACT_AMENDMENT';
+
+  // A settlement inquiry targeting a complete transaction that has zero open balance
+  // (e.g. already paid in full) must not inherit prior monetary evidence as a settlement.
+  const isSettlementInquiry = /\b(?:settle|settling|settlement|pay\s+off|clear(?:ing)?)\b/i.test(effectiveQuery);
+  if (isSettlementInquiry && !isAmendmentRequest && prior.isComplete && !hasOpenBalance) {
+    return false;
+  }
+
+  if (!prior.isComplete) {
+    const hasDirectReference = /\b(?:this|that|the\s+(?:same|above|previous|prior|earlier|existing|said))\s+(?:expense|transaction|purchase|sale|invoice|bill|payment|fee|cost|charge|membership|amount|asset|equipment|item)\b/i.test(effectiveQuery);
+    const suppliesPendingFact = Boolean(prior.missingFields?.length) &&
+      /^(?:yes|no|cash|bank transfer|paynow|giro|cheque|credit|unpaid|paid|(?:by|via|in)\s+(?:bank transfer|paynow|giro|cheque|cash)|(?:sgd\s*|s\$\s*|\$\s*)?\d[\d,.]*(?:\s*(?:%|days?|months?|years?))?|(?:on\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{4})[.!]?$/i.test(effectiveQuery);
+    return Boolean(reference || isAmendmentRequest || hasDirectReference ||
+      hasExplicitPriorFactReference(effectiveQuery, prior) || suppliesPendingFact);
   }
 
   // 2. Fact amendment or explicit reference to the prior transaction's facts.
   if (
-    Boolean(candidate.factAmendments?.length) ||
-    resolveFactAmendment(effectiveQuery, prior).intent === 'FACT_AMENDMENT' ||
+    isAmendmentRequest ||
     hasExplicitPriorFactReference(effectiveQuery, prior)
   ) {
     return true;
   }
 
   // 3. Semantic follow-up (settlement, partial settlement, hypothetical branch, reclassification).
-  if (candidate.semanticUnderstanding?.followUpAnalysis?.isFollowUp) {
+  const isSupportedFollowUp = (analysis?: { isFollowUp?: boolean; eventType?: string }): boolean => {
+    if (!analysis?.isFollowUp) return false;
+    if (analysis.eventType === 'settlement' || analysis.eventType === 'partial_settlement') {
+      return hasOpenBalance;
+    }
+    return true;
+  };
+  if (isSupportedFollowUp(candidate.semanticUnderstanding?.followUpAnalysis)) {
     return true;
   }
-  const priorContext = extractAccountingContext(prior);
   const semanticFollowUp = defaultTransactionUnderstandingService.understandTransactionSync(
     effectiveQuery,
     prior.functionalCurrency || 'SGD',
     'SG',
     priorContext
   );
-  if (semanticFollowUp.followUpAnalysis?.isFollowUp) {
+  if (isSupportedFollowUp(semanticFollowUp.followUpAnalysis)) {
     return true;
   }
 
@@ -160,7 +230,12 @@ export function updateCommittedJournalScenario(
   validationContext?: JournalValidationContext
 ): AccountingScenarioState | null {
   const priorScenario = resetPrevious ? null : previous;
-  if (!candidate || !candidate.isComplete || candidate.isHypothetical) return priorScenario;
+  const hasCompleteJournal = Boolean(
+    candidate &&
+    !candidate.isHypothetical &&
+    (candidate.isComplete || (candidate.hasCompleteDeterministicJournal && !(candidate.missingFields?.length)))
+  );
+  if (!candidate || !hasCompleteJournal) return priorScenario;
 
   const outputGroups = calculateDoubleEntries(candidate, standard).groups;
   if (candidate.directGroups?.some(group => group.isHypothetical) ||
@@ -174,7 +249,8 @@ export function updateCommittedJournalScenario(
     (!resetPrevious && hasVerifiedImageMonetaryEvidence(priorScenario) && sameTransactionPrior);
   const hasPriorContextAmount = Boolean(
     validationContext?.hasPriorContextAmount ||
-    sameTransactionPrior
+    sameTransactionPrior ||
+    (!resetPrevious && hasResolvedBasicClarification(validationContext?.clarificationScenario, candidate, effectiveRawQuery))
   );
   const allowContextEvidenceTexts = !resetPrevious && (!priorScenario || sameTransactionPrior);
   const integrity = validateJournalGroups(groups, {
@@ -186,8 +262,15 @@ export function updateCommittedJournalScenario(
   if (groups.length === 0 || !integrity.isValid) return priorScenario;
   return {
     ...candidate,
+    hasCompleteDeterministicJournal: candidate.hasCompleteDeterministicJournal,
     directGroups: groups,
     committedDirectGroups: groups,
+    ...(candidate.hasCompleteDeterministicJournal
+      ? {
+          actualEvents: candidate.actualEvents,
+          accountingEvents: candidate.accountingEvents
+        }
+      : {}),
     projectedGroups: undefined,
     isHypothetical: false
   };
@@ -197,18 +280,22 @@ export function updateCommittedJournalScenario(
 export function getDisplayableUncommittedJournalGroups(
   candidate: AccountingScenarioState | null,
   standard: AccountingStandard,
-  validationContext?: JournalValidationContext
+  validationContext?: JournalValidationContext,
+  priorScenario?: AccountingScenarioState | null
 ) {
   if (!candidate || candidate.isHypothetical || candidate.missingFacts?.length || candidate.missingFields?.length) return [];
   const groups = calculateDoubleEntries(candidate, standard).groups;
   const effectiveRawQuery = validationContext?.rawQuery ?? candidate.rawQuery;
-  const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate);
-  const hasPriorContextAmount = Boolean(validationContext?.hasPriorContextAmount);
+  const sameTransactionPrior = Boolean(priorScenario && hasSameTransactionPriorMonetaryEvidence(priorScenario, candidate, effectiveRawQuery));
+  const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate) ||
+    (hasVerifiedImageMonetaryEvidence(priorScenario) && sameTransactionPrior);
+  const hasPriorContextAmount = Boolean(validationContext?.hasPriorContextAmount || sameTransactionPrior);
+  const allowContextEvidenceTexts = !priorScenario || sameTransactionPrior;
   const integrity = validateJournalGroups(groups, {
     rawQuery: effectiveRawQuery,
     hasPriorContextAmount,
     hasImageEvidence,
-    evidenceTexts: validationContext?.evidenceTexts
+    evidenceTexts: allowContextEvidenceTexts ? validationContext?.evidenceTexts : undefined
   });
   if (groups.length === 0 || groups.some(group => group.isHypothetical) || !integrity.isValid) return [];
   return groups.some(group => group.authorityStatus === 'AI_PROPOSED' || group.authorityStatus === 'CONDITIONAL') ? groups : [];

@@ -397,11 +397,18 @@ export function assembleDeterministicResponse(
     ? calculateAccountingDelta(extractAccountingContext(currentScenario), followUp!, settlementCurrency)
     : null;
 
+  const hasPrecomputedDeterministicSettlement = Boolean(
+    hasAuthoritativeDeterministicEntries &&
+    !currentScenario &&
+    deterministicScenario?.isComplete &&
+    deterministicScenario?.authorityStatus === 'DETERMINISTIC'
+  );
+
   // Never let a model fill a settlement gap with a generic journal.  A
   // settlement is permissible only when the committed state contains one
   // resolvable outstanding balance.  This check deliberately happens before
   // accepting either deterministic fallback groups or AI-supplied groups.
-  if (isSettlementFollowUp) {
+  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement) {
     if (!settlementDelta?.resultingAccountingEvent) {
       const baseState = currentScenario || deterministicScenario;
       const clarification = 'I cannot post a settlement journal because the payment does not match one outstanding balance, or it exceeds that balance. Please identify the original transaction, confirm the settlement amount, and explain any excess.';
@@ -431,7 +438,7 @@ export function assembleDeterministicResponse(
     }
   }
 
-  if (hasAuthoritativeDeterministicEntries && !isSettlementFollowUp) {
+  if (hasAuthoritativeDeterministicEntries && (!isSettlementFollowUp || !settlementDelta?.resultingAccountingEvent)) {
     // Deterministic engine calculations strictly govern
     directGroups = deterministicScenario!.directGroups!.map(grp => ({
       ...grp,

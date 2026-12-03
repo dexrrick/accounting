@@ -699,8 +699,14 @@ function isHyphenatedLexicalConjunction(query: string, index: number, conjunctio
   return query[index - 1] === '-' && query[index + conjunctionLength] === '-';
 }
 
+/** Distinguish Partial Tax Exemption from a private limited company's suffix. */
+export function hasPartialTaxExemptionAcronym(text: string): boolean {
+  return /\bpte\b(?!\.?\s+ltd\b)/i.test(text);
+}
+
 function keywordMatches(text: string, keyword: string): boolean {
   const normalizedKeyword = keyword.toLowerCase();
+  if (normalizedKeyword === 'pte') return hasPartialTaxExemptionAcronym(text);
   // Statute section labels are identifiers: section 14 must not match
   // section 14N, which is a distinct Income Tax Act provision.
   if (normalizedKeyword === 'section 14') {

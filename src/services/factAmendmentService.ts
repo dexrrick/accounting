@@ -1,4 +1,5 @@
 import type { AccountingScenarioState } from '../types/accounting';
+import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
 export type FollowUpIntent = 'NEW_TRANSACTION' | 'SETTLEMENT' | 'HYPOTHETICAL_PROJECTION' | 'FACT_AMENDMENT' | 'QUESTION';
 
@@ -18,7 +19,7 @@ export interface FollowUpResolution {
   clarificationNeeded?: string;
 }
 
-const CORRECTION_MARKER = /\b(i mean|actually|correction|correct(?:ion|ed)?|rather|instead|not\s+\S+\s+but)\b/i;
+const CORRECTION_MARKER = /\b(i mean|actually|correction|correct(?:ion|ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but)\b/i;
 const SINGLE_MONTHLY_SALARY_DECLARATION = /^\s*(?:(?:actually|i mean|correction|correct(?:ion|ed)?|rather|instead)\s*,?\s*)?(?:(?:the|my|our|his|her|their|employee['’]s|worker['’]s|staff['’]s)\s+)?(?:(?:monthly|basic|gross)\s+)?(?:salary|wages?|pay)(?:\s+for\s+cpf)?\s+(?:is|was|should\s+be)\s+(?:(?:sgd|s\$|usd|eur|gbp|\$)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|thousand|million))?(?:\s*(?:per\s+month|a\s+month|\/month|monthly))?[.!?]?\s*$/i;
 const MONTHLY_RATE_CORRECTION_DECLARATION = /^\s*(?:actually|i mean|correction|correct(?:ion|ed)?|rather|instead)\s*,?\s*(?:(?:it|that|the\s+amount)\s+(?:is|was|should\s+be)\s+)?(?:(?:sgd|s\$|usd|eur|gbp|\$)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|million|thousand))?\s*(?:per\s+month|a\s+month|\/month|monthly)[.!?]?\s*$/i;
 
@@ -28,7 +29,18 @@ export function isSingleMonthlySalaryAmendment(query: string): boolean {
 }
 
 function parseAmount(query: string): number | undefined {
-  const match = query.match(/(?:sgd|usd|eur|gbp|\$)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|million|thousand)\b)?\s*(?:a\s*month|\/month|monthly|per\s*month)?/i);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query)
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b/g, ' ')
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+\d{4})?\b/gi, ' ')
+    .replace(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?,?(?:\s+\d{4})?\b/gi, ' ')
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)\b/gi, ' ');
+  // Do not treat bare numbers in a date-only correction (e.g. "the pay date was ...") as monetary amounts.
+  if (/\b(?:pay\s+date|transaction\s+date|sale\s+date|invoice\s+date|event\s+date|date\s+(?:was|is))\b/i.test(sanitized) &&
+      !/(?:\b(?:sgd|usd|eur|gbp)|s\$|\$)/i.test(sanitized)) {
+    return undefined;
+  }
+  const match = sanitized.match(/(?:sgd|usd|eur|gbp|s\$|\$)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|million|thousand)\b)?\s*(?:a\s*month|\/month|monthly|per\s*month)?/i);
   if (!match?.[1]) return undefined;
   let amount = Number(match[1].replace(/,/g, ''));
   const magnitude = match[2]?.toLowerCase();

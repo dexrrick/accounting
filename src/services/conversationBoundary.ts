@@ -2,6 +2,7 @@ import type { AccountingScenarioState } from '../types/accounting';
 import type { ChatMessage } from '../types/accounting';
 import type { ConversationAccountingContext } from '../types/conversationState';
 import { isSingleMonthlySalaryAmendment, resolveFactAmendment } from './factAmendmentService';
+import { detectObligationIdentity } from './obligationIdentity';
 
 export type ConversationRelation = 'RELATED' | 'NEW' | 'AMBIGUOUS';
 
@@ -533,6 +534,7 @@ export function assessConversationRelation(
   const isShortFactReply = wordCount <= 4 || /^(?:sgd|usd|eur|s\$|\$)?\s*[\d,]+(?:\.\d+)?\s*(?:k|m|million|thousand)?$/i.test(q);
   const { transactionActions, affirmativeActions } = analyzeTransactionActions(q);
   const continuationSignal = /\b(what if|instead|then|also|same|above|that|this|these|those|it|they|discussed|mentioned|settle|settlement|recover|show|repeat|clarif)/i.test(q) ||
+    /\b(?:not\s+(?:\S+\s+){1,5}but|rather\s+than|actually|i\s+mean|correction)\b/i.test(q) ||
     /\b(?:suppose(?:\s+that)?|assuming(?:\s+that)?|if\s+(?:i|we|they|the\s+company|our\s+company))\b/i.test(qForConditionals) ||
     (transactionActions.length > 0 && affirmativeActions.length === 0);
   const explicitNewSignal = /\b(new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(q) ||
@@ -573,6 +575,18 @@ export function startsNewAccountingScenario(
   const q = query.toLowerCase();
   const activeDomains = resolveActiveScenarioDomains(currentScenario, context);
   const { affirmativeActions, hypotheticalActions } = analyzeTransactionActions(q);
+  const firstRecognition = affirmativeActions[0]?.action.index;
+  if (firstRecognition !== undefined && activeDomains.has('trade_payable_receivable')) {
+    const settlementLead = q.slice(0, firstRecognition);
+    const { referencesSameClosedOrPriorItem, declaresSeparateNewObligation } = detectObligationIdentity(settlementLead);
+    // A recognition verb describing the subject of a linked settlement is not
+    // a second transaction, e.g. "settled that invoice for the goods sold ...".
+    if (
+      referencesSameClosedOrPriorItem && !declaresSeparateNewObligation &&
+      /\b(?:paid|received|settled|collected|remitted|transferred)\b/i.test(settlementLead) &&
+      /\b(?:for|covering|relating\s+to)\s+(?:the|those|these|our|their|my)\s+(?:[\p{L}'’-]+\s+){1,3}(?:(?:that|which)\s+)?(?:(?:we|they|the\s+company)\s+)?$/iu.test(settlementLead)
+    ) return false;
+  }
   // "$2,000" begins with a non-word character, so it cannot have a word
   // boundary immediately before it. Keep currency codes word-bounded while
   // accepting the standalone dollar symbol as an amount marker.

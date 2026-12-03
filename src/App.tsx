@@ -120,8 +120,16 @@ export const App: React.FC = () => {
     if (!isJournalRecall) setCurrentJournalQuery(null);
     setAppliedOutputPreference(isJournalRecall ? { ...outputPreference, journal: true } : outputPreference);
     try {
+      const recallEvidenceTexts = buildAnalysisConversationHistory(messages, requestBoundaryMessageId)
+        .filter(message => message.sender === 'user')
+        .map(message => message.text);
       const journalRecallGroups = isJournalRecall
-        ? getDisplayableUncommittedJournalGroups(activeScenario, standard)
+        ? getDisplayableUncommittedJournalGroups(
+            activeScenario,
+            standard,
+            { evidenceTexts: recallEvidenceTexts },
+            null
+          )
         : [];
       const journalRecallProposal = journalRecallGroups.length > 0 ? activeScenario || undefined : undefined;
       const retainedJournalIsCurrent = Boolean(committedJournalScenario &&
@@ -147,6 +155,9 @@ export const App: React.FC = () => {
         history,
         requestBoundaryMessageId
       );
+      const requestedOutput = outputPreference.journal || outputPreference.statutory || outputPreference.shareStructure
+        ? outputPreference
+        : undefined;
       const response = await processAccountingQuery(
         text,
         requestScenario,
@@ -154,7 +165,7 @@ export const App: React.FC = () => {
         providerSettings,
         providerSettings.gemini.model,
         relevantChatHistory,
-        outputPreference,
+        requestedOutput,
         undefined,
         journalRecallProposal,
         requestController.signal
@@ -237,13 +248,15 @@ export const App: React.FC = () => {
       }
       if (!isJournalRecall) {
         setScenario(answerState);
+        const commitCandidate = response.deterministicJournalScenario ?? answerState;
         const nextCommittedScenario = updateCommittedJournalScenario(
           options?.startNewScenario ? null : committedJournalScenario,
-          answerState,
+          commitCandidate,
           standard,
           options?.startNewScenario,
           {
             rawQuery: text,
+            clarificationScenario: requestScenario,
             evidenceTexts: relevantChatHistory
               .filter(message => message.sender === 'user')
               .map(message => message.text)
@@ -251,7 +264,7 @@ export const App: React.FC = () => {
         );
         setCommittedJournalScenario(nextCommittedScenario);
         setCurrentJournalQuery(nextCommittedScenario && nextCommittedScenario !== (options?.startNewScenario ? null : committedJournalScenario)
-          ? answerState.rawQuery
+          ? (commitCandidate.rawQuery || answerState.rawQuery)
           : null);
       }
 
@@ -266,7 +279,8 @@ export const App: React.FC = () => {
       ) setActiveTab('compliance');
       else if (answerState.directGroups?.some((g) => g.lines.length > 0)) setActiveTab('entries');
 
-      const hasUnresolvedJournalFacts = Boolean(!answerState.isComplete && answerState.missingFacts?.length &&
+      const hasUnresolvedJournalFacts = Boolean(!answerState.isComplete && !answerState.hasCompleteDeterministicJournal &&
+        !response.deterministicJournalScenario && answerState.missingFacts?.length &&
         answerState.directGroups?.some(group => group.lines.length > 0));
       const displayFullAnswer = Boolean(response.displayFullAnswer && !hasUnresolvedJournalFacts);
       setMessages((prev) => [...prev, {
@@ -389,7 +403,15 @@ export const App: React.FC = () => {
   const committedJournal = committedJournalScenario
     ? calculateDoubleEntries(committedJournalScenario, standard)
     : { groups: [], financialImpact: { totalAssetsDelta: 0, totalLiabilitiesDelta: 0, totalEquityDelta: 0, pnlImpact: 0, ociImpact: 0, functionalCurrency: 'SGD' } };
-  const currentUncommittedGroups = getDisplayableUncommittedJournalGroups(scenario, standard);
+  const activeUserTexts = buildAnalysisConversationHistory(messages, analysisStartMessageId)
+    .filter(message => message.sender === 'user')
+    .map(message => message.text);
+  const currentUncommittedGroups = getDisplayableUncommittedJournalGroups(
+    scenario,
+    standard,
+    { evidenceTexts: activeUserTexts },
+    null
+  );
   const displayedJournalScenario = scenario?.isHypothetical || currentUncommittedGroups.length > 0
     ? scenario
     : committedJournalScenario;

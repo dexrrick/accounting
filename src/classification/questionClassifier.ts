@@ -1,5 +1,5 @@
 import { getCoverageTopicsByIds, type SingaporeKnowledgeDomain } from '../standards/coverageRegistry';
-import { defaultQueryTopicResolver } from '../retrieval/queryTopicResolver';
+import { defaultQueryTopicResolver, hasPartialTaxExemptionAcronym } from '../retrieval/queryTopicResolver';
 import { hasUnresolvedSection14NBasisPeriod } from '../retrieval/statutoryDateScope';
 import { removeNegatedOutputDirectives } from '../utils/journalRequestIntent';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
@@ -80,6 +80,7 @@ export function isExplicitForeignTaxOnlyQuestion(query: string): boolean {
  */
 export function classifyQuestion(query: string): QuestionClassificationResult {
   const q = query.toLowerCase();
+  const hasPartialTaxExemption = hasPartialTaxExemptionAcronym(q);
   const entryIntentQuery = removeNegatedOutputDirectives(query).toLowerCase();
   const decomposition = defaultQueryTopicResolver.decomposeQuery(query);
   const allTopicIds = decomposition.topics.map(topic => topic.id);
@@ -387,7 +388,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   if (hasMasFunds && !domains.some(domain => domain.startsWith('MAS_'))) addDomainIfMissing('MAS_FUND_MANAGEMENT');
   if (hasTax) {
     if (/\b(ir21|ir8a|ir8s|ais)\b/i.test(q)) addDomainIfMissing('IRAS_EMPLOYER_TAX');
-    else if (corporateTaxContext && /\b(corporate tax|company tax|income tax|tax deduct\w*|deductib\w*|capital allowance|form c|sute|pte|section 14|section 15|section 19|transfer pricing|tax loss|group relief|withholding tax|eci)\b/i.test(q)) addDomainIfMissing('IRAS_CORPORATE_TAX');
+    else if (corporateTaxContext && (hasPartialTaxExemption || /\b(corporate tax|company tax|income tax|tax deduct\w*|deductib\w*|capital allowance|form c|sute|section 14|section 15|section 19|transfer pricing|tax loss|group relief|withholding tax|eci)\b/i.test(q))) addDomainIfMissing('IRAS_CORPORATE_TAX');
     else if (employeeBenefitsTaxContext || /\b(benefits-in-kind|benefits in kind)\b/i.test(q)) addDomainIfMissing('IRAS_EMPLOYER_TAX');
     else if (individualTaxContext) addDomainIfMissing('IRAS_INDIVIDUAL_TAX');
     else if (/\b(personal tax|individual tax|tax residency|tax resident|183[- ]day|personal relief)\b/i.test(q)) addDomainIfMissing('IRAS_INDIVIDUAL_TAX');
@@ -425,7 +426,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   const asksStatutoryCeilingOrThreshold =
     (hasGst && (q.includes('register') || q.includes('threshold') || q.includes('turnover') || q.includes('rate') || q.includes('exceeds') || q.includes('million'))) ||
     (hasPayroll && (q.includes('ceiling') || q.includes('rate') || q.includes('tier') || q.includes('ow'))) ||
-    (hasTax && (q.includes('tax rate') || q.includes('corporate rate') || q.includes('sute') || q.includes('pte'))) ||
+    (hasTax && (q.includes('tax rate') || q.includes('corporate rate') || q.includes('sute') || hasPartialTaxExemption)) ||
     (hasCorporate && (q.includes('audit exemption') && (q.includes('qualify') || q.includes('threshold') || q.includes('criteria'))));
 
   const currentInformationRequired = hasYear || asksCurrentStatus || asksStatutoryCeilingOrThreshold;

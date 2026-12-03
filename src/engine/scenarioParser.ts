@@ -10,18 +10,20 @@ import {
 } from '../standards/singaporeStatutesKnowledge';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { classifyQuestion } from '../classification/questionClassifier';
-import { defaultTransactionUnderstandingService } from '../services/transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import { detectObligationIdentity, extractObligationReference } from '../services/obligationIdentity';
 import { extractAccountingContext, calculateAccountingDelta, commitAccountingEvent } from '../services/conversationAccountingState';
 import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingScenario } from '../services/conversationBoundary';
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp } from './basicTransactions';
+import { extractExplicitTransactionDate, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
 import { formatFxRateEquation } from '../utils/fxRatePresentation';
 import { isForeignEquityInvestmentQuery } from '../utils/foreignEquityFxRecognition';
+import { hasPartialTaxExemptionAcronym } from '../retrieval/queryTopicResolver';
 /**
  * Detects whether a query matches a Singapore statutory inquiry pattern.
  */
@@ -35,7 +37,8 @@ export function isStatutoryInquiry(query: string): boolean {
     q.includes('ordinary wage') ||
     q.includes('aw ceiling') ||
     q.includes('skills development levy') ||
-    /\b(?:sdl|sute|pte|eis)\b/i.test(q) ||
+    /\b(?:sdl|sute|eis)\b/i.test(q) ||
+    hasPartialTaxExemptionAcronym(q) ||
     q.includes('cpf rate') ||
     q.includes('cpf contribution') ||
     q.includes('senior worker') ||
@@ -721,6 +724,58 @@ export async function parseAccountingQuery(
   questionUnderstanding?: SemanticQuestionUnderstanding,
   signal?: AbortSignal
 ): Promise<AccountingScenarioState> {
+  const parsed = await parseAccountingQueryCore(query, currentScenario, questionUnderstanding, signal);
+  if (
+    extractExplicitTransactionDate(query).invalid &&
+    (parsed.isComplete || (parsed.directGroups?.length ?? 0) > 0)
+  ) {
+    return {
+      ...parsed,
+      authorityStatus: 'CONDITIONAL',
+      directGroups: [],
+      projectedGroups: undefined,
+      isComplete: false,
+      missingFields: [
+        ...(parsed.missingFields || []),
+        {
+          fieldKey: 'eventDate',
+          fieldName: 'Valid transaction date',
+          prompt: 'The stated date is not a valid calendar date. Please provide a valid calendar date in DD/MM/YYYY format.',
+          whyNeeded: 'A journal entry cannot be recorded with an invalid calendar date.'
+        }
+      ]
+    };
+  }
+  const documentReference = extractObligationReference(parsed.rawQuery || query);
+  if (documentReference && parsed.isComplete && parsed.directGroups) {
+    const recognitions = parsed.directGroups.filter(group => !group.targetTransactionId && group.lines.some(line =>
+      (line.accountName === 'Trade Payables' && line.credit > 0) ||
+      (line.accountName === 'Trade Receivables' && line.debit > 0)
+    ));
+    if (recognitions.length === 1 && !recognitions[0].documentReference) {
+      const recognition = recognitions[0];
+      const markRecognitionEvent = (events: AccountingScenarioState['actualEvents']) => events?.map(event =>
+        event.id === recognition.id
+          ? { ...event, metadata: { ...event.metadata, documentReference } }
+          : event
+      );
+      return {
+        ...parsed,
+        directGroups: parsed.directGroups.map(group => group === recognition ? { ...group, documentReference } : group),
+        actualEvents: markRecognitionEvent(parsed.actualEvents),
+        accountingEvents: markRecognitionEvent(parsed.accountingEvents)
+      };
+    }
+  }
+  return parsed;
+}
+
+async function parseAccountingQueryCore(
+  query: string,
+  currentScenario?: AccountingScenarioState | null,
+  questionUnderstanding?: SemanticQuestionUnderstanding,
+  signal?: AbortSignal
+): Promise<AccountingScenarioState> {
   // Apply the boundary before any scenario-specific follow-up or missing-field
   // resolution, so a new narrative cannot satisfy an old workflow by accident.
   if (currentScenario && startsNewAccountingScenario(query, currentScenario)) {
@@ -936,8 +991,98 @@ export async function parseAccountingQuery(
   }
 
   // Basic bookkeeping is always matched before broad expense/lease keywords.
-  // Do not route missing facts to a fabricated journal.
-  const basicTransaction = matchBasicTransaction(query);
+  // Do not route missing facts to a fabricated journal, and do not hijack
+  // follow-up settlements against an active scenario with open balances.
+  let hasOpenBalanceFollowUpSettlement = false;
+  if (currentScenario && !isForeignEquityInvestmentQuery(query)) {
+    const activeConvContext = extractAccountingContext(currentScenario);
+    const openBalances = activeConvContext.outstandingBalances.filter(b => b.remainingAmount > 0);
+    const settledBalances = activeConvContext.outstandingBalances.filter(b => b.settledAmount > 0 && b.remainingAmount === 0);
+    const settledHasPayable = settledBalances.some(b => {
+      const n = String(b.nature || '').toUpperCase();
+      return n === 'PAYABLE' || n === 'LIABILITY' || (!n && b.category === 'LIABILITY');
+    });
+    const settledHasReceivable = settledBalances.some(b => {
+      const n = String(b.nature || '').toUpperCase();
+      return n === 'RECEIVABLE' || n === 'ASSET' || (!n && b.category === 'ASSET');
+    });
+    const obligationIdentity = detectObligationIdentity(query);
+    const documentReference = extractObligationReference(query);
+    const namesSettledDocument = Boolean(documentReference &&
+      settledBalances.some(balance => balance.documentReference === documentReference));
+    const describesNewRecognition = !obligationIdentity.referencesSameClosedOrPriorItem &&
+      /\b(?:bought|purchased|purchase\s+of|acquired|sold)\b/i.test(query);
+    const referencesPayableSettlement =
+      settledHasPayable &&
+      /\b(?:supplier|vendor|trade\s+payable|payable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
+      !/\b(?:customer|client|receivable)\b/i.test(query) &&
+      !describesNewRecognition;
+    const referencesReceivableSettlement =
+      settledHasReceivable &&
+      /\b(?:customer|client|trade\s+receivable|receivable|invoice|bill|balance|owed|owing)\b/i.test(query) &&
+      !/\b(?:supplier|vendor|payable)\b/i.test(query) &&
+      !describesNewRecognition;
+    if (
+      settledBalances.length > 0 &&
+      hasAffirmativeCompletedSettlement(query) &&
+      (namesSettledDocument || (
+        (openBalances.length === 0 || obligationIdentity.referencesClosedObligation) &&
+        (!obligationIdentity.declaresSeparateNewObligation || obligationIdentity.referencesSameClosedOrPriorItem) &&
+        (referencesPayableSettlement || referencesReceivableSettlement)
+      ))
+    ) {
+      const priorCommitted = currentScenario.committedDirectGroups?.length
+        ? currentScenario.committedDirectGroups
+        : currentScenario.directGroups;
+      return {
+        ...currentScenario,
+        rawQuery: query,
+        directGroups: [],
+        committedDirectGroups: priorCommitted,
+        projectedGroups: undefined,
+        isComplete: false,
+        authorityStatus: 'CONDITIONAL',
+        missingFields: [{
+          fieldKey: 'openBalance',
+          fieldName: 'Open balance confirmation',
+          prompt: 'The prior payable or receivable balance has already been settled in full (remaining balance is SGD 0.00). Please confirm if this payment or receipt relates to a separate new transaction.',
+          whyNeeded: 'An already-settled balance cannot be settled a second time.'
+        }]
+      };
+    }
+    if (openBalances.length > 0) {
+      const followUpCheck = defaultTransactionUnderstandingService.understandTransactionSync(
+        query,
+        functionalCurrency,
+        'SG',
+        activeConvContext
+      );
+      if (
+        followUpCheck.followUpAnalysis &&
+        (followUpCheck.followUpAnalysis.eventType === 'settlement' ||
+         followUpCheck.followUpAnalysis.eventType === 'partial_settlement')
+      ) {
+        const delta = calculateAccountingDelta(activeConvContext, followUpCheck.followUpAnalysis, functionalCurrency);
+        const settledBal = delta?.balanceUpdates?.[0]
+          ? activeConvContext.outstandingBalances.find(b => b.accountName === delta.balanceUpdates[0].accountName)
+          : undefined;
+        const mentionsOwnExpenseOrNewTx = /\b(?:rent|rental|utilities|electricity|water\s+bill|office\s+supplies|stationery|insurance|deposit|payroll|salar(?:y|ies)|wages?|cpf|income\s+tax|corporate\s+tax|iras|dividend|equipment|machinery|laptop|software|vehicle|loan\s+drawdown|borrowed)\b/i.test(query);
+        const matchesSettledRoleOrAccount = Boolean(
+          settledBal && (
+            !settledBal.counterpartyRole ||
+            settledBal.counterpartyRole === 'none' ||
+            (followUpCheck.followUpAnalysis.targetCriteria?.counterpartyRole &&
+             followUpCheck.followUpAnalysis.targetCriteria.counterpartyRole === settledBal.counterpartyRole) ||
+            new RegExp(`\\b${settledBal.nature === 'PAYABLE' ? 'payables?|balance|owed|owing|remaining' : 'receivables?|balance|owed|owing|remaining'}\\b`, 'i').test(query)
+          )
+        );
+        if (delta?.resultingAccountingEvent && !mentionsOwnExpenseOrNewTx && matchesSettledRoleOrAccount) {
+          hasOpenBalanceFollowUpSettlement = true;
+        }
+      }
+    }
+  }
+  const basicTransaction = hasOpenBalanceFollowUpSettlement ? undefined : matchBasicTransaction(query);
   if (basicTransaction) return basicTransaction;
 
   // =========================================================================
@@ -1309,7 +1454,7 @@ export async function parseAccountingQuery(
   const hasNamedPayrollPersonnel = /\b(staff|employee|worker|person|singaporean|singapore\s+citizen|permanent\s+resident|spr|ep\s+holder|s[\s-]+pass|work\s+permit|foreigner|expatriate|expat)\b/i.test(q);
   const hasPronounInPayrollContext = /\b(he|she|his|her)\b/i.test(q) &&
     /\b(earning|earns|salary|wages?|payroll|cpf)\b/i.test(q);
-  const hasPayrollPersonnel = hasNamedPayrollPersonnel || hasPronounInPayrollContext;
+  const hasPayrollPersonnel = hasNamedPayrollPersonnel || hasPronounInPayrollContext || hasNamedIndividualPayrollRecipient(query);
 
   const hasPayrollCalcIntent =
     (q.includes('calculat') || q.includes('compute') || q.includes('what is his') || q.includes('what is her') || q.includes('how much') || q.includes('entry') || q.includes('journal')) &&
@@ -4454,24 +4599,50 @@ export async function parseAccountingQuery(
     if (isSettlementContinuation && nextClause) {
       equipmentClause = `${equipmentClause} ${nextClause}`;
     }
-    const match = equipmentClause.match(/(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|million|thousand))?/i);
-    let amount = match?.[1] ? Number(match[1].replace(/,/g, '')) : undefined;
-    const unit = match?.[2]?.toLowerCase();
-    if (unit === 'k' || unit === 'thousand') amount = (amount || 0) * 1000;
-    if (unit === 'm' || unit === 'million') amount = (amount || 0) * 1000000;
-    const paidImmediately = /\b(paid|cash|bank transfer|paid by bank)\b/i.test(equipmentClause);
+    const rawMatch = !hasForeignCurrencyMention(equipmentClause) && !hasUnresolvedMonetaryAmount(equipmentClause)
+      ? equipmentClause.match(/(?<![a-zA-Z-\u2212\u2013])(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|million|thousand))?/i)
+      : null;
+    const match = rawMatch && rawMatch.index !== undefined && !hasNegativeMonetarySign(equipmentClause, rawMatch.index)
+      ? rawMatch
+      : null;
+    const amountParts = match?.[1]?.split('.');
+    const cents = amountParts
+      ? parseExactAmountToCents(amountParts[0], amountParts[1], match?.[2])
+      : undefined;
+    const amount = cents === undefined ? undefined : cents / 100;
+    const equipRail = resolveCashOrBankAccount(equipmentClause, 'missing');
+    const hasUnpaidOrDeferredEquipmentCue = /\b(?:will\s+not\s+pay|won't\s+pay|did\s+not\s+pay|didn't\s+pay|not\s+(?:yet\s+)?paid|unpaid|until\s+next|next\s+(?:week|month|quarter|year)|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|credit\s+terms?|payable\s+(?:in|within|next|later))\b/i.test(equipmentClause);
+    const paidImmediately = !hasUnpaidOrDeferredEquipmentCue && hasAffirmativeCompletedSettlement(equipmentClause) && hasAffirmativeCompletedSettlement(query);
+    if (paidImmediately && equipRail.conflict) {
+      return {
+        scenarioType: 'BUSINESS_EQUIPMENT_ACQUISITION', authorityStatus: 'CONDITIONAL', queryIntent: 'HYBRID', primaryDomain: 'IRAS_TAX', rawQuery: query,
+        transactionTitle: 'Business Equipment Acquisition', functionalCurrency, transactionCurrency: functionalCurrency, amount,
+        accountingTreatmentSummary: 'Both physical cash and bank transfer were mentioned for this equipment acquisition. Confirm the payment account or exact split before posting.',
+        singaporeTaxTreatmentSummary: 'The acquisition is capital expenditure, not an immediate Section 14 revenue-expense deduction. Review eligibility for capital allowances under Sections 19 and 19A instead of claiming accounting depreciation.',
+        uncertaintyDisclaimer: 'Confirm whether the quoted amount is GST-exclusive, whether the supplier is GST-registered, and how payment was settled.',
+        directGroups: [],
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'paymentMethod',
+          fieldName: 'Cash or bank account split',
+          prompt: 'Both cash and bank transfer were mentioned. Please confirm whether the equipment was paid from a bank account or in cash, or state the exact split amount for each.',
+          whyNeeded: 'An equipment acquisition cannot credit both Cash and Cash at Bank without rail-specific amounts.'
+        }]
+      };
+    }
     const complete = Boolean(amount && amount > 0);
-    const creditAccount = paidImmediately ? 'Cash at Bank' : 'Trade Payables';
+    const creditAccount = paidImmediately ? (equipRail.account?.name || 'Cash at Bank') : 'Trade Payables';
+    const creditAccountCode = paidImmediately ? (equipRail.account?.code || '1010') : '2000';
     return {
       scenarioType: 'BUSINESS_EQUIPMENT_ACQUISITION', authorityStatus: complete ? 'CONDITIONAL' : 'CONDITIONAL', queryIntent: 'HYBRID', primaryDomain: 'IRAS_TAX', rawQuery: query,
       transactionTitle: 'Business Equipment Acquisition', functionalCurrency, transactionCurrency: functionalCurrency, amount,
-      accountingTreatmentSummary: `Recognise the equipment as property, plant and equipment at cost. ${paidImmediately ? 'The stated payment is credited to bank.' : 'As payment timing was not stated, this entry assumes the supplier invoice remains payable.'}`,
+      accountingTreatmentSummary: `Recognise the equipment as property, plant and equipment at cost. ${paidImmediately ? `The stated payment is credited to ${creditAccount}.` : 'As payment timing was not stated, this entry assumes the supplier invoice remains payable.'}`,
       singaporeTaxTreatmentSummary: 'The acquisition is capital expenditure, not an immediate Section 14 revenue-expense deduction. Review eligibility for capital allowances under Sections 19 and 19A instead of claiming accounting depreciation.',
       uncertaintyDisclaimer: 'Confirm whether the quoted amount is GST-exclusive, whether the supplier is GST-registered, and whether the equipment has been paid. Input GST and capital-allowance eligibility depend on those facts.',
       assumptions: paidImmediately ? [] : [{ id: 'equipment-payment-status', field: 'payment timing', assumedValue: 'Unpaid supplier invoice', basisOrRationale: 'The query says the cost was incurred but does not state that it was paid.', materiality: 'HIGH', userClarificationPrompt: 'Was the equipment paid immediately, or is it still payable to the supplier?' }],
       directGroups: complete ? [{ id: 'grp-business-equipment', eventDate: formatSingaporeDate(new Date()), title: 'Business Equipment Acquisition', summary: `Capitalise equipment of ${functionalCurrency} ${amount!.toLocaleString()}`, totalDebit: amount!, totalCredit: amount!, isBalanced: true, authorityStatus: 'CONDITIONAL', citations: [convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC15_PROHIBITED_DEDUCTIONS), convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC19_19A_CAPITAL_ALLOWANCES)], rationalePoints: ['Equipment with enduring business use is capitalised under SFRS(I); tax relief is considered through capital allowances rather than a direct expense deduction.'], lines: [
         { id: 'dr-equipment', accountCode: '1500', accountName: 'Property, Plant and Equipment — Equipment', category: 'ASSET', debit: amount!, credit: 0, lineExplanation: 'Capitalise the business equipment at cost.' },
-        { id: paidImmediately ? 'cr-bank' : 'cr-payable', accountCode: paidImmediately ? '1010' : '2000', accountName: creditAccount, category: paidImmediately ? 'ASSET' : 'LIABILITY', debit: 0, credit: amount!, lineExplanation: paidImmediately ? 'Immediate payment for the equipment.' : 'Supplier invoice assumed unpaid pending confirmation.', ...(paidImmediately ? {} : { assumptionId: 'equipment-payment-status', assumptionMateriality: 'HIGH' as const }) }
+        { id: paidImmediately ? (creditAccountCode === '1000' ? 'cr-cash' : 'cr-bank') : 'cr-payable', accountCode: creditAccountCode, accountName: creditAccount, category: paidImmediately ? 'ASSET' : 'LIABILITY', debit: 0, credit: amount!, lineExplanation: paidImmediately ? 'Immediate payment for the equipment.' : 'Supplier invoice assumed unpaid pending confirmation.', ...(paidImmediately ? {} : { assumptionId: 'equipment-payment-status', assumptionMateriality: 'HIGH' as const }) }
       ] }] : [],
       isComplete: complete, missingFields: complete ? [] : [{ fieldKey: 'amount', fieldName: 'Equipment cost', prompt: 'What is the equipment cost?', whyNeeded: 'The acquisition journal cannot be measured without the cost.' }]
     };
@@ -4745,29 +4916,74 @@ export async function parseAccountingQuery(
       if (
         understanding.followUpAnalysis &&
         (understanding.followUpAnalysis.eventType === 'settlement' ||
-         understanding.followUpAnalysis.eventType === 'partial_settlement')
+         understanding.followUpAnalysis.eventType === 'partial_settlement') &&
+        (understanding.followUpAnalysis.isHypothetical || hasAffirmativeCompletedSettlement(query))
       ) {
         const delta = calculateAccountingDelta(convContext, understanding.followUpAnalysis, functionalCurrency);
         if (delta && delta.resultingAccountingEvent) {
+          const settlementDateCheck = extractExplicitTransactionDate(query);
+          if (settlementDateCheck.invalid) {
+            return {
+              ...currentScenario,
+              rawQuery: query,
+              directGroups: [],
+              projectedGroups: undefined,
+              isComplete: false,
+              authorityStatus: 'CONDITIONAL',
+              missingFields: [{
+                fieldKey: 'eventDate',
+                fieldName: 'Valid settlement date',
+                prompt: 'Please provide a valid calendar date in DD/MM/YYYY format.',
+                whyNeeded: 'A settlement entry cannot be recorded with an invalid calendar date.'
+              }]
+            };
+          }
+          const settlementEventDate = settlementDateCheck.date ?? formatSingaporeDate(new Date());
           const isHypo = Boolean(delta.isHypothetical);
           const priorCommittedGroups = (currentScenario.committedDirectGroups && currentScenario.committedDirectGroups.length > 0)
             ? [...currentScenario.committedDirectGroups]
             : (currentScenario.directGroups ? currentScenario.directGroups.filter(g => !g.isHypothetical) : []);
 
-          const resultingEvent = delta.resultingAccountingEvent;
+          const resolvedSettlementCash = resolveCashOrBankAccount(query, 'bank');
+          if (resolvedSettlementCash.conflict) {
+            return {
+              ...currentScenario,
+              rawQuery: query,
+              directGroups: [],
+              projectedGroups: undefined,
+              isComplete: false,
+              authorityStatus: 'CONDITIONAL',
+              missingFields: [{
+                fieldKey: 'paymentMethod',
+                fieldName: 'Cash or bank account split',
+                prompt: 'Both cash and bank transfer were mentioned for this settlement. Please specify whether it was settled in cash or by bank transfer, or state the exact split amount for each.',
+                whyNeeded: 'A settlement cannot post to both Cash and Cash at Bank without rail-specific amounts.'
+              }]
+            };
+          }
+          const settlementLines = delta.journalLines.map(line =>
+            line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank') && resolvedSettlementCash.account?.name === 'Cash'
+              ? { ...line, accountName: 'Cash', accountCode: '1000' }
+              : line
+          );
+          const resultingEvent = {
+            ...delta.resultingAccountingEvent,
+            eventDate: settlementEventDate,
+            journalLines: settlementLines
+          };
 
           const settlementGroup: JournalEntryGroup = {
             id: `grp-settle-${priorCommittedGroups.length + 1}`,
             transactionId: resultingEvent.transactionId,
             targetTransactionId: resultingEvent.targetTransactionId,
             isHypothetical: isHypo,
-            eventDate: formatSingaporeDate(new Date()),
+            eventDate: settlementEventDate,
             title: `${isHypo ? 'Hypothetical ' : ''}Settlement of ${delta.balanceUpdates[0].accountName}`,
             summary: delta.explanation,
-            lines: delta.journalLines,
-            totalDebit: Math.round(delta.journalLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100,
-            totalCredit: Math.round(delta.journalLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100,
-            isBalanced: Math.abs(delta.journalLines.reduce((sum, line) => sum + line.debit - line.credit, 0)) < 0.01,
+            lines: settlementLines,
+            totalDebit: Math.round(settlementLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100,
+            totalCredit: Math.round(settlementLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100,
+            isBalanced: Math.abs(settlementLines.reduce((sum, line) => sum + line.debit - line.credit, 0)) < 0.01,
             citations: [],
             rationalePoints: [delta.explanation],
             authorityStatus: 'DETERMINISTIC'
@@ -4872,6 +5088,14 @@ export async function parseAccountingQuery(
             accountingTreatmentSummary: proj.explanation,
             singaporeTaxTreatmentSummary: currentScenario.singaporeTaxTreatmentSummary || 'Capital gains on foreign shares held as capital investments are not taxable in Singapore.',
             amount: convContext.underlyingTransaction?.totalAmount || currentScenario.amount,
+            purchaseDate: currentScenario.purchaseDate,
+            purchaseAmountForeign: currentScenario.purchaseAmountForeign,
+            purchaseFxRate: currentScenario.purchaseFxRate,
+            saleDate: currentScenario.saleDate,
+            saleAmountForeign: currentScenario.saleAmountForeign,
+            saleFxRate: currentScenario.saleFxRate,
+            assetName: currentScenario.assetName,
+            quantity: currentScenario.quantity,
             directGroups: proj.projectedGroups,
             committedDirectGroups: priorCommittedGroups,
             projectedGroups: proj.projectedGroups,

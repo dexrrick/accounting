@@ -49,9 +49,10 @@ export function usesIrasEvidencePolicy(classification: QuestionClassificationRes
       /\b(?:contribution|ordinary wages?|additional wages?|payroll)\b/i.test(query));
   if (directCpfContributionQuery) return false;
 
-  const explicitTaxQuestion = Boolean(query?.split(/[.!?\n;]+/).some(clause =>
+  const explicitTaxQuestion = Boolean(query?.split(/(?<=[.!?;])|\n/).some(clause =>
     /\b(?:gst|tax|iras|ir21|ir8a|withholding|deduct\w*|claim\w*|capital allowances?|section\s+(?:13w|14n)|zero[ -]rated|out[ -]of[ -]scope)\b/i.test(clause) &&
-    /\b(?:can|whether|what|how|when|which|should|does|do we|is (?:it|this|the)|are (?:we|these)|explain|advise|assess|determine|confirm|calculate|compute|work\s+out|eligib\w*)\b/i.test(clause)
+    (/\b(?:can|whether|what|how|when|which|should|does|do we|is (?:it|this|the)|are (?:we|these)|explain|advise|assess|determine|confirm|calculate|compute|work\s+out|eligib\w*)\b/i.test(clause) ||
+      /^\s*(?:is|are|was|were)\b[^?]*\?\s*$/i.test(clause))
   ));
   if (!classification.authorities.includes('IRAS') && !explicitTaxQuestion) return false;
   // A journal using an explicitly stated GST amount is not a request to make
@@ -910,7 +911,12 @@ function accountingGroups(
   const assembled = assembleDeterministicResponse(
     { treatment, requiredAccounts }, query, null, context, scenario, standard
   );
-  const groups = (assembled.scenarioState.directGroups || []).filter(group =>
+  const candidateGroups = assembled.scenarioState.directGroups?.length
+    ? assembled.scenarioState.directGroups
+    : (scenario?.isComplete && (scenario.directGroups || []).some(g => g.isBalanced && g.lines.length > 0 && g.authorityStatus === 'DETERMINISTIC')
+        ? scenario.directGroups!
+        : []);
+  const groups = candidateGroups.filter(group =>
     group.lines.length > 0 && group.isBalanced &&
     group.lines.some(line => line.debit > 0 || line.credit > 0) &&
     // Never remove one leg or re-balance an unresolved tax journal artificially.
@@ -1177,6 +1183,13 @@ export function renderIrasEvidenceResponse(
     isGeneralRuleRequest: validatedGeneralRuleForRendering,
     calculationLead: calculation ? lines.find(line => line.startsWith('Output GST:')) : undefined
   });
+  const hasCompleteDeterministicJournal = Boolean(
+    deterministicScenario?.isComplete &&
+    !(deterministicScenario.missingFields?.length) &&
+    groups.length > 0 &&
+    groups.every(group => group.isBalanced && group.authorityStatus === 'DETERMINISTIC') &&
+    !groups.some(group => group.lines.some(line => /\bgst\b|input tax|output tax/i.test(line.accountName)))
+  );
   const scenarioState: AccountingScenarioState = {
     scenarioType: treatment || groups.length ? (deterministicScenario?.scenarioType || 'UNIVERSAL') : 'SINGAPORE_STATUTORY_ADVISORY',
     queryIntent: treatment || groups.length ? 'HYBRID' : 'STATUTORY_ADVISORY',
@@ -1187,6 +1200,13 @@ export function renderIrasEvidenceResponse(
     authorityStatus: (calculation && missingFacts.length === 0) || hasCompleteGeneralRuleAnswer ? 'DETERMINISTIC' : 'CONDITIONAL',
     isComplete: Boolean((calculation || hasCompleteGeneralRuleAnswer) && presentationQuality.uncoveredTopicIds.length === 0 &&
       !(presentationQuality.uncoveredConcepts?.length) && missingFacts.length === 0), missingFacts,
+    ...(hasCompleteDeterministicJournal
+      ? {
+          hasCompleteDeterministicJournal: true,
+          ...(deterministicScenario?.actualEvents ? { actualEvents: deterministicScenario.actualEvents } : {}),
+          ...(deterministicScenario?.accountingEvents ? { accountingEvents: deterministicScenario.accountingEvents } : {})
+        }
+      : {}),
     missingFields: deterministicScenario?.missingFields || [],
     accountingTreatmentSummary: treatment || undefined,
     directGroups: groups, keyParameters: [],
