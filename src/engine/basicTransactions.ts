@@ -241,6 +241,8 @@ export function extractExplicitTransactionDate(query: string): { date?: string; 
 }
 
 const PHYSICAL_CASH_CUSTODY_REGEX = /\b(?:cash\s+till|(?:in|into|from|to|out\s+of)\s+(?:the|our|a|my|business)\s+(?:cash\s+)?till\b(?!\s+(?:after|next|later|month|week|year|delivery|completion|end|date))|cash\s+register|cash\s+drawer|cash\s+box|cash\s+on\s+hand|cash\s+in\s+hand|physical\s+cash|petty\s+cash|notes\s+and\s+coins|banknotes)\b/i;
+const CASH_METHOD_REPLY_REGEX = /^(?:in\s+cash|(?:with|by)\s+cash|cash|from\s+petty\s+cash|physical\s+cash)$/i;
+const BANK_METHOD_REPLY_REGEX = /^(?:(?:by|via|through)\s+(?:a\s+)?bank(?:\s+transfer)?|bank\s+transfer|bank|(?:from\s+)?(?:(?:the|our)\s+)?(?:business\s+)?bank(?:\s+account)?|(?:by|via)\s+(?:cheque|check|giro|paynow)|by\s+wire|wire\s+transfer)$/i;
 
 export function resolveCashOrBankAccount(
   query: string,
@@ -1039,6 +1041,7 @@ const MONTH_AND_DAY_TOKENS = new Set([
   'thursday', 'friday', 'saturday', 'sunday'
 ]);
 const PAYROLL_PERIOD_QUALIFIER_REGEX = /^(?:already|cover(?:s|ed|ing)?|includ(?:e|es|ed|ing)|exclud(?:e|es|ed|ing)|relat(?:e|es|ed|ing)|overtime|bonus|allowance|arrears)$/i;
+const CJK_NAME_REGEX = /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 const NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS = new Set([
   'staff', 'employees', 'workers', 'team', 'crew', 'directors', 'management',
@@ -1085,16 +1088,18 @@ export function hasNamedIndividualPayrollRecipient(query: string): boolean {
     const token = rawFirst.toLowerCase();
     const rawSecond = m[3];
     const secondLower = rawSecond?.toLowerCase();
-    const isSingleCharCjk = token.length === 1 && /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawFirst);
+    const isSingleCharCjk = token.length === 1 && CJK_NAME_REGEX.test(rawFirst);
     if (token.length < 2 && !isSingleCharCjk) continue;
     if (NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(token)) continue;
     // "for May" / "for May 2026" / "for May by bank" refers to the month of May, whereas
     // "to May" or "for May Tan" (month-homonym followed by a surname/given name) addresses an individual.
     if (prep === 'for' && MONTH_AND_DAY_TOKENS.has(token)) {
+      const secondIsCjk = Boolean(rawSecond && CJK_NAME_REGEX.test(rawSecond));
       const hasFollowingPersonalName = Boolean(
         rawSecond &&
         secondLower &&
-        (secondLower.length >= 2 || /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(rawSecond)) &&
+        (secondLower.length >= 2 || secondIsCjk) &&
+        (!/^\p{Lu}/u.test(rawFirst) || /^\p{Lu}/u.test(rawSecond) || secondIsCjk) &&
         !NON_INDIVIDUAL_PAYROLL_RECIPIENT_TOKENS.has(secondLower) &&
         !MONTH_AND_DAY_TOKENS.has(secondLower) &&
         !PAYROLL_PERIOD_QUALIFIER_REGEX.test(secondLower)
@@ -4276,6 +4281,10 @@ export function resolveBasicOwnerDrawingsFollowUp(
 
       const uniqueDate = dateCheck.dates.length === 1 ? dateCheck.dates[0].date : undefined;
       const targetAccountRes = resolveCashOrBankAccount(targetText, 'missing');
+      const hasCashOrBankLine = currentScenario.directGroups!.some(grp =>
+        grp.lines.some(line => line.accountCode === '1000' || line.accountCode === '1010')
+      );
+      const willUpdateAccount = Boolean(targetAccountRes.account && !targetAccountRes.conflict && hasCashOrBankLine);
       const amendedAmounts = getAllAmounts(targetText);
       // A mentioned cash movement is not a replacement for the original gross
       // transaction. Require a statement of the revised amount itself.
@@ -4291,18 +4300,16 @@ export function resolveBasicOwnerDrawingsFollowUp(
       const hasOnlyReplacementDate = Boolean(
         uniqueDate && /^(?:on|as\s+of)\s+/i.test(replacementSuffix) && BARE_DATE_REPLY_REGEX.test(replacementSuffix)
       );
+      const railReplyPattern = targetAccountRes.account?.code === '1000' ? CASH_METHOD_REPLY_REGEX : BANK_METHOD_REPLY_REGEX;
+      const hasOnlyReplacementRail = willUpdateAccount && railReplyPattern.test(replacementSuffix);
       const affirmsReplacement = (amountLabel.test(amountPrefix) || bareCorrection.test(amountPrefix)) &&
-        (!replacementSuffix || hasOnlyReplacementDate);
+        (!replacementSuffix || hasOnlyReplacementDate || hasOnlyReplacementRail);
       const canAmendAmount =
         currentScenario.directGroups!.length === 1 &&
         currentScenario.directGroups![0].lines.length === 2 &&
         amendedAmounts.length === 1 &&
         affirmsReplacement;
 
-      const hasCashOrBankLine = currentScenario.directGroups!.some(grp =>
-        grp.lines.some(line => line.accountCode === '1000' || line.accountCode === '1010')
-      );
-      const willUpdateAccount = Boolean(targetAccountRes.account && !targetAccountRes.conflict && hasCashOrBankLine);
       const willUpdateDate = Boolean(uniqueDate);
 
       if (dateCheck.dates.length > 1 || amendedAmounts.length > 1 || targetAccountRes.conflict ||
@@ -4508,8 +4515,8 @@ export function resolveBasicOwnerDrawingsFollowUp(
   // paymentMethod follow-up
   if (missingKeys.has('paymentMethod')) {
     const methodAnswer = answer.replace(/^(?:(?:it\s+was|we)\s+)?paid\s+/i, '');
-    const isCash = /^(?:in\s+cash|(?:with|by)\s+cash|cash|from\s+petty\s+cash|physical\s+cash)$/i.test(methodAnswer);
-    const isBank = /^(?:(?:by|via|through)\s+(?:a\s+)?bank(?:\s+transfer)?|bank\s+transfer|bank|(?:from\s+)?(?:(?:the|our)\s+)?(?:business\s+)?bank(?:\s+account)?|(?:by|via)\s+(?:cheque|check|giro|paynow)|by\s+wire|wire\s+transfer)$/i.test(methodAnswer);
+    const isCash = CASH_METHOD_REPLY_REGEX.test(methodAnswer);
+    const isBank = BANK_METHOD_REPLY_REGEX.test(methodAnswer);
     const isCredit = /^(?:on\s+credit|on\s+account|credit)$/i.test(answer);
 
     const hasPayrollOrCpfTerms = /\b(?:CPF|payroll|salar(?:y|ies)|wages?)\b/i.test(original);

@@ -5,7 +5,7 @@ import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettleme
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
-import { matchBasicTransaction } from '../engine/basicTransactions';
+import { matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
 import { calculateDoubleEntries } from '../engine/accountingEngine';
 import { defaultAccountingGuardrails, type GuardrailViolation } from '../engine/accountingGuardrails';
 import { stripReferenceIdsAndNegatedAmounts, validateJournalGroups } from '../verification/journalIntegrity';
@@ -1241,6 +1241,22 @@ async function processAccountingQueryCore(
   // 1. Check if query matches an explicit deterministic test fixture
   let deterministicScenario: AccountingScenarioState | null = null;
   const isFixture = isDeterministicFixture(userInput);
+  // A completed reply to a pending journal carries its task from the prior
+  // turn. Words such as "bad debt" in the reply alone can look statutory.
+  if (!hasImages && outputPreference?.journal !== false && !outputPreference?.statutory &&
+      activeScenario?.scenarioType === 'BASIC_BOOKKEEPING' && !activeScenario.isComplete &&
+      activeScenario.missingFields?.length && !userInput.includes('?') &&
+      resolveBasicOwnerDrawingsFollowUp(userInput, activeScenario)?.isComplete) {
+    const clarified = await parseAccountingQuery(userInput, activeScenario, undefined, signal);
+    const verified = updateCommittedJournalScenario(activeScenario, clarified, standard, false, { rawQuery: userInput });
+    if (verified && verified !== activeScenario) {
+      onDeterministicScenario?.(clarified);
+      profiler.recordFirstVisibleResponse();
+      profiler.setTokenCounts(0, 0, 0);
+      profiler.logSummary();
+      return { ...renderStructuredOfflineResponse(verified, standard), displayFullAnswer: true };
+    }
+  }
   // A dated multi-event narrative is complete as a sequence even when it does
   // not look like one of the legacy single-scenario parser fixtures. Resolve it
   // before the generic journal clarification gate can discard the chronology.

@@ -64,7 +64,7 @@ function needsBasicClarificationProof(
 ): boolean {
   return prior?.scenarioType === 'BASIC_BOOKKEEPING' && !prior.isComplete &&
     candidate.scenarioType === 'BASIC_BOOKKEEPING' && candidate.isComplete &&
-    Boolean(prior.missingFields?.some(field => ['recognitionDate', 'settlementDate', 'paymentMethod'].includes(field.fieldKey)));
+    Boolean(prior.missingFields?.length);
 }
 
 function hasResolvedBasicClarification(

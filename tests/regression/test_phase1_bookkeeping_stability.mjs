@@ -2716,6 +2716,50 @@ async function withMockedFetch(handler, fn) {
     }), committedSaleR3, wrongReply);
   }
 
+  const priorRent = updateCommittedJournalScenario(null, (
+    await processAccountingQuery('We paid rent of SGD 135 by bank transfer.', null, 'SFRS_I')
+  ).scenarioState, 'SFRS_I');
+  assert.ok(priorRent);
+  for (const [initial, reply, field, prior, lines] of [
+    [
+      'Write off a bad debt of SGD 600 from a customer.',
+      'Directly to bad debt expense.',
+      'writeOffMethod', null, [['5510', 600, 0], ['1100', 0, 600]]
+    ],
+    [
+      'The owner withdrew SGD 1,000 from the business bank account for personal use.',
+      'It is a sole proprietorship.',
+      'entityType', priorRent, [['3100', 1000, 0], ['1010', 0, 1000]]
+    ]
+  ]) {
+    const pending = (await processAccountingQuery(initial, null, 'SFRS_I')).scenarioState;
+    assert.ok(pending.missingFields.some(item => item.fieldKey === field), initial);
+    const response = await processAccountingQuery(reply, pending, 'SFRS_I');
+    const candidate = response.deterministicJournalScenario ?? response.scenarioState;
+    assert.equal(candidate.isComplete, true, reply);
+    const committed = updateCommittedJournalScenario(prior, candidate, 'SFRS_I', false, {
+      rawQuery: reply, clarificationScenario: pending, evidenceTexts: [initial]
+    });
+    assert.notEqual(committed, prior, reply);
+    assert.deepEqual(committed?.directGroups[0]?.lines.map(line => [line.accountCode, line.debit, line.credit]), lines, reply);
+  }
+
+  const cashSaleCorrection = 'Actually, the sale amount was SGD 900 by bank transfer.';
+  const cashSaleResponse = await processAccountingQuery(cashSaleCorrection, committedSaleR3, 'SFRS_I');
+  const amendedCashSale = updateCommittedJournalScenario(
+    committedSaleR3, cashSaleResponse.deterministicJournalScenario ?? cashSaleResponse.scenarioState,
+    'SFRS_I', false, { rawQuery: cashSaleCorrection }
+  );
+  assert.deepEqual(amendedCashSale.directGroups[0].lines.map(line => [line.accountCode, line.debit, line.credit]), [
+    ['1010', 900, 0], ['4000', 0, 900]
+  ]);
+  assert.equal(committedSaleR3.amount, 850);
+  const nonRailSuffix = 'Actually, the sale amount was SGD 900 by bank transfer or through an intermediary.';
+  const ambiguousCashSale = await processAccountingQuery(nonRailSuffix, committedSaleR3, 'SFRS_I');
+  assert.equal(updateCommittedJournalScenario(committedSaleR3, ambiguousCashSale.scenarioState, 'SFRS_I', false, {
+    rawQuery: nonRailSuffix
+  }), committedSaleR3);
+
   const creditSaleForCorrections = updateCommittedJournalScenario(null, (
     await processAccountingQuery('On 01/11/2026 we sold goods to a customer for SGD 850 on 30-day credit terms.', null, 'SFRS_I')
   ).scenarioState, 'SFRS_I');
@@ -2760,12 +2804,15 @@ async function withMockedFetch(handler, fn) {
   );
   const closedMerchandiseSale = updateCommittedJournalScenario(merchandiseSale, merchandiseReceipt.scenarioState, 'SFRS_I');
   assert.equal(extractAccountingContext(closedMerchandiseSale).outstandingBalances[0].remainingAmount, 0);
-  const merchandiseReplay = 'We received SGD 850 again to settle the same customer invoice for the merchandise sold in November by bank transfer.';
-  const merchandiseDuplicate = await processAccountingQuery(
-    merchandiseReplay, closedMerchandiseSale, 'SFRS_I', undefined, undefined, [], { journal: true, statutory: false }
-  );
-  assert.ok(merchandiseDuplicate.scenarioState.missingFields.some(field => field.fieldKey === 'openBalance'));
-  assert.equal(updateCommittedJournalScenario(closedMerchandiseSale, merchandiseDuplicate.scenarioState, 'SFRS_I'), closedMerchandiseSale);
+  for (const goods of ['the merchandise', 'our goods', 'their goods']) {
+    const merchandiseReplay = 'We received SGD 850 again to settle the same customer invoice for ' + goods + ' sold in November by bank transfer.';
+    assert.equal(startsNewAccountingScenario(merchandiseReplay, closedMerchandiseSale), false, merchandiseReplay);
+    const merchandiseDuplicate = await processAccountingQuery(
+      merchandiseReplay, closedMerchandiseSale, 'SFRS_I', undefined, undefined, [], { journal: true, statutory: false }
+    );
+    assert.ok(merchandiseDuplicate.scenarioState.missingFields.some(field => field.fieldKey === 'openBalance'), merchandiseReplay);
+    assert.equal(updateCommittedJournalScenario(closedMerchandiseSale, merchandiseDuplicate.scenarioState, 'SFRS_I'), closedMerchandiseSale, merchandiseReplay);
+  }
 
   const closedNumberedInvoice = updateCommittedJournalScenario(null, await parseAccountingQuery(
     'On 01/10/2026, we purchased SGD 1,800 of inventory from a supplier on credit, invoice INV-100. On 01/11/2026, we paid the supplier by bank transfer.',
@@ -2822,7 +2869,7 @@ async function withMockedFetch(handler, fn) {
     assert.equal(parsed.scenarioType, 'PAYROLL_CPF_SALARY', `R7-F8 (${q}): must route to PAYROLL_CPF_SALARY`);
   }
 
-  for (const qualifier of ['covering overtime', 'including bonus', 'already']) {
+  for (const qualifier of ['covering overtime', 'including bonus', 'already', 'early', 'directly', 'totaling 5 employees']) {
     const query = `We paid monthly salary of SGD 5,000 for May ${qualifier} by bank transfer.`;
     assert.equal(hasNamedIndividualPayrollRecipient(query), false, query);
     const result = (await processAccountingQuery(query, null, 'SFRS_I')).scenarioState;
@@ -2834,7 +2881,7 @@ async function withMockedFetch(handler, fn) {
       ], query);
     }
   }
-  for (const recipient of ['for May Tan', 'for may tan', 'to E\u0301lodie', 'to 李伟']) {
+  for (const recipient of ['for May Tan', 'for may tan', 'for May 李', 'to E\u0301lodie', 'to 李伟']) {
     const query = `We paid monthly salary of SGD 5,000 ${recipient} by bank transfer.`;
     assert.equal(hasNamedIndividualPayrollRecipient(query), true, query);
     assert.equal((await processAccountingQuery(query, null, 'SFRS_I')).scenarioState.scenarioType, 'PAYROLL_CPF_SALARY', query);
