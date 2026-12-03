@@ -184,7 +184,7 @@ export const App: React.FC = () => {
         retainedCommittedJournalRef.current = committedJournalScenario;
       }
 
-      if (response.providerStatus === 'FAILED' || response.advisoryFailureStatus) {
+      if (response.providerStatus === 'FAILED' || response.imageAnalysisFailed || response.advisoryFailureStatus) {
         const responseScenario = response.scenarioState;
         const isCurrentResponseScenario = responseScenario.rawQuery.trim() === text.trim();
         const engineJournalScenario = response.deterministicJournalScenario;

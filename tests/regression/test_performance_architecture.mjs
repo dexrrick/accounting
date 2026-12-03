@@ -9,6 +9,7 @@ import {
 import {
   assembleDeterministicResponse
 } from '../../src/engine/responseAssembler.ts';
+import { estimateAdvisoryTokens } from '../../src/services/aiFirstAdvisory.ts';
 import { RequestProfiler } from '../../src/services/telemetry.ts';
 import { defaultCitationVerifier } from '../../src/verification/citationVerifier.ts';
 
@@ -94,6 +95,17 @@ async function runTests() {
     } else {
       assert(systemPrompt.includes('COMPACT ACCOUNTING REASONING SCHEMA'), `${t.id} prompt must request compact accounting schema`);
       assert(systemPrompt.includes('"decision"'), `${t.id} prompt must define decision field`);
+    }
+
+    if (!context.evidenceQuality) {
+      const factsHeading = '[1. USER-PROVIDED FACTS]\n';
+      const prefix = systemPrompt.split(factsHeading, 1)[0];
+      assert(prefix.includes('Return pure JSON only.'), `${t.id} compact schema must precede dynamic grounding`);
+      assert(estimateAdvisoryTokens(prefix) >= 1050, `${t.id} cacheable prompt prefix must be at least 1,050 estimated tokens`);
+      const differentFact = 'Revised user fact for the prefix comparison.';
+      const revisedPrompt = formatGroundedSystemPrompt({ ...context, userFacts: [differentFact] }, 'SFRS_I');
+      assert(revisedPrompt.startsWith(`${prefix}${factsHeading}• ${differentFact}\n`),
+        `${t.id} static prefix must match across materially different user facts`);
     }
 
     // Token Reduction verification:

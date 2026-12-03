@@ -1,16 +1,22 @@
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
 import type { ProviderSettings } from '../types/provider';
-import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, type ExplicitMonetaryMention, type TransactionUnderstanding } from './transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, type ExplicitMonetaryMention } from './transactionUnderstandingService';
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
 import { matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
 import { calculateDoubleEntries } from '../engine/accountingEngine';
-import { defaultAccountingGuardrails, type GuardrailViolation } from '../engine/accountingGuardrails';
+import {
+  buildGuardrailValidationMessage,
+  enforceAccountingResponseGuardrails,
+  getGuardrailErrorViolations,
+  missingJournalAmountClarification
+} from './accountingResponseGuardrails';
 import { stripReferenceIdsAndNegatedAmounts, validateJournalGroups } from '../verification/journalIntegrity';
 import { appendStatutorySourceFooter } from '../utils/statutoryLinkResolver';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
+import { condenseAccountingHistory } from './accountingPromptHistory';
 import { callAzureOpenAI, callStandardOpenAI } from './azureOpenAiService';
 import { toSafeProviderError } from './aiTransport';
 import { fetchGemini } from './geminiProxyTransport';
@@ -145,9 +151,9 @@ export function createGeminiImageParts(attachments: ChatImageAttachment[]): Arra
   }));
 }
 
-function getCurrentImageAttachments(chatHistory: ChatMessage[]): ChatImageAttachment[] {
-  const currentUserMessage = [...chatHistory].reverse().find((message) => message.sender === 'user');
-  return currentUserMessage?.images || [];
+function findCurrentUserTurn(chatHistory: ChatMessage[], userInput: string): ChatMessage | undefined {
+  const lastUserTurn = [...chatHistory].reverse().find(message => message.sender === 'user');
+  return lastUserTurn?.text.trim() === userInput.trim() ? lastUserTurn : undefined;
 }
 
 function normaliseImageEvidence(rawEvidence: unknown, attachments: ChatImageAttachment[]): ExtractedImageEvidence[] {
@@ -228,36 +234,6 @@ export function getMaterialImageUncertainties(imageEvidence: ExtractedImageEvide
   return flattenImageEvidence(imageEvidence).filter((field) =>
     MATERIAL_IMAGE_FIELDS.test(field.field) && field.confidence !== undefined && field.confidence < 0.9
   );
-}
-
-function getGuardrailErrorViolations(
-  groups: JournalEntryGroup[],
-  semanticUnderstanding?: TransactionUnderstanding
-): GuardrailViolation[] {
-  if (!semanticUnderstanding || groups.length === 0) return [];
-  const validation = defaultAccountingGuardrails.validate(semanticUnderstanding, groups);
-  return validation.violations.filter((v) => v.severity === 'ERROR');
-}
-
-function buildGuardrailValidationMessage(violations: GuardrailViolation[]): string {
-  const errors = violations.filter((v) => v.severity === 'ERROR');
-  if (errors.length === 0) return '';
-  const list = errors.map((v) => `- ${v.code}: ${v.message}`).join('\n');
-  const prefix = errors.length === 1 ? 'This entry has been rejected' : 'These entries have been rejected';
-  return `### Accounting Validation Issue${errors.length > 1 ? 's' : ''}\n\nThe proposed journal failed one or more accounting safety checks:\n${list}\n\n${prefix} to prevent an incorrect accounting record.`;
-}
-
-function getDeterministicFallbackGroups(
-  currentScenario: AccountingScenarioState | null,
-  deterministicScenario: AccountingScenarioState | null | undefined
-): JournalEntryGroup[] | undefined {
-  if (currentScenario?.committedDirectGroups && currentScenario.committedDirectGroups.length > 0) {
-    return currentScenario.committedDirectGroups;
-  }
-  if (deterministicScenario?.directGroups && deterministicScenario.directGroups.length > 0) {
-    return deterministicScenario.directGroups;
-  }
-  return undefined;
 }
 
 export async function extractImageEvidenceWithGemini(
@@ -598,7 +574,7 @@ async function processAccountingQueryWithinDeadline(
   // Reuse the governed result and its evidence; never restart a failed provider
   // request or let synthesis produce accounting state or image-derived facts.
   if (response.displayFullAnswer || response.advisoryFailureStatus || response.providerStatus === 'FAILED' ||
-      getCurrentImageAttachments(chatHistory).length > 0 || isJournalDisplayRequest(userInput)) return response;
+      findCurrentUserTurn(chatHistory, userInput)?.images?.length || isJournalDisplayRequest(userInput)) return response;
   if (response.calculation && isStandaloneOutputGstCalculationRequest(userInput)) return response;
   try {
     // An unmapped issue is an answer-completeness gap, not proof that the
@@ -1104,14 +1080,17 @@ async function processAccountingQueryCore(
   signal?: AbortSignal
 ): Promise<GeminiResponse> {
   throwIfRequestAborted(signal);
-  let imageAttachments = getCurrentImageAttachments(chatHistory);
+  const requestUserTurn = findCurrentUserTurn(chatHistory, userInput);
+  const scopedImages = (history: ChatMessage[]): ChatImageAttachment[] =>
+    requestUserTurn && history.includes(requestUserTurn) ? requestUserTurn.images || [] : [];
+  let imageAttachments = scopedImages(chatHistory);
   let hasImages = imageAttachments.length > 0;
   let relevantChatHistory = chatHistory;
   const isNewAccountingScenario = startsNewAccountingScenario(userInput, currentScenario);
   if (isNewAccountingScenario) {
     const currentUserTurn = [...chatHistory].reverse().find(message => message.sender === 'user' && message.text === userInput);
     relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
-    imageAttachments = getCurrentImageAttachments(relevantChatHistory);
+    imageAttachments = scopedImages(relevantChatHistory);
     hasImages = imageAttachments.length > 0;
     onConversationScope?.(relevantChatHistory);
   }
@@ -1329,11 +1308,29 @@ async function processAccountingQueryCore(
     const currentUserTurn = [...chatHistory].reverse().find(message =>
       message.sender === 'user' && message.text.trim() === userInput.trim());
     relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
-    imageAttachments = getCurrentImageAttachments(relevantChatHistory);
+    imageAttachments = scopedImages(relevantChatHistory);
     hasImages = imageAttachments.length > 0;
     activeScenario = null;
     amendmentResolution = resolveFactAmendment(userInput, null);
     onConversationScope?.(relevantChatHistory);
+  }
+  if (hasImages && providerOrApiKey && typeof providerOrApiKey === 'object' && providerOrApiKey.activeProvider !== 'gemini') {
+    profiler.setQueryMode('IMAGE_ANALYSIS_UNAVAILABLE');
+    return {
+      messageText: '### Image analysis unavailable\n\nThe selected AI model cannot analyse images. Select a Gemini model in Settings, then retry; your screenshots remain attached to this message.',
+      scenarioState: activeScenario ?? {
+        scenarioType: 'UNRECOGNIZED',
+        rawQuery: userInput,
+        transactionTitle: 'Image analysis unavailable',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        directGroups: [],
+        isComplete: false,
+        missingFields: []
+      },
+      providerStatus: 'NOT_ATTEMPTED',
+      imageAnalysisFailed: true
+    };
   }
   if (isAiFirstAdvisoryEligible(userInput, providerOrApiKey, hasImages, activeScenario, outputPreference)) {
     try {
@@ -1779,8 +1776,7 @@ async function processAccountingQueryCore(
 
     const unstatedIssue = integrity.issues.find(i => i.code === 'UNSTATED_AMOUNT');
     const trustedIssue: MissingFieldInfo = unstatedIssue
-      ? { fieldKey: 'amount', fieldName: 'Transaction amount', prompt: 'What is the transaction amount in SGD?',
-          whyNeeded: 'The amount was not supplied by the user and is required to calculate the journal.' }
+      ? missingJournalAmountClarification()
       : { fieldKey: 'journalValidation', fieldName: 'Journal validation',
           prompt: 'The proposed journal could not be validated. Please confirm the transaction amount and account details.',
           whyNeeded: 'Only validated accounting facts can produce an accepted journal.' };
@@ -1863,7 +1859,7 @@ async function processAccountingQueryCore(
     const currentUserTurn = [...chatHistory].reverse().find(message =>
       message.sender === 'user' && message.text.trim() === userInput.trim());
     relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
-    imageAttachments = getCurrentImageAttachments(relevantChatHistory);
+    imageAttachments = scopedImages(relevantChatHistory);
     hasImages = imageAttachments.length > 0;
     activeScenario = null;
     amendmentResolution = resolveFactAmendment(userInput, null);
@@ -2332,12 +2328,6 @@ async function processAccountingQueryCore(
   if (providerOrApiKey) {
     if (typeof providerOrApiKey === 'object') {
       const active = providerOrApiKey.activeProvider;
-      if (hasImages && active !== 'gemini') {
-        return {
-          messageText: '### Image analysis unavailable\n\nThe selected AI model cannot analyse images. Select a Gemini model in Settings, then retry; your screenshots remain attached to this message.',
-          scenarioState: deterministicScenario
-        };
-      }
       if (active === 'azure' && providerOrApiKey.azure?.apiKey && providerOrApiKey.azure.endpoint) {
         try {
           return validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal, profiler)));
@@ -3166,6 +3156,8 @@ export function renderStructuredOfflineResponse(
     : response;
 }
 
+const GEMINI_STREAM_NO_FALLBACK_STATUSES = new Set([400, 401, 403, 404, 413, 429]);
+
 export async function callGeminiAPI(
   userInput: string,
   currentScenario: AccountingScenarioState | null,
@@ -3199,26 +3191,9 @@ export async function callGeminiAPI(
   type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
   const contents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
 
-  // Filter out system welcome messages and raw processing error cards; limit to last 4 turns
-  const conversationTurns = (chatHistory || [])
-    .filter((m) => m.id !== 'welcome-msg' && m.text && !m.text.startsWith('⚠️ **Processing Error**'))
-    .filter(m => !context.evidenceQuality || m.sender === 'user')
-    .slice(-4);
-
-  for (const m of conversationTurns) {
-    const role: 'user' | 'model' = m.sender === 'user' ? 'user' : 'model';
-    let textToSend = m.text;
-    if (role === 'model') {
-      // Strip out huge tables, journals, and citations from prior assistant turns to prevent prompt re-bloat
-      textToSend = textToSend
-        .replace(/### Double Entry Journal[\s\S]*?(?=#{2,4}\s+|$)/gi, '')
-        .replace(/#### 4\. Official Statutory Sources[\s\S]*?(?=#{2,4}\s+|$)/gi, '')
-        .replace(/\|[^\n]+\|\n\|[-:| ]+\|\n(?:\|[^\n]+\|\n)+/g, '')
-        .trim();
-      if (textToSend.length > 400) {
-        textToSend = textToSend.slice(0, 400) + '... [Prior response condensed]';
-      }
-    }
+  for (const turn of condenseAccountingHistory(chatHistory, Boolean(context.evidenceQuality))) {
+    const role = turn.role === 'user' ? 'user' : 'model';
+    const textToSend = turn.content;
     if (contents.length > 0 && contents[contents.length - 1].role === role) {
       const part = contents[contents.length - 1].parts[0];
       if ('text' in part) part.text += `\n\n${textToSend}`;
@@ -3287,6 +3262,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
 
   const tReq0 = Date.now();
   let rawJsonText = '';
+  let streamFailureStatus: number | undefined;
   let streamTokens: LlmUsage | undefined;
   let restTokens: LlmUsage | undefined;
   const updateStreamUsage = (metadata: unknown) => {
@@ -3346,7 +3322,8 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
         }
       }
     } else {
-      throw new Error(`Streaming response returned ${streamRes.status}`);
+      streamFailureStatus = streamRes.status;
+      throw toSafeProviderError('Gemini API', streamFailureStatus);
     }
   } catch (streamErr: any) {
     if (controller.signal.aborted || streamErr?.name === 'AbortError') {
@@ -3356,10 +3333,14 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
       profiler.recordFallback();
       throw new Error(`Gemini request timed out after 45s. Reverting to deterministic accounting engine.`);
     }
+    if (streamFailureStatus !== undefined && GEMINI_STREAM_NO_FALLBACK_STATUSES.has(streamFailureStatus)) {
+      profiler.recordStage('gemini_request', Date.now() - tReq0);
+      throw streamErr;
+    }
 
     // Fallback to standard generateContent if streaming is unavailable
     try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const res = await fetchGemini(url, apiKey, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -3404,7 +3385,8 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
   const tPost0 = Date.now();
   const parsed = repairAndParseAIJson(rawJsonText);
   const result = postProcessAIResponse(parsed, currentScenario, userInput, context, deterministicScenario, standard);
-  const deterministicFallback = getDeterministicFallbackGroups(currentScenario, deterministicScenario);
+  const functionalCurrency = deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency;
+  const hasExistingJournal = Boolean(currentScenario?.committedDirectGroups?.length || deterministicScenario?.directGroups?.length);
   if (imageEvidence.length > 0) {
     result.scenarioState.imageEvidence = imageEvidence;
     result.scenarioState.evidence = [
@@ -3415,7 +3397,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
     const extractedTransactionGroups = buildTransactionGroupsFromImageEvidence(imageEvidence);
     const extractedGroups = extractedJournalGroups.length > 0 ? extractedJournalGroups : extractedTransactionGroups;
     if (extractedGroups.length > 0) {
-      const imageErrors = getGuardrailErrorViolations(extractedGroups, context.semanticUnderstanding);
+      const imageErrors = getGuardrailErrorViolations(extractedGroups, context.semanticUnderstanding, functionalCurrency);
       if (imageErrors.length > 0) {
         // Fail-closed: image-derived journals must not override deterministic output or clear committed groups
         result.messageText += `\n\n${buildGuardrailValidationMessage(imageErrors)}\n\nImage-derived journal was not applied because it failed accounting validation.`;
@@ -3429,7 +3411,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
             whyNeeded: 'The screenshot-derived journal violates an accounting guardrail and cannot be posted automatically.'
           }))
         ];
-      } else if (deterministicFallback && deterministicFallback.length > 0) {
+      } else if (hasExistingJournal) {
         // Preserve deterministic/committed journals; do not clear committedDirectGroups
         result.messageText += `\n\n### Journal visible in screenshot\n\nA balanced journal was extracted from the screenshot, but the existing deterministic journal has been preserved. Review the image evidence before overriding it.`;
       } else {
@@ -3462,34 +3444,7 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
     };
     result.messageText = `${result.messageText}\n\n### Screenshot verification required\n\n${prompt}`;
   }
-  // Validate AI proposed groups against deterministic accounting guardrails and fail-closed on ERROR violations
-  const aiProposedGroups = result.scenarioState.directGroups;
-  if (aiProposedGroups && aiProposedGroups.length > 0) {
-    const aiErrors = getGuardrailErrorViolations(aiProposedGroups, context.semanticUnderstanding);
-    if (aiErrors.length > 0) {
-      if (deterministicFallback && deterministicFallback.length > 0) {
-        result.scenarioState.directGroups = deterministicFallback;
-        result.scenarioState.isComplete = true;
-        result.scenarioState.missingFields = result.scenarioState.missingFields?.filter((m) => !m.fieldKey.startsWith('guardrail-')) || [];
-        result.messageText = `### AI-Proposed Journal Rejected\n\n${buildGuardrailValidationMessage(aiErrors)}\n\nThe AI-proposed journal was rejected. The deterministic journal has been restored.` +
-          (result.messageText ? `\n\n---\n\n${result.messageText}` : '');
-      } else {
-        result.scenarioState.directGroups = [];
-        result.scenarioState.projectedGroups = [];
-        result.scenarioState.isComplete = false;
-        result.scenarioState.missingFields = [
-          ...(result.scenarioState.missingFields || []),
-          ...aiErrors.map((v) => ({
-            fieldKey: `guardrail-${v.code}`,
-            fieldName: 'Accounting guardrail validation',
-            prompt: `${v.code}: ${v.message}`,
-            whyNeeded: 'The AI-proposed journal violates an accounting safety check and cannot be posted automatically.'
-          }))
-        ];
-        result.messageText = `### AI-Proposed Journal Rejected\n\n${buildGuardrailValidationMessage(aiErrors)}\n\nNo deterministic journal is available. Please provide additional facts so a valid double entry can be prepared.`;
-      }
-    }
-  }
+  enforceAccountingResponseGuardrails(result, context.semanticUnderstanding, currentScenario, functionalCurrency);
 
   profiler.recordStage('assembly', Date.now() - tPost0);
   profiler.recordFirstVisibleResponse();

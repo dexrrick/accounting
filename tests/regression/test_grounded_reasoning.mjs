@@ -344,6 +344,30 @@ const fallbackInstruction = "I couldn't verify the applicable current source fro
   assert.strictEqual(azureMessages[0].role, 'system', 'First message must be system prompt');
   assert(azureMessages[0].content.includes('EVIDENCE-FIRST REASONING PRINCIPLES (MANDATORY SAFEGUARDS)'), 'Must contain evidence-first safeguards');
   assert(azureMessages[0].content.includes('[6. CURATED SUMMARIES (SFRS(I) STANDARDS & ACT SUMMARIES - NEEDS REVIEW)]'), 'Must contain 4-tier evidence');
+  const currentQuestion = 'What changes if the costs meet the recognition criteria?';
+  const history = [
+    { id: 'welcome-msg', sender: 'assistant', text: 'Welcome text' },
+    { id: 'old-user', sender: 'user', text: 'An older unrelated question' },
+    { id: 'old-answer', sender: 'assistant', text: 'An older unrelated response' },
+    { id: 'prior-user', sender: 'user', text: 'The costs relate to software development.' },
+    { id: 'prior-answer', sender: 'assistant', text: 'Prior summary.\n### Double Entry Journal\nPrior journal text.' },
+    { id: 'user-update', sender: 'user', text: 'Some costs are employee salaries.' },
+    { id: 'current', sender: 'user', text: ` ${currentQuestion} ` }
+  ];
+  const historyMessages = buildAccountingMessages(currentQuestion, null, 'SFRS_I', history, sfrsContext);
+  assert.deepEqual(historyMessages.slice(1, -1), [
+    { role: 'user', content: 'The costs relate to software development.' },
+    { role: 'assistant', content: 'Prior summary.' },
+    { role: 'user', content: 'Some costs are employee salaries.' }
+  ]);
+  assert.match(historyMessages.at(-1).content, /What changes if the costs meet the recognition criteria\?/);
+  assert.equal(historyMessages.filter(message => message.content.includes(currentQuestion)).length, 1);
+
+  const activeScenario = { keyParameters: [{ label: 'Unverified prior value', value: 'SGD 350' }] };
+  const governedMessages = buildAccountingMessages(currentQuestion, activeScenario, 'SFRS_I', history, testEvidenceContext);
+  assert.ok(governedMessages.slice(1).every(message => message.role === 'user'));
+  assert.equal(governedMessages.filter(message => message.content.includes(currentQuestion)).length, 1);
+  assert.doesNotMatch(governedMessages.at(-1).content, /Unverified prior value/);
   console.log('✓ 6A. Azure OpenAI and OpenAI message adapter shares identical grounded prompt structure');
   passed++;
 

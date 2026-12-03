@@ -4,6 +4,11 @@ import {
   executeStructuredLlmCall,
   toSafeProviderError
 } from '../../src/services/aiTransport.ts';
+import { callAzureOpenAI, callStandardOpenAI } from '../../src/services/azureOpenAiService.ts';
+import { callGeminiAPI } from '../../src/services/geminiService.ts';
+import { defaultTransactionUnderstandingService } from '../../src/services/transactionUnderstandingService.ts';
+import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
+import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
 
 async function runProviderBoundarySafetyTests() {
   const secret = 'sk-should-never-appear-in-user-visible-errors';
@@ -76,7 +81,101 @@ async function runProviderBoundarySafetyTests() {
   console.log('PASS | Provider boundary safety: input limit and response-body redaction');
 }
 
-runProviderBoundarySafetyTests().catch(error => {
+async function runAccountingGuardrailParityTests() {
+  const query = 'Prepare the journal for SGD 100.';
+  const context = {
+    classification: classifyQuestion(query),
+    userFacts: [], missingFacts: [], assumptions: [], primaryEvidence: [],
+    officialGuidance: [], curatedSummaries: [], applicationRules: []
+  };
+  const understanding = defaultTransactionUnderstandingService.understandTransactionSync(query);
+  const expense = { accountName: 'Stationery Expense', category: 'EXPENSE', debit: 100 };
+  const cashCredit = { accountName: 'Cash at Bank', category: 'ASSET', credit: 100 };
+  const equity = { accountName: 'Share Capital', category: 'EQUITY', credit: 100 };
+  const cases = [
+    {
+      code: 'OWN_EQUITY_ASSET_PROHIBITED', facts: { ownershipContext: 'own_equity' },
+      lines: [{ accountName: 'FVTPL Shares Investment', category: 'ASSET', debit: 100 }, cashCredit]
+    },
+    {
+      code: 'SEMANTIC_FACT_CONTRADICTION', compact: true, facts: { ownershipContext: 'own_equity', paymentStatus: 'unpaid' },
+      lines: [{ accountName: 'Cash at Bank', category: 'ASSET', debit: 100 }, equity]
+    },
+    {
+      code: 'UNJUSTIFIED_FX_CALCULATION', facts: { currency: { value: null, source: 'unknown' } },
+      lines: [{ ...expense, foreignCurrency: 'USD' }, cashCredit]
+    },
+    {
+      code: 'FUNCTIONAL_CURRENCY_FX_PROHIBITED', facts: { currency: { value: 'SGD', source: 'explicit' } },
+      lines: [{ ...expense, foreignCurrency: 'USD' }, cashCredit]
+    },
+    { facts: {}, lines: [expense, cashCredit] }
+  ];
+  const apiKey = 'offline-test-api-key';
+  const priorGroup = {
+    id: 'confirmed-prior', title: 'Confirmed stationery purchase', eventDate: '01/10/2026',
+    lines: [{ ...expense, credit: 0 }, { ...cashCredit, debit: 0 }],
+    totalDebit: 100, totalCredit: 100, isBalanced: true, authorityStatus: 'DETERMINISTIC'
+  };
+  const confirmedPrior = {
+    scenarioType: 'BASIC_BOOKKEEPING', transactionTitle: priorGroup.title, rawQuery: 'Paid SGD 100 for stationery.',
+    functionalCurrency: 'SGD', transactionCurrency: 'SGD', isComplete: true, missingFields: [],
+    committedDirectGroups: [priorGroup]
+  };
+  confirmedPrior.actualEvents = extractAccountingContext(confirmedPrior).actualEvents;
+  const providers = [
+    ['Gemini', (grounded, prior = null) => callGeminiAPI(query, prior, 'SFRS_I', apiKey, undefined, [], grounded)],
+    ['OpenAI', (grounded, prior = null) => callStandardOpenAI(query, prior, 'SFRS_I', { apiKey }, [], grounded)],
+    ['Azure OpenAI', (grounded, prior = null) => callAzureOpenAI(query, prior, 'SFRS_I',
+      { apiKey, endpoint: 'test-azure', deploymentName: 'test-model' }, [], grounded)]
+  ];
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const { code, compact, facts, lines } of cases) {
+      const reply = JSON.stringify({
+        messageText: 'Proposed journal.',
+        ...(compact ? { requiredAccounts: [] } : {}),
+        directGroups: [{ title: 'Provider proposal', eventDate: '01/11/2026', lines }]
+      });
+      let providerCalls = 0;
+      globalThis.fetch = async input => {
+        providerCalls++;
+        if (String(input).includes(':streamGenerateContent')) {
+          return new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: reply }] } }] })}\n\n`);
+        }
+        return Response.json({ choices: [{ message: { content: reply } }] });
+      };
+      const grounded = { ...context, semanticUnderstanding: { ...understanding, ...facts } };
+      for (const [provider, call] of providers) {
+        const result = await call(grounded);
+        if (code) {
+          assert.match(result.messageText, /AI-Proposed Journal Rejected/, provider);
+          assert.deepEqual(result.scenarioState.directGroups, [], provider);
+          assert.deepEqual(result.scenarioState.committedDirectGroups, [], provider);
+          assert.deepEqual(extractAccountingContext(result.scenarioState).actualEvents, [], provider);
+          assert.equal(result.scenarioState.amount, undefined, provider);
+          assert.ok(result.scenarioState.missingFields.some(field => field.fieldKey === `guardrail-${code}`), provider);
+        } else {
+          assert.equal(result.scenarioState.directGroups.length, 1, provider);
+          assert.doesNotMatch(result.messageText, /AI-Proposed Journal Rejected/, provider);
+        }
+        if (compact) {
+          const rejectedWithPrior = await call(grounded, confirmedPrior);
+          assert.deepEqual(rejectedWithPrior.scenarioState.directGroups, [], provider);
+          assert.deepEqual(rejectedWithPrior.scenarioState.committedDirectGroups, [priorGroup], provider);
+          assert.deepEqual(extractAccountingContext(rejectedWithPrior.scenarioState).actualEvents, confirmedPrior.actualEvents, provider);
+          assert.equal(rejectedWithPrior.scenarioState.isComplete, false, provider);
+        }
+      }
+      assert.equal(providerCalls, providers.length * (compact ? 2 : 1));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log('PASS | Accounting guardrail parity across Gemini, OpenAI, and Azure OpenAI');
+}
+
+runProviderBoundarySafetyTests().then(runAccountingGuardrailParityTests).catch(error => {
   console.error('PROVIDER BOUNDARY SAFETY FAILED');
   console.error(error);
   process.exit(1);
