@@ -58,6 +58,7 @@ import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEviden
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { classifyQuestion, type QuestionClassificationResult } from '../classification/questionClassifier';
 import {
+  getSemanticQueryClauses,
   interpretSemanticQuestion,
   isShortSemanticFollowUp,
   projectQuestionUnderstandingDiagnostics,
@@ -1570,7 +1571,9 @@ async function processAccountingQueryCore(
     // after a company designation) but cannot exempt a free-form journal from
     // the amount and rail checks when a provider still returns a proposal.
     const strictFreeFormProposal = deterministicScenario?.scenarioType === 'UNRECOGNIZED' &&
-      (semanticAccountingJournalRequest || (journalRequested && groups.some(group => group.authorityStatus === 'AI_PROPOSED')));
+      (semanticAccountingJournalRequest || (journalRequested && groups.some(group =>
+        group.authorityStatus === 'AI_PROPOSED' || (group.authorityStatus === 'CONDITIONAL' &&
+          group.lines.some(line => line.debit > 0 || line.credit > 0)))));
     const validProposalShape = strictFreeFormProposal &&
       groups.length === 1 &&
       groups[0].lines.length >= 2 &&
@@ -1606,7 +1609,7 @@ async function processAccountingQueryCore(
           .map(message => message.text)
       : undefined;
     const currentMentions = strictFreeFormProposal
-      ? defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput)
+      ? defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput, singleOutgoingPaymentStatement)
       : [];
     const priorTurnAnalyses: TurnAmountAnalysis[] = [];
     if (strictFreeFormProposal && hasPriorContextAmount) {
@@ -1674,11 +1677,9 @@ async function processAccountingQueryCore(
         debitCents === creditCents
       ) {
         const proposalLines = groups[0].lines;
-        const expectedCashSide = inferExpectedCashSide(
-          currentMentions.length > 0
-            ? userInput
-            : [userInput, ...(evidenceTexts || [])].join(' ')
-        );
+        const expectedCashSide = singleOutgoingPaymentStatement && currentMentions.length === 1
+          ? 'CREDIT'
+          : inferExpectedCashSide(currentMentions.length > 0 ? userInput : [userInput, ...(evidenceTexts || [])].join(' '));
         if (currentMentions.length >= 2) {
           const currentAnalysis = analyzeTurnMentions(userInput, currentMentions);
           amountSupported = Boolean(currentAnalysis &&
@@ -2089,6 +2090,14 @@ async function processAccountingQueryCore(
   }
   const tDet0 = Date.now();
   throwIfRequestAborted(signal);
+  const rentTreatmentField = 'rentPaymentTreatment';
+  // Reuse monetary facts only when the user explicitly confirms the treatment
+  // of this payment. A new or compound request must supply its own figures.
+  const confirmsPriorRentExpense = /^\s*(?:this|that)\s+(?:rent\s+)?payment\s+(?:is|was|qualifies as)\s+(?:a\s+)?direct rent expense[.]?\s*$/i.test(userInput);
+  const priorRentFacts = semanticAccountingJournalRequest && !hasImages && !outputPreference?.statutory &&
+    confirmsPriorRentExpense && activeScenario?.missingFields?.some(field => field.fieldKey === rentTreatmentField)
+    ? activeScenario.rawQuery
+    : undefined;
   // A statutory-only request still uses the governed evidence and provider
   // path. Leave the ledger engine and its synthesis-recovery snapshot empty.
   deterministicScenario = suppressJournalForStatutoryOptOut ? {
@@ -2100,7 +2109,10 @@ async function processAccountingQueryCore(
     directGroups: [],
     isComplete: false,
     missingFields: []
-  } : await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal);
+  } : await parseAccountingQuery(
+    priorRentFacts ? `${priorRentFacts}\n${userInput}` : userInput,
+    activeScenario, questionUnderstanding, signal
+  );
   throwIfRequestAborted(signal);
   if (irasEvidenceRequired && hasActiveOpenSettlementFollowUp && deterministicScenario.directGroups?.some(group =>
     group.targetTransactionId && !activeScenario?.directGroups?.some(prior => prior.id === group.id)
@@ -2265,8 +2277,48 @@ async function processAccountingQueryCore(
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
-  const groundedContext: GroundedReasoningContext = semanticAccountingJournalRequest ? {
+  const transaction = builtGroundedContext.semanticUnderstanding;
+  const isSingleStatement = !/[?]|[.!]\s+\S/.test(userInput) && getSemanticQueryClauses(userInput).length === 1;
+  // The payment method can qualify a single outgoing payment even when it
+  // occurs later in the statement than the amount.
+  const singleOutgoingPaymentStatement = isSingleStatement &&
+    (transaction?.transactionType === 'expense_payment' ||
+      (transaction?.transactionType === 'rent_payment' && transaction.counterparty?.role === 'supplier')) &&
+    transaction.paymentStatus === 'paid';
+  const interpretation = questionUnderstanding.interpretation;
+  const accountingOrUnknownAuthority = (authority: string) =>
+    authority === 'UNKNOWN' || authority === 'ACCOUNTING_STANDARDS' || authority === 'IFRS_FOUNDATION';
+  // The generic classifier defaults to advisory. An explicit journal request
+  // can use validated transaction facts for one statement with no statutory scope.
+  const resolvedJournalOutput = journalRequested && !hasImages && !outputPreference?.statutory &&
+    builtGroundedContext.classification.primaryDomain === 'GENERAL' && !builtGroundedContext.evidenceQuality &&
+    isSingleStatement && questionUnderstanding.assessmentStatus === 'PASSED' && interpretation?.domain === 'UNKNOWN' &&
+    interpretation.requestedOperation === 'OTHER' &&
+    interpretation.authorityCandidates.every(accountingOrUnknownAuthority) &&
+    interpretation.contextualAuthorities.every(accountingOrUnknownAuthority) &&
+    reconciledQuestionUnderstanding.issuePlan.issues.every(issue =>
+      (issue.domain === 'UNKNOWN' || issue.domain === 'ACCOUNTING') &&
+      issue.governingAuthorities.every(accountingOrUnknownAuthority) &&
+      issue.contextualAuthorities.every(accountingOrUnknownAuthority)) &&
+    transaction?.transactionType && transaction.transactionType !== 'unclassified_transaction';
+  const useJournalScope = semanticAccountingJournalRequest || resolvedJournalOutput;
+  const rentPaymentClarification: MissingFieldInfo | undefined = useJournalScope &&
+    !outputPreference?.statutory && !builtGroundedContext.evidenceQuality &&
+    transaction?.transactionType === 'rent_payment' && deterministicScenario?.scenarioType === 'UNRECOGNIZED'
+    ? {
+      fieldKey: rentTreatmentField,
+      fieldName: 'Whether the rent payment settles a recognized lease liability or is treated as a direct rent expense',
+      prompt: 'Does this payment settle an existing lease liability or qualify as a direct rent expense? If you are unsure, please share the lease term and whether a lease liability was already recognized.',
+      whyNeeded: 'The debit account depends on how the lease is accounted for.'
+    }
+    : undefined;
+  const groundedContext: GroundedReasoningContext = useJournalScope ? {
     ...builtGroundedContext,
+    missingFacts: [...new Set([
+      ...builtGroundedContext.missingFacts,
+      ...(resolvedJournalOutput ? transaction.factsMissing : []),
+      ...(rentPaymentClarification ? [rentPaymentClarification.fieldName] : [])
+    ])],
     classification: {
       ...builtGroundedContext.classification,
       primaryDomain: 'ACCOUNTING',
@@ -2294,6 +2346,30 @@ async function processAccountingQueryCore(
   if (groundedContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(groundedContext.sourceMapFallbackTrace);
   diagnostics?.onGroundedContext?.(groundedContext);
   profiler.recordStage('grounding', Date.now() - tGround0);
+
+  if (rentPaymentClarification && deterministicScenario) {
+    const amounts = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput);
+    const statedAmount = amounts.length === 1 ? amounts[0] : undefined;
+    profiler.recordFirstVisibleResponse();
+    return attachAmendmentProvenance({
+      messageText: `### Clarification Required for Double Entry\n\n${rentPaymentClarification.prompt}`,
+      displayFullAnswer: true,
+      scenarioState: {
+        ...deterministicScenario,
+        queryIntent: 'TRANSACTION',
+        authorityStatus: 'CONDITIONAL',
+        transactionTitle: 'Rent payment',
+        transactionCurrency: statedAmount?.currency ?? deterministicScenario.transactionCurrency,
+        amount: statedAmount?.amount,
+        semanticUnderstanding: transaction,
+        missingFacts: groundedContext.missingFacts,
+        missingFields: [rentPaymentClarification],
+        directGroups: [],
+        isComplete: false
+      },
+      clarifications: [rentPaymentClarification]
+    });
+  }
 
   // Evidence quality is a pre-generation decision, not a warning added after a
   // model has already manufactured a tax answer. Local knowledge remains first.

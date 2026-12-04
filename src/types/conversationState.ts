@@ -55,6 +55,7 @@ export type CounterpartyRole =
  * 19. 'dividend_payment'            : Distribution of retained earnings to shareholders
  * 20. 'debt_settlement'             : Loan principal settlement / credit facility repayment
  * 21. 'unclassified_transaction'   : Ambiguous or unclassified query
+ * 22. 'rent_payment'               : Rent paid with expense versus lease treatment unspecified
  *
  * Legacy aliases normalized at boundary:
  * - 'equity_issuance_subscription', 'share_subscription' -> 'share_capital_issuance'
@@ -77,6 +78,7 @@ export type TransactionNatureType =
   | 'director_expense_settlement'
   | 'director_fee_payment'
   | 'expense_payment'
+  | 'rent_payment'
   | 'inventory_purchase'
   | 'payroll_payment'
   | 'tax_payment'

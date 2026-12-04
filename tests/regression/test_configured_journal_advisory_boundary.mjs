@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { assembleDeterministicResponse } from '../../src/engine/responseAssembler.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { getDisplayableUncommittedJournalGroups, updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
+import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
 import { FREE_PROVIDER_OPTIONS } from '../../src/types/provider.ts';
 
 const provider = {
@@ -151,6 +153,128 @@ function semanticQuestionPayload(testCase) {
   };
 }
 
+// Reconstruct the observable fields from Groq's live interpretation. The capture
+// records the root operation and authorities, so use an unresolved issue here.
+const unresolvedRentInterpretation = {
+  ...semanticQuestionPayload(novelProposalCases[0]),
+  authorityCandidates: [],
+  domain: 'UNKNOWN',
+  population: 'UNKNOWN',
+  primarySubject: 'office rent payment',
+  concepts: [{ concept: 'office rent', role: 'PRIMARY' }, { concept: 'rent payment', role: 'PRIMARY' }],
+  requestedOperation: 'OTHER',
+  issues: [{
+    subject: 'office rent payment', population: 'UNKNOWN', domain: 'UNKNOWN', governingAuthorities: ['UNKNOWN'],
+    contextualAuthorities: [], operation: 'OTHER', mappedTopicIds: [], evidenceRequirement: 'UNRESOLVED', confidence: 0.95
+  }]
+};
+
+// Replies captured from the paced Groq run that gave an unsupported rent treatment.
+const capturedRentQuestion = {
+  "schemaVersion": 2,
+  "jurisdiction": [
+    "Singapore"
+  ],
+  "authorityCandidates": [
+    "UNKNOWN"
+  ],
+  "contextualAuthorities": [],
+  "domain": "UNKNOWN",
+  "population": "UNKNOWN",
+  "primarySubject": "office rent payment",
+  "concepts": [
+    {
+      "concept": "office rent",
+      "role": "PRIMARY"
+    },
+    {
+      "concept": "rent payment",
+      "role": "RELATED"
+    }
+  ],
+  "requestedOperation": "OTHER",
+  "factsExplicitlyProvided": [
+    "Landlord collected SGD 1,800 for this month's office rent through bank transfer."
+  ],
+  "confidence": 0.9,
+  "issues": []
+};
+const capturedRentTransaction = {
+  "reportingEntity": {
+    "type": "company",
+    "description": "the company paying rent"
+  },
+  "counterparty": {
+    "role": "supplier",
+    "description": "landlord"
+  },
+  "transactionType": "rent_payment",
+  "subject": "office rent",
+  "instrument": "bank_transfer",
+  "ownershipContext": "not_applicable",
+  "paymentStatus": "paid",
+  "amount": 1800,
+  "currency": {
+    "value": "SGD",
+    "source": "explicit",
+    "confidence": 1.0,
+    "rationale": "explicitly stated"
+  },
+  "transactionDate": null,
+  "jurisdiction": "SG",
+  "factsMissing": [
+    "Transaction date is unspecified"
+  ],
+  "assumptions": [],
+  "confidence": 0.95,
+  "measurementBasis": null,
+  "isHypothetical": false,
+  "followUpAnalysis": {
+    "eventType": "new_transaction",
+    "isFollowUp": false,
+    "targetMeasurementBasis": null,
+    "targetOutstandingAccount": null,
+    "settlementAmount": null,
+    "remainingReceivableOrPayable": null,
+    "settlementAccount": null,
+    "isHypothetical": false,
+    "explanation": "Rent payment to landlord via bank transfer."
+  }
+};
+const capturedRentAnswer = {
+  "transactionNature": "Rent payment for office lease",
+  "treatment": "Under SFRS(I) 16 Lease, rent expense is recognized on a straight‑line basis over the lease term. The payment is recorded as rent expense and reduces cash/bank.",
+  "requiredAccounts": [
+    {
+      "accountName": "Rent Expense",
+      "category": "EXPENSE",
+      "debitCredit": "DEBIT",
+      "rationale": "Expense incurred for the period"
+    },
+    {
+      "accountName": "Cash/Bank",
+      "category": "ASSET",
+      "debitCredit": "CREDIT",
+      "rationale": "Cash outflow for rent payment"
+    }
+  ],
+  "bifurcateFx": false,
+  "tradeDiscountHandling": "none",
+  "missingFacts": [
+    "Transaction date",
+    "Lease classification (operating vs finance)"
+  ],
+  "assumptions": [],
+  "citations": [
+    {
+      "standard": "SFRS(I) 16 Lease",
+      "paragraph": "§16.2",
+      "authority": "ASC",
+      "officialSourceUrl": "https://www.sbrb.gov.sg/sgsfrs"
+    }
+  ]
+};
+
 function transactionFactsPayload(testCase) {
   return {
     reportingEntity: testCase.proposal ? { type: 'company' } : { type: 'other', description: 'Business' },
@@ -167,10 +291,13 @@ function transactionFactsPayload(testCase) {
   };
 }
 
+const resolvedRentReply = 'This payment is a direct rent expense.';
 const originalFetch = globalThis.fetch;
 const providerRequests = [];
 const freeProviderEndpoints = new Set(Object.values(FREE_PROVIDER_OPTIONS).map(option => `${option.baseUrl}/chat/completions`));
 const providerDestinations = [];
+const unsupportedRentClaim = 'The company can claim GST input tax on this rent.';
+let rentResponse = 'standard';
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   const request = init?.body ? JSON.parse(init.body) : {};
@@ -179,14 +306,21 @@ globalThis.fetch = async (input, init) => {
   const prompt = request.messages?.at(-1)?.content || '';
   providerRequests.push(prompt);
   providerDestinations.push(url);
-  const testCase = [...cases, ...novelProposalCases].reverse().find(candidate => prompt.includes(candidate.question));
+  const isResolvedRentReply = rentResponse === 'resolved';
+  const testCase = isResolvedRentReply ? novelProposalCases[0] :
+    [...cases, ...novelProposalCases].reverse().find(candidate => prompt.includes(candidate.question));
+  const unresolvedGroqRent = testCase === novelProposalCases[0] && url.startsWith(FREE_PROVIDER_OPTIONS.groq.baseUrl);
   let answer;
   if (prompt.includes('Interpret this question:')) {
-    answer = testCase
+    answer = isResolvedRentReply ? semanticQuestionPayload(testCase) : unresolvedGroqRent ? (rentResponse.startsWith('captured') ? capturedRentQuestion : unresolvedRentInterpretation) : testCase
       ? semanticQuestionPayload(testCase)
       : { schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: ['IRAS'], contextualAuthorities: [], domain: 'IRAS_GST', population: 'COMPANY', primarySubject: 'GST applicability', concepts: [{ concept: 'GST applicability', role: 'PRIMARY' }], requestedOperation: 'DETERMINE_TREATMENT', factsExplicitlyProvided: [], confidence: 0.95, issues: [{ subject: 'GST applicability', population: 'COMPANY', domain: 'IRAS_GST', governingAuthorities: ['IRAS'], contextualAuthorities: [], operation: 'DETERMINE_TREATMENT', mappedTopicIds: [], evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.95 }] };
   } else if (prompt.includes('Analyze the following commercial query and extract structured economic facts:')) {
-    answer = testCase ? transactionFactsPayload(testCase) : {
+    answer = unresolvedGroqRent && rentResponse.startsWith('captured')
+      ? rentResponse === 'captured-with-date'
+        ? { ...capturedRentTransaction, transactionDate: '2026-12-04', factsMissing: [] }
+        : capturedRentTransaction
+      : testCase ? transactionFactsPayload(testCase) : {
       reportingEntity: { type: 'company' },
       currency: { value: 'SGD', source: 'explicit', confidence: 1 },
       subject: 'GST applicability',
@@ -195,8 +329,15 @@ globalThis.fetch = async (input, init) => {
     };
   } else if (request.messages?.[0]?.content?.includes('EVIDENCE_GROUNDED_SYNTHESIS')) {
     answer = { claims: [] };
+  } else if (unresolvedGroqRent && request.messages[0]?.content.includes('COMPACT STATUTORY DECISION SCHEMA')) {
+    answer = { directAnswer: 'The landlord collected the monthly office rent by bank transfer.' };
   } else if (testCase) {
-    answer = journalPayload(testCase);
+    answer = unresolvedGroqRent && rentResponse.startsWith('captured') ? capturedRentAnswer : journalPayload(testCase);
+    if (unresolvedGroqRent && rentResponse === 'unsupported-tax') answer.treatment = unsupportedRentClaim;
+    if (unresolvedGroqRent && rentResponse === 'conditional-payable') {
+      answer.missingFacts = ['Receipt from landlord'];
+      answer.requiredAccounts[1] = { accountName: 'Trade Payables', category: 'LIABILITY', debitCredit: 'CREDIT' };
+    }
   } else {
     answer = { directAnswer: 'GST treatment depends on the applicable facts.' };
   }
@@ -303,13 +444,23 @@ try {
     }
   }
 
+  let rentGroundedContext;
   for (const [id, preset] of Object.entries(FREE_PROVIDER_OPTIONS)) {
     const start = providerRequests.length;
     const { question } = novelProposalCases[0];
+    let groundedContext;
     const response = await processAccountingQuery(
       question, null, 'SFRS_I', { ...provider, activeProvider: id, freeProviderKeys: { [id]: 'synthetic-offline-key' } },
-      undefined, [], { journal: true, statutory: false }
+      undefined, [{ id: 'rent', sender: 'user', text: question }], { journal: true, statutory: false },
+      { onGroundedContext: context => { groundedContext = context; } }
     );
+    if (id === 'groq') {
+      rentGroundedContext = groundedContext;
+      assert.equal(groundedContext?.questionUnderstanding?.interpretation?.requestedOperation, 'OTHER');
+      assert.equal(groundedContext?.classification.intent, 'TRANSACTION',
+        'the selected journal output is honored when valid transaction facts resolve an otherwise unknown request');
+    }
+    assert.doesNotMatch(response.messageText, /Statutory evidence unresolved/i, id);
     const prompts = providerRequests.slice(start);
     assert.ok(prompts.some(prompt => prompt.includes('Interpret this question:')), id);
     assert.ok(prompts.some(prompt => prompt.includes('extract structured economic facts:')), id);
@@ -320,6 +471,137 @@ try {
       [['Rent Expense', 1800, 0], ['Cash at Bank', 0, 1800]], id);
     assert.equal(group.authorityStatus, 'AI_PROPOSED', id);
     assert.equal(updateCommittedJournalScenario(null, response.scenarioState, 'SFRS_I'), null, id);
+    assert.deepEqual(response.scenarioState.committedDirectGroups ?? [], [], id);
+    assert.deepEqual(extractAccountingContext(response.scenarioState).actualEvents, [], id);
+  }
+
+  const rentQuestion = novelProposalCases[0].question;
+  const rentInvoice = {
+    id: 'invoice', transactionId: 'invoice-tx', documentReference: 'INV-0001',
+    title: 'Invoice recognition', eventDate: '02/12/2026',
+    totalDebit: 300, totalCredit: 300, isBalanced: true, authorityStatus: 'DETERMINISTIC',
+    lines: [
+      { accountName: 'Rent Expense', accountCode: '5000', category: 'EXPENSE', debit: 300, credit: 0 },
+      { accountName: 'Trade Payables', accountCode: '2000', category: 'LIABILITY', debit: 0, credit: 300 }
+    ]
+  };
+  const partialSettlement = {
+    id: 'settlement', transactionId: 'payment-tx', targetTransactionId: 'invoice-tx',
+    title: 'Partial settlement', eventDate: '03/12/2026',
+    totalDebit: 100, totalCredit: 100, isBalanced: true, authorityStatus: 'DETERMINISTIC',
+    lines: [
+      { accountName: 'Trade Payables', accountCode: '2000', category: 'LIABILITY', debit: 100, credit: 0 },
+      { accountName: 'Cash at Bank', accountCode: '1000', category: 'ASSET', debit: 0, credit: 100 }
+    ]
+  };
+  const legacyGroups = [rentInvoice, partialSettlement];
+  const legacyScenario = {
+    scenarioType: 'BASIC_BOOKKEEPING', rawQuery: 'Invoice recognition and partial settlement',
+    transactionTitle: 'Rent invoice', functionalCurrency: 'SGD', transactionCurrency: 'SGD',
+    directGroups: legacyGroups, committedDirectGroups: legacyGroups, isComplete: true, missingFields: []
+  };
+  const proposedAfterInvoice = assembleDeterministicResponse(
+    journalPayload(novelProposalCases[0]), rentQuestion, legacyScenario, rentGroundedContext,
+    { scenarioType: 'UNRECOGNIZED' }, 'SFRS_I'
+  ).scenarioState;
+  assert.ok(proposedAfterInvoice.directGroups.some(group => group.authorityStatus === 'AI_PROPOSED'));
+  assert.deepEqual(proposedAfterInvoice.committedDirectGroups, legacyGroups);
+  const legacyContext = extractAccountingContext(legacyScenario);
+  const contextAfterProposal = extractAccountingContext(proposedAfterInvoice);
+  assert.deepEqual(contextAfterProposal.actualEvents, legacyContext.actualEvents,
+    'a new draft preserves the legacy invoice reference and linked settlement');
+  assert.deepEqual(contextAfterProposal.outstandingBalances, legacyContext.outstandingBalances,
+    'a new draft cannot alter the invoice balance');
+
+  rentResponse = 'unsupported-tax';
+  const groq = { ...provider, activeProvider: 'groq', freeProviderKeys: { groq: 'synthetic-offline-key' } };
+  const rentWithUnsupportedClaim = await processAccountingQuery(
+    rentQuestion, null, 'SFRS_I', groq, undefined, [], { journal: true, statutory: false }
+  );
+  assert.equal(rentWithUnsupportedClaim.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
+  assert.ok(!rentWithUnsupportedClaim.messageText.includes(unsupportedRentClaim));
+  assert.equal(updateCommittedJournalScenario(null, rentWithUnsupportedClaim.scenarioState, 'SFRS_I'), null);
+
+  rentResponse = 'conditional-payable';
+  const wrongRail = await processAccountingQuery(
+    rentQuestion, null, 'SFRS_I', groq, undefined, [], { journal: true, statutory: false }
+  );
+  assert.equal(wrongRail.answerPath, 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION',
+    'a conditional proposal must honor the stated bank payment');
+  assert.deepEqual(wrongRail.scenarioState.directGroups, []);
+  assert.deepEqual(wrongRail.scenarioState.committedDirectGroups ?? [], []);
+  assert.deepEqual(extractAccountingContext(wrongRail.scenarioState).actualEvents, []);
+
+  let pendingRent;
+  let pendingRentMessage;
+  for (rentResponse of ['captured', 'captured-with-date']) {
+    const replayStart = providerRequests.length;
+    let replayContext;
+    const replay = await processAccountingQuery(
+      rentQuestion, null, 'SFRS_I', groq, undefined, [{ id: 'rent', sender: 'user', text: rentQuestion }],
+      { journal: true, statutory: false }, { onGroundedContext: context => { replayContext = context; } }
+    );
+    assert.equal(replayContext?.questionUnderstanding?.interpretation?.issues?.[0]?.evidenceRequirement, 'UNRESOLVED');
+    assert.equal(replayContext?.semanticUnderstanding?.transactionType, 'rent_payment');
+    assert.equal(replayContext?.classification.intent, 'TRANSACTION');
+    assert.equal(replayContext.missingFacts.includes('Transaction date is unspecified'), rentResponse === 'captured');
+    assert.ok(replayContext.missingFacts.some(fact => fact.includes('recognized lease liability')));
+    assert.match(replay.messageText, /existing lease liability or.*direct rent expense/i,
+      'the visible answer asks for the accounting treatment before preparing a journal');
+    assert.doesNotMatch(replay.messageText, /straight.line basis|Cash\/Bank|Lease classification \(operating vs finance\)/i);
+    assert.equal(replay.clarifications?.[0]?.fieldKey, 'rentPaymentTreatment');
+    assert.equal(replay.scenarioState.amount, 1800);
+    pendingRent = replay.scenarioState;
+    pendingRentMessage = replay.messageText;
+    assert.deepEqual(replay.scenarioState.directGroups ?? [], []);
+    assert.equal(providerRequests.length - replayStart, 2, 'only the two interpretation calls are needed');
+    assert.deepEqual(getDisplayableUncommittedJournalGroups(replay.scenarioState, 'SFRS_I'), [],
+      'the journal stays out of the display tab until its missing facts are resolved');
+    assert.equal(updateCommittedJournalScenario(null, replay.scenarioState, 'SFRS_I'), null);
+    assert.deepEqual(extractAccountingContext(replay.scenarioState).actualEvents, []);
+  }
+
+  rentResponse = 'resolved';
+  const resolvedRent = await processAccountingQuery(
+    resolvedRentReply, pendingRent, 'SFRS_I', groq, undefined, [
+      { id: 'rent', sender: 'user', text: rentQuestion },
+      { id: 'clarify', sender: 'assistant', text: pendingRentMessage },
+      { id: 'resolved', sender: 'user', text: resolvedRentReply }
+    ], { journal: true, statutory: false }
+  );
+  assert.doesNotMatch(resolvedRent.messageText, /clarification required|journal rejected/i);
+  assert.deepEqual(resolvedRent.scenarioState.directGroups[0]?.lines.map(line => [line.accountName, line.debit, line.credit]),
+    [['Rent Expense', 1800, 0], ['Cash at Bank', 0, 1800]]);
+  assert.equal(updateCommittedJournalScenario(null, resolvedRent.scenarioState, 'SFRS_I')?.directGroups[0]?.authorityStatus,
+    'DETERMINISTIC', 'an explicitly confirmed expense can use the amount and bank transfer already supplied');
+  for (const distinctReply of [
+    'This payment is not a direct rent expense.',
+    'Also record our office utilities payment.',
+    'This payment is a separate direct rent expense.',
+    'This payment is a direct rent expense. Determine whether the regulator’s consent is required before closing the office.'
+  ]) {
+    const distinctRent = await processAccountingQuery(
+      distinctReply, pendingRent, 'SFRS_I', groq, undefined,
+      [{ id: 'rent', sender: 'user', text: rentQuestion }, { id: 'distinct', sender: 'user', text: distinctReply }],
+      { journal: true, statutory: false }
+    );
+    assert.equal(updateCommittedJournalScenario(null, distinctRent.scenarioState, 'SFRS_I'), null, distinctReply);
+    assert.ok((distinctRent.scenarioState.directGroups ?? []).every(group => group.totalDebit === 0), distinctReply);
+  }
+
+  rentResponse = 'standard';
+  for (const followUp of [
+    'Do we need the regulator’s consent before closing the office?',
+    'Determine whether the regulator’s consent is required before closing the office.'
+  ]) {
+    let mixedClassification;
+    const mixedResult = await processAccountingQuery(
+      `${rentQuestion} ${followUp}`, null, 'SFRS_I', groq, undefined, [], { journal: true, statutory: false },
+      { onGroundedContext: context => { mixedClassification = context.classification; } }
+    );
+    assert.notEqual(mixedClassification?.intent, 'TRANSACTION',
+      'an omitted compliance question does not become a transaction-only request');
+    assert.equal(mixedResult.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
   }
 
   const statutoryQuestion = 'Does this Singapore business need to register for GST based on its current taxable turnover?';
@@ -330,6 +612,13 @@ try {
     'a statutory treatment question remains fail-closed when no verified official evidence is admitted');
   assert.deepEqual(statutoryResponse.scenarioState.directGroups, [],
     'a statutory-only question cannot acquire a journal from the provider response');
+  const statutoryWithJournalSelected = await processAccountingQuery(
+    statutoryQuestion, null, 'SFRS_I', provider, undefined, [], { journal: true, statutory: false }
+  );
+  assert.match(statutoryWithJournalSelected.messageText, /unresolved|could not be verified|evidence/i,
+    'selecting the journal output does not authorize advice without applicable GST evidence');
+  assert.ok(!statutoryWithJournalSelected.scenarioState.directGroups?.some(group =>
+    group.lines.some(line => line.debit > 0 || line.credit > 0)), 'a statutory request gains no monetary journal');
   assert.ok(providerRequests.length > 0, 'the configured provider path is exercised by the regression');
   for (const testCase of cases) {
     assert.ok(providerRequests.some(prompt => prompt.includes(testCase.question)),

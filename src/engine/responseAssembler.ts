@@ -16,6 +16,7 @@ import { formatSingaporeDate } from '../utils/dateUtils';
 import {
   extractAccountingContext,
   calculateAccountingDelta,
+  getCommittedAccountingGroups,
   validateAccountingStateTransition,
   commitAccountingEvent
 } from '../services/conversationAccountingState';
@@ -389,9 +390,7 @@ export function assembleDeterministicResponse(
   let committedDirectGroups: JournalEntryGroup[] | undefined = currentScenario?.committedDirectGroups;
   let projectedGroups: JournalEntryGroup[] | undefined = undefined;
 
-  const priorCommittedGroups = (currentScenario?.committedDirectGroups && currentScenario.committedDirectGroups.length > 0)
-    ? [...currentScenario.committedDirectGroups]
-    : (currentScenario?.directGroups ? currentScenario.directGroups.filter(g => !g.isHypothetical) : []);
+  const priorCommittedGroups = getCommittedAccountingGroups(currentScenario);
   const settlementCurrency = groundedContext.semanticUnderstanding?.currency?.value || currentScenario?.functionalCurrency || 'SGD';
   const settlementDelta = isSettlementFollowUp
     ? calculateAccountingDelta(extractAccountingContext(currentScenario), followUp!, settlementCurrency)
@@ -1026,21 +1025,25 @@ export function assembleDeterministicResponse(
       finalAccountingEvents = [...(currentScenario?.accountingEvents || priorActual), delta.resultingAccountingEvent];
     }
   } else if (!finalActualEvents && directGroups.length > 0) {
-    committedDirectGroups = directGroups.filter(g => !g.isHypothetical);
-    finalActualEvents = committedDirectGroups.map((grp, idx) => ({
-      id: grp.id || `evt-${idx + 1}`,
-      transactionId: grp.transactionId || grp.id || `tx-${idx + 1}`,
-      targetTransactionId: grp.targetTransactionId,
-      type: 'initial_transaction',
-      description: grp.title,
-      amount: grp.totalDebit,
-      currency: deterministicScenario?.transactionCurrency || 'SGD',
-      affectedAccounts: grp.lines.map(l => l.accountName),
-      journalLines: grp.lines,
-      eventDate: grp.eventDate,
-      isHypothetical: false
-    }));
-    finalAccountingEvents = [...(finalActualEvents ?? [])];
+    committedDirectGroups = hasAuthoritativeDeterministicEntries
+      ? directGroups.filter(g => !g.isHypothetical)
+      : priorCommittedGroups;
+    finalActualEvents = hasAuthoritativeDeterministicEntries
+      ? committedDirectGroups.map((grp, idx) => ({
+        id: grp.id || `evt-${idx + 1}`,
+        transactionId: grp.transactionId || grp.id || `tx-${idx + 1}`,
+        targetTransactionId: grp.targetTransactionId,
+        type: 'initial_transaction',
+        description: grp.title,
+        amount: grp.totalDebit,
+        currency: deterministicScenario?.transactionCurrency || 'SGD',
+        affectedAccounts: grp.lines.map(l => l.accountName),
+        journalLines: grp.lines,
+        eventDate: grp.eventDate,
+        isHypothetical: false
+      }))
+      : extractAccountingContext(currentScenario).actualEvents;
+    finalAccountingEvents = [...finalActualEvents];
   } else if (hasAuthoritativeDeterministicEntries && !committedDirectGroups) {
     committedDirectGroups = directGroups.filter(g => !g.isHypothetical);
   }
