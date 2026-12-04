@@ -529,7 +529,7 @@ try {
   const rentInvoice = {
     id: 'invoice', transactionId: 'invoice-tx', documentReference: 'INV-0001',
     title: 'Invoice recognition', eventDate: '02/12/2026',
-    totalDebit: 300, totalCredit: 300, isBalanced: true, authorityStatus: 'DETERMINISTIC',
+    totalDebit: 300, totalCredit: 300, isBalanced: true, authorityStatus: 'DETERMINISTIC', citations: [],
     lines: [
       { accountName: 'Rent Expense', accountCode: '5000', category: 'EXPENSE', debit: 300, credit: 0 },
       { accountName: 'Trade Payables', accountCode: '2000', category: 'LIABILITY', debit: 0, credit: 300 }
@@ -571,6 +571,17 @@ try {
       `a new draft preserves the legacy invoice reference and linked settlement (${historyFormat})`);
     assert.deepEqual(extractAccountingContext(proposedAfterInvoice).outstandingBalances, legacyContext.outstandingBalances,
       `a new draft cannot alter the invoice balance (${historyFormat})`);
+  }
+
+  const deterministicInvoice = { ...legacyScenario, directGroups: [rentInvoice], committedDirectGroups: [rentInvoice] };
+  for (const actualEvents of [[], legacyContext.actualEvents.slice(0, 1)]) {
+    const emptyEventHistory = { ...legacyScenario, directGroups: [], committedDirectGroups: [], actualEvents, accountingEvents: [] };
+    const assembledInvoice = assembleDeterministicResponse(
+      {}, rentQuestion, emptyEventHistory, { ...rentGroundedContext, semanticUnderstanding: undefined },
+      deterministicInvoice, 'SFRS_I'
+    ).scenarioState;
+    assert.deepEqual(assembledInvoice.actualEvents?.map(event => event.id), [rentInvoice.id]);
+    assert.deepEqual(assembledInvoice.accountingEvents, assembledInvoice.actualEvents);
   }
 
   rentResponse = 'unsupported-tax';
@@ -664,18 +675,37 @@ try {
     assert.equal(mixedResult.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
   }
 
+  const rentTreatment = {
+    ...rentReplyInterpretation('DETERMINE_TREATMENT'),
+    primarySubject: 'office rent payment',
+    concepts: [{ concept: 'office rent', role: 'PRIMARY' }],
+    factsExplicitlyProvided: ['SGD 1,800'],
+    issues: [{
+      ...rentReplyInterpretation('DETERMINE_TREATMENT').issues[0],
+      subject: 'office rent payment',
+      population: 'COMPANY'
+    }],
+    population: 'COMPANY'
+  };
   // Include the default mode and the statutory toggle. Selecting both outputs
   // cannot make an otherwise unsupported lease treatment definitive.
   for (const [preference, question] of [
     [{ journal: true, statutory: true }, rentReplyInterpretation()],
-    [undefined, capturedRentQuestion]
+    [undefined, capturedRentQuestion],
+    ...[{ journal: true, statutory: false }, { journal: true, statutory: true }, undefined]
+      .map(preference => [preference, rentTreatment])
   ]) {
     const start = providerRequests.length;
     scriptedRent = { question, transaction: capturedRentTransaction };
+    let operation;
     const response = await processAccountingQuery(
       rentQuestion, null, 'SFRS_I', groq, undefined,
-      [{ id: 'rent', sender: 'user', text: rentQuestion }], preference
+      [{ id: 'rent', sender: 'user', text: rentQuestion }], preference, {
+        onGroundedContext: context => { operation = context.questionUnderstanding?.interpretation?.requestedOperation; }
+      }
     );
+    if (question === rentTreatment) assert.equal(operation, 'DETERMINE_TREATMENT');
+    assert.equal(response.scenarioState.amount, 1800);
     assert.equal(providerRequests.length - start, 2, JSON.stringify(preference ?? 'default output'));
     assert.match(response.messageText, /existing lease liability or.*direct rent expense/i);
     assert.doesNotMatch(response.messageText, /straight.line basis|Statutory evidence unresolved/i);
@@ -748,7 +778,10 @@ try {
 
   for (const [reply, transactionType, relevantOutput] of [
     ['This payment settles an existing lease liability.', 'lease_payment', /principal.*interest|interest.*principal/is],
-    ['The lease term is 6 months and no lease liability was recognized.', 'rent_payment', /short.term lease (?:recognition )?exemption/i]
+    ['Yes, this payment settles an existing lease liability.', 'lease_payment', /principal.*interest|interest.*principal/is],
+    ['We have a 2-year lease and a lease liability was already recognized.', 'lease_payment', /principal.*interest|interest.*principal/is],
+    ['The lease term is 6 months and no lease liability was recognized.', 'rent_payment', /short.term lease (?:recognition )?exemption/i],
+    ['No lease liability was recognized, and the lease term is 6 months.', 'rent_payment', /short.term lease (?:recognition )?exemption/i]
   ]) {
     scriptedRent = { question: rentReplyInterpretation('DETERMINE_TREATMENT'), transaction: rentReplyTransaction(transactionType) };
     const response = await processAccountingQuery(
@@ -781,7 +814,20 @@ try {
     ...regulatoryQuestions.map(regulatory => ({
       ...regulatory, text: `This payment is a direct rent expense. ${regulatory.reply}`, prior: pendingRent
     })),
-    { ...regulatoryQuestions[0], text: `${rentQuestion.slice(0, -1)} and determine whether the regulator's consent is required before closing the office`, prior: null }
+    { ...regulatoryQuestions[0], text: `${regulatoryQuestions[0].reply} ${resolvedRentReply}`, prior: pendingRent },
+    ...[
+      'Please advise whether the regulator’s consent is required before closing the office.',
+      'Check if we need the regulator’s consent before closing the office.'
+    ].map(advisory => ({
+      ...regulatoryQuestions[0],
+      text: `${resolvedRentReply} ${advisory}`,
+      prior: pendingRent
+    })),
+    ...['determine whether', 'advise whether'].map(directive => ({
+      ...regulatoryQuestions[0],
+      text: `${rentQuestion.slice(0, -1)} and ${directive} the regulator's consent is required before closing the office`,
+      prior: null
+    }))
   ];
   for (const request of mixedRequests) {
     for (const recognizedIssue of [true, false]) {
@@ -800,7 +846,7 @@ try {
           onAuthorityWorkstreams: result => plannedSubjects.push(...result.issuePlan.issues.map(issue => issue.subject))
         }
       );
-      assert.doesNotMatch(response.messageText, /existing lease liability or.*direct rent expense/i, context);
+      assert.doesNotMatch(response.messageText, /existing lease liability or.*direct rent expense|closing the office\.\./i, context);
       assert.ok((response.scenarioState.directGroups ?? []).every(group => group.totalDebit === 0), context);
       if (request.prior) assert.notEqual(response.scenarioState.amount, 1800, context);
       assert.equal(updateCommittedJournalScenario(null, response.scenarioState, 'SFRS_I'), null, context);
@@ -812,30 +858,44 @@ try {
     }
   }
 
-  const completeLease = 'We signed a 3-year office lease commencing 01/01/2026 paying SGD 3,000 per month with an incremental borrowing rate of 5% p.a. Prepare the journal entries.';
-  scriptedRent = { question: semanticQuestionPayload({ amount: 3000, population: 'COMPANY' }), transaction: rentReplyTransaction('lease_contract') };
-  const leaseResponse = await processAccountingQuery(
-    completeLease, null, 'SFRS_I', groq, undefined, [], { journal: true, statutory: false }
-  );
-  assert.doesNotMatch(leaseResponse.messageText, /Statutory evidence unresolved|Unverified proposed account/i);
-  const leaseCandidate = leaseResponse.deterministicJournalScenario ?? leaseResponse.scenarioState;
-  assert.equal(leaseCandidate.scenarioType, 'LEASE_IFRS16');
-  assert.ok(!leaseResponse.scenarioState.singaporeTaxTreatmentSummary && !leaseResponse.scenarioState.regulatoryMandatesSummary,
-    'the accounting-only lease answer omits unverified statutory treatment');
-  assert.equal(leaseCandidate.directGroups?.length, 3);
-  for (const group of leaseCandidate.directGroups) {
-    assert.equal(group.authorityStatus, 'DETERMINISTIC');
-    assert.equal(group.totalDebit, group.totalCredit);
-    assert.ok(group.isBalanced && group.totalDebit > 0);
+  const leaseFacts = 'We signed a 3-year office lease commencing 01/01/2026 paying SGD 3,000 per month with an incremental borrowing rate of 5% p.a.';
+  const leaseJournal = semanticQuestionPayload({ amount: 3000, population: 'COMPANY' });
+  const unknownLease = {
+    ...capturedRentQuestion,
+    primarySubject: 'office lease',
+    concepts: [{ concept: 'office lease', role: 'PRIMARY' }],
+    factsExplicitlyProvided: ['3-year office lease']
+  };
+  for (const [completeLease, question, preference] of [
+    [leaseFacts + ' Prepare the journal entries.', leaseJournal, { journal: true, statutory: false }],
+    [leaseFacts, leaseJournal, { journal: true, statutory: false }],
+    [leaseFacts, unknownLease, undefined]
+  ]) {
+    scriptedRent = { question, transaction: rentReplyTransaction('lease_contract') };
+    const leaseResponse = await processAccountingQuery(
+      completeLease, null, 'SFRS_I', groq, undefined, [], preference
+    );
+    assert.equal(leaseResponse.displayFullAnswer, true, completeLease);
+    assert.doesNotMatch(leaseResponse.messageText, /Statutory (?:evidence unresolved|Compliance & Legal Authority)|Unverified proposed account/i);
+    const leaseCandidate = leaseResponse.deterministicJournalScenario ?? leaseResponse.scenarioState;
+    assert.equal(leaseCandidate.scenarioType, 'LEASE_IFRS16');
+    assert.ok(!leaseResponse.scenarioState.singaporeTaxTreatmentSummary && !leaseResponse.scenarioState.regulatoryMandatesSummary,
+      'the accounting-only lease answer omits unverified statutory treatment');
+    assert.equal(leaseCandidate.directGroups?.length, 3);
+    for (const group of leaseCandidate.directGroups) {
+      assert.equal(group.authorityStatus, 'DETERMINISTIC');
+      assert.equal(group.totalDebit, group.totalCredit);
+      assert.ok(group.isBalanced && group.totalDebit > 0);
+    }
+    const [commencement, payment, depreciation] = leaseCandidate.directGroups;
+    assert.ok(commencement.lines.some(line => /Right-of-Use \(ROU\) Asset/.test(line.accountName) && line.debit > 0));
+    assert.ok(commencement.lines.some(line => line.accountName === 'Lease Liability' && line.credit > 0));
+    assert.equal(payment.totalCredit, 3000);
+    assert.ok(depreciation.lines.some(line => /Accumulated Depreciation/i.test(line.accountName) && line.credit > 0));
+    const committedLease = updateCommittedJournalScenario(null, leaseCandidate, 'SFRS_I', false, { rawQuery: completeLease });
+    assert.equal(committedLease?.directGroups.length, 3);
+    assert.ok(committedLease.directGroups.every(group => group.authorityStatus === 'DETERMINISTIC'));
   }
-  const [commencement, payment, depreciation] = leaseCandidate.directGroups;
-  assert.ok(commencement.lines.some(line => /Right-of-Use \(ROU\) Asset/.test(line.accountName) && line.debit > 0));
-  assert.ok(commencement.lines.some(line => line.accountName === 'Lease Liability' && line.credit > 0));
-  assert.equal(payment.totalCredit, 3000);
-  assert.ok(depreciation.lines.some(line => /Accumulated Depreciation/i.test(line.accountName) && line.credit > 0));
-  const committedLease = updateCommittedJournalScenario(null, leaseCandidate, 'SFRS_I', false, { rawQuery: completeLease });
-  assert.equal(committedLease?.directGroups.length, 3);
-  assert.ok(committedLease.directGroups.every(group => group.authorityStatus === 'DETERMINISTIC'));
   scriptedRent = undefined;
 
   const statutoryQuestion = 'Does this Singapore business need to register for GST based on its current taxable turnover?';

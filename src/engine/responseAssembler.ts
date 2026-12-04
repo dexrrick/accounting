@@ -1023,7 +1023,7 @@ export function assembleDeterministicResponse(
         : commitAccountingEvent(priorActual, delta.resultingAccountingEvent);
       finalAccountingEvents = [...(currentScenario?.accountingEvents || priorActual), delta.resultingAccountingEvent];
     }
-  } else if (hasAuthoritativeDeterministicEntries && !finalActualEvents && directGroups.length > 0) {
+  } else if (hasAuthoritativeDeterministicEntries && !finalActualEvents?.length && committedDirectGroups.length > 0) {
     finalActualEvents = committedDirectGroups.map((grp, idx) => ({
       id: grp.id || `evt-${idx + 1}`,
       transactionId: grp.transactionId || grp.id || `tx-${idx + 1}`,
@@ -1040,7 +1040,9 @@ export function assembleDeterministicResponse(
     finalAccountingEvents = [...finalActualEvents];
   } else if (!hasAuthoritativeDeterministicEntries && !finalActualEvents?.length) {
     finalActualEvents = convContextForState.actualEvents;
-    finalAccountingEvents ??= [...finalActualEvents];
+  }
+  if (!finalAccountingEvents?.length && finalActualEvents) {
+    finalAccountingEvents = [...finalActualEvents];
   }
 
   if (resolvedAmount === undefined) {
