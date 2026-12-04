@@ -9,7 +9,7 @@ import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
 import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from '../engine/acraAnnualReturnApplication';
-import type { ProviderSettings } from '../types/provider';
+import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
 import type { LlmUsageCallback } from './aiUsage';
 import { getRequestTimeoutMs } from './requestDeadline';
@@ -929,7 +929,8 @@ function hasConfiguredProvider(provider?: ProviderSettings | string): boolean {
   if (!provider || provider.activeProvider === 'offline') return false;
   const partial = provider as Partial<ProviderSettings>;
   if (provider.activeProvider === 'gemini') return (partial.gemini?.apiKey || '').trim().length > 10;
-  if (provider.activeProvider === 'openai') return (partial.openai?.apiKey || '').trim().length > 0;
+  const compatible = getOpenAICompatibleConfig(provider);
+  if (compatible) return Boolean(compatible.apiKey?.trim());
   return (partial.azure?.apiKey || '').trim().length > 0 && (partial.azure?.endpoint || '').trim().length > 0;
 }
 

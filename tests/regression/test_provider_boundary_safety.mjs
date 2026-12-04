@@ -9,6 +9,7 @@ import { callGeminiAPI } from '../../src/services/geminiService.ts';
 import { defaultTransactionUnderstandingService } from '../../src/services/transactionUnderstandingService.ts';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
+import { DEFAULT_PROVIDER_SETTINGS, FREE_PROVIDER_OPTIONS, loadProviderSettings, saveProviderSettings } from '../../src/types/provider.ts';
 
 async function runProviderBoundarySafetyTests() {
   const secret = 'sk-should-never-appear-in-user-visible-errors';
@@ -48,7 +49,8 @@ async function runProviderBoundarySafetyTests() {
   const requests = [
     ['gemini', secret, geminiReply],
     ['openai', { activeProvider: 'openai', openai: { apiKey: secret } }, chatReply],
-    ['azure', { activeProvider: 'azure', azure: { apiKey: secret, endpoint: 'test-azure' } }, chatReply]
+    ['azure', { activeProvider: 'azure', azure: { apiKey: secret, endpoint: 'test-azure' } }, chatReply],
+    ...Object.keys(FREE_PROVIDER_OPTIONS).map(id => [id, { activeProvider: id, freeProviderKeys: { [id]: secret } }, chatReply])
   ];
   try {
     for (const [provider, config, reply] of requests) {
@@ -79,6 +81,68 @@ async function runProviderBoundarySafetyTests() {
   }
 
   console.log('PASS | Provider boundary safety: input limit and response-body redaction');
+}
+
+async function runFreeProviderPresetTests() {
+  const originalFetch = globalThis.fetch;
+  const originalStorage = globalThis.localStorage;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key)
+  };
+  try {
+    saveProviderSettings({ ...DEFAULT_PROVIDER_SETTINGS, activeProvider: 'openai' });
+    assert.equal(loadProviderSettings().activeProvider, 'openai', 'existing saved settings remain readable');
+    for (const [id, preset] of Object.entries(FREE_PROVIDER_OPTIONS)) {
+      const key = `synthetic-offline-key-${id}`;
+      const config = {
+        ...DEFAULT_PROVIDER_SETTINGS,
+        activeProvider: id,
+        openai: { apiKey: 'unrelated-openai-key', baseUrl: 'https://unused.example/v1', model: 'paid-model' },
+        freeProviderKeys: { groq: 'other-groq-key', openrouter: 'other-openrouter-key', [id]: key }
+      };
+      saveProviderSettings(config);
+      const loaded = loadProviderSettings();
+      assert.deepEqual(loaded.freeProviderKeys, config.freeProviderKeys);
+      assert.equal(loaded.activeProvider, id);
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push(url);
+        assert.equal(url, `${preset.baseUrl}/chat/completions`);
+        assert.equal(new Headers(options.headers).get('authorization'), `Bearer ${key}`);
+        assert.equal(options.redirect, 'error');
+        const body = JSON.parse(options.body);
+        assert.equal(body.model, preset.model);
+        if (id === 'openrouter') {
+          assert.deepEqual(body.provider, { max_price: { prompt: 0, completion: 0, request: 0 }, require_parameters: true });
+        }
+        return new Response(`provider echoed ${key}`, { status: 429 });
+      };
+      function expectSafeQuotaError(error) {
+        assert.match(error.message, new RegExp(`${preset.label} request failed with HTTP 429`));
+        assert.doesNotMatch(error.message, new RegExp(key));
+        return true;
+      }
+      await assert.rejects(() => executeStructuredLlmCall('question', 'system', loaded, { model: 'paid-override' }), expectSafeQuotaError);
+      const context = {
+        classification: classifyQuestion('question'), userFacts: [], missingFacts: [], assumptions: [], primaryEvidence: [],
+        officialGuidance: [], curatedSummaries: [], applicationRules: []
+      };
+      await assert.rejects(() => callStandardOpenAI('question', null, 'SFRS_I', loaded.openai, [], context, undefined,
+        undefined, undefined, loaded), expectSafeQuotaError);
+      assert.equal(calls.length, 2, 'no retry or alternative provider request');
+      await assert.rejects(() => executeStructuredLlmCall('question', 'system', { ...loaded, freeProviderKeys: {} }),
+        /API key is not configured/);
+      assert.equal(calls.length, 2, 'a missing key never falls through to the saved OpenAI key');
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = originalStorage;
+  }
+  console.log('PASS | Free provider keys, fixed destinations, zero-price routing, and safe quota errors');
 }
 
 async function runAccountingGuardrailParityTests() {
@@ -127,7 +191,10 @@ async function runAccountingGuardrailParityTests() {
     ['Gemini', (grounded, prior = null) => callGeminiAPI(query, prior, 'SFRS_I', apiKey, undefined, [], grounded)],
     ['OpenAI', (grounded, prior = null) => callStandardOpenAI(query, prior, 'SFRS_I', { apiKey }, [], grounded)],
     ['Azure OpenAI', (grounded, prior = null) => callAzureOpenAI(query, prior, 'SFRS_I',
-      { apiKey, endpoint: 'test-azure', deploymentName: 'test-model' }, [], grounded)]
+      { apiKey, endpoint: 'test-azure', deploymentName: 'test-model' }, [], grounded)],
+    ...Object.entries(FREE_PROVIDER_OPTIONS).map(([id, { label, model }]) => [label,
+      (grounded, prior = null) => callStandardOpenAI(query, prior, 'SFRS_I', { apiKey, model }, [], grounded,
+        undefined, undefined, undefined, { ...DEFAULT_PROVIDER_SETTINGS, activeProvider: id, freeProviderKeys: { [id]: apiKey } })])
   ];
   const originalFetch = globalThis.fetch;
   try {
@@ -172,10 +239,10 @@ async function runAccountingGuardrailParityTests() {
   } finally {
     globalThis.fetch = originalFetch;
   }
-  console.log('PASS | Accounting guardrail parity across Gemini, OpenAI, and Azure OpenAI');
+  console.log('PASS | Accounting guardrail parity across all configured providers');
 }
 
-runProviderBoundarySafetyTests().then(runAccountingGuardrailParityTests).catch(error => {
+runProviderBoundarySafetyTests().then(runFreeProviderPresetTests).then(runAccountingGuardrailParityTests).catch(error => {
   console.error('PROVIDER BOUNDARY SAFETY FAILED');
   console.error(error);
   process.exit(1);

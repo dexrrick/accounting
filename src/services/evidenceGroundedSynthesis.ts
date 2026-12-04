@@ -4,7 +4,7 @@ import type {
   AdvisoryFailureStatus,
   ChatMessage
 } from '../types/accounting';
-import type { ProviderSettings } from '../types/provider';
+import { getProviderModel, type ProviderSettings } from '../types/provider';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import type { QueryDomain, StatutoryAuthority } from '../types/accounting';
@@ -188,10 +188,7 @@ const GENERATION_SYSTEM = `EVIDENCE_GROUNDED_SYNTHESIS` + '\n' + `You are an acc
 
 
 function providerModel(provider: ProviderSettings | string | undefined): string | undefined {
-  if (!provider || typeof provider === 'string') return undefined;
-  if (provider.activeProvider === 'azure') return provider.azure?.deploymentName || undefined;
-  if (provider.activeProvider === 'openai') return provider.openai?.model || undefined;
-  return provider.gemini?.model || undefined;
+  return typeof provider === 'object' ? getProviderModel(provider) || undefined : undefined;
 }
 
 function recordMap(records: AuthoritativeSourceRecord[]): Map<string, AuthoritativeSourceRecord> {

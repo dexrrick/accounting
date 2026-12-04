@@ -1,5 +1,5 @@
 import type { AccountingStandard, AccountingScenarioState, ChatMessage } from '../types/accounting';
-import { DEFAULT_PROVIDER_SETTINGS, type AzureConfig, type OpenAIConfig } from '../types/provider';
+import { DEFAULT_PROVIDER_SETTINGS, getOpenAICompatibleConfig, type AzureConfig, type OpenAIConfig, type ProviderSettings } from '../types/provider';
 import type { GeminiResponse } from './geminiService';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { classifyQuestion } from '../classification/questionClassifier';
@@ -14,6 +14,7 @@ import { readLlmUsage } from './aiUsage';
 import { enforceAccountingResponseGuardrails } from './accountingResponseGuardrails';
 import { condenseAccountingHistory } from './accountingPromptHistory';
 import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
+import { getOpenAICompatibleRouting, toSafeProviderError } from './aiTransport';
 
 /**
  * Normalizes an Azure OpenAI endpoint input into a valid URL base.
@@ -237,20 +238,26 @@ export async function callStandardOpenAI(
   groundedContext?: GroundedReasoningContext,
   deterministicScenario?: AccountingScenarioState | null,
   signal?: AbortSignal,
-  existingProfiler?: RequestProfiler
+  existingProfiler?: RequestProfiler,
+  providerSettings?: ProviderSettings
 ): Promise<GeminiResponse> {
-  if (!openaiConfig.apiKey || openaiConfig.apiKey.trim().length < 10) {
-    throw new Error('Valid OpenAI API Key is required. Please configure in Settings.');
+  const compatible = providerSettings && getOpenAICompatibleConfig(providerSettings);
+  const id = compatible?.id ?? 'openai';
+  const label = compatible?.label ?? 'OpenAI';
+  const apiKey = compatible?.apiKey ?? openaiConfig.apiKey;
+  if (!apiKey || apiKey.trim().length < 10) {
+    throw new Error(`Valid ${label} API Key is required. Please configure in Settings.`);
   }
 
-  const model = openaiConfig.model || 'gpt-4o';
-  const profiler = existingProfiler || new RequestProfiler(userInput, `openai-${model}`);
+  const model = compatible?.model || openaiConfig.model || 'gpt-4o';
+  const profiler = existingProfiler || new RequestProfiler(userInput, `${id}-${model}`);
   const tGround0 = Date.now();
   const context = groundedContext || await buildGroundedReasoningContext(
-    userInput, currentScenario, undefined, { ...DEFAULT_PROVIDER_SETTINGS, activeProvider: 'openai', openai: openaiConfig },
+    userInput, currentScenario, undefined, providerSettings ?? { ...DEFAULT_PROVIDER_SETTINGS, activeProvider: 'openai', openai: openaiConfig },
     { onLlmUsage: profiler.recordLlmUsage }
   );
-  const url = 'https://api.openai.com/v1/chat/completions';
+  const baseUrl = compatible && compatible.id !== 'openai' ? compatible.baseUrl : 'https://api.openai.com/v1';
+  const url = `${baseUrl}/chat/completions`;
   const messages = buildAccountingMessages(userInput, currentScenario, standard, chatHistory, context);
   profiler.recordStage('grounding', Date.now() - tGround0);
 
@@ -258,7 +265,8 @@ export async function callStandardOpenAI(
     model,
     messages,
     temperature: 0.1,
-    response_format: { type: 'json_object' }
+    response_format: { type: 'json_object' },
+    ...getOpenAICompatibleRouting(id)
   };
 
   // 45-second AbortController timeout to guarantee reliable completion of complex statutory reasoning
@@ -280,18 +288,20 @@ export async function callStandardOpenAI(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${openaiConfig.apiKey.trim()}`
+        'Authorization': `Bearer ${apiKey.trim()}`
       },
       body: JSON.stringify(requestPayload),
+      ...(id !== 'openai' && { redirect: 'error' as const }),
       signal: controller.signal
     });
   } catch (netErr: any) {
     cleanupRequest();
     throwIfRequestAborted(signal);
     if (netErr.name === 'AbortError' || controller.signal.aborted) {
-      throw new Error(`OpenAI request timed out after 45s. Reverting to deterministic accounting engine.`);
+      throw new Error(`${label} request timed out after 45s. Reverting to deterministic accounting engine.`);
     }
-    throw new Error(`OpenAI Connection Failed: Network error reaching ${url} (${netErr?.message})`);
+    const detail = id === 'openai' ? ` (${netErr?.message})` : '';
+    throw new Error(`${label} Connection Failed: Network error reaching ${url}${detail}`);
   } finally {
     // Keep the timeout active while the response body is read below.
   }
@@ -299,6 +309,10 @@ export async function callStandardOpenAI(
   profiler.recordStage('gemini_request', Date.now() - tReq0);
 
   if (!res.ok) {
+    if (id !== 'openai') {
+      cleanupRequest();
+      throw toSafeProviderError(label, res.status);
+    }
     let errorText = '';
     try { errorText = await res.text(); }
     finally { cleanupRequest(); }
@@ -313,7 +327,7 @@ export async function callStandardOpenAI(
   let data;
   try { data = await res.json(); }
   finally { cleanupRequest(); }
-  const usage = readLlmUsage('openai', data?.usage);
+  const usage = readLlmUsage(id, data?.usage);
   if (usage) {
     profiler.recordLlmUsage('accounting_response', usage);
     profiler.setTokenCounts(usage.inputTokens ?? 0, usage.outputTokens ?? 0, usage.thinkingTokens);

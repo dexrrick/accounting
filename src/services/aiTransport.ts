@@ -7,7 +7,7 @@
  * Eliminates circular dependencies between geminiService and transactionUnderstandingService.
  */
 
-import type { ProviderSettings } from '../types/provider';
+import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { fetchGemini } from './geminiProxyTransport';
 import { emitLlmUsage, readLlmUsage, type LlmUsageCallback } from './aiUsage';
 
@@ -363,20 +363,20 @@ async function executeStructuredLlmCallOnce(
         return text;
       }
 
-      if (active === 'openai') {
-        const openai = providerOrApiKey.openai;
-        if (!openai?.apiKey) {
-          throw new Error('OpenAI API key is not configured.');
+      const compatible = getOpenAICompatibleConfig(providerOrApiKey);
+      if (compatible) {
+        if (!compatible.apiKey) {
+          throw new Error(`${compatible.label} API key is not configured.`);
         }
-        const baseUrl = openai.baseUrl?.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1';
-        const model = options.model || openai.model || 'gpt-4o';
+        const baseUrl = compatible.baseUrl?.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1';
+        const model = (compatible.id === 'openai' ? options.model : undefined) || compatible.model || 'gpt-4o';
         const url = `${baseUrl}/chat/completions`;
 
         const res = await fetch(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${openai.apiKey}`
+            Authorization: `Bearer ${compatible.apiKey}`
           },
           body: JSON.stringify({
             model,
@@ -385,18 +385,20 @@ async function executeStructuredLlmCallOnce(
               { role: 'user', content: prompt }
             ],
             response_format: options.jsonMode !== false ? { type: 'json_object' } : undefined,
-            temperature: options.temperature ?? 0.1
+            temperature: options.temperature ?? 0.1,
+            ...getOpenAICompatibleRouting(compatible.id)
           }),
+          ...(compatible.id !== 'openai' && { redirect: 'error' as const }),
           signal: controller.signal
         });
 
         if (!res.ok) {
-          throw toSafeProviderError('OpenAI', res.status);
+          throw toSafeProviderError(compatible.label, res.status);
         }
         const data = await res.json();
-        if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage('openai', data?.usage), options.onUsage);
+        if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage(compatible.id, data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
-        if (!text) throw new Error('Empty response from OpenAI');
+        if (typeof text !== 'string' || !text.trim()) throw new Error(`Empty response from ${compatible.label}`);
         return text;
       }
     }
@@ -405,6 +407,12 @@ async function executeStructuredLlmCallOnce(
   } finally {
     clearTimeout(timeoutId);
     options.signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+export function getOpenAICompatibleRouting(provider: ProviderSettings['activeProvider']) {
+  if (provider === 'openrouter') {
+    return { provider: { max_price: { prompt: 0, completion: 0, request: 0 }, require_parameters: true } };
   }
 }
 

@@ -13,7 +13,7 @@
  * 7. Strictly separates transaction understanding from journal generation.
  */
 
-import type { ProviderSettings } from '../types/provider';
+import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import type {
   ConversationAccountingContext,
   FollowUpEventAnalysis,
@@ -1890,7 +1890,7 @@ export class TransactionUnderstandingService {
       (typeof providerOrApiKey === 'object' && (
         (providerOrApiKey.activeProvider === 'gemini' && Boolean(providerOrApiKey.gemini?.apiKey?.trim() && providerOrApiKey.gemini.apiKey.trim().length > 10)) ||
         (providerOrApiKey.activeProvider === 'azure' && Boolean(providerOrApiKey.azure?.apiKey?.trim() && providerOrApiKey.azure?.endpoint)) ||
-        (providerOrApiKey.activeProvider === 'openai' && Boolean(providerOrApiKey.openai?.apiKey?.trim() && providerOrApiKey.openai.apiKey.trim().length > 10))
+        (getOpenAICompatibleConfig(providerOrApiKey)?.apiKey?.trim().length ?? 0) > 10
       ))
     );
 
