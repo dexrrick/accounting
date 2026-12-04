@@ -1005,6 +1005,29 @@ function recoverContradictoryUnknownDomainIssue(value: unknown, query: string): 
   return normalized ? { interpretation: normalized, recoveredIssueCount } : undefined;
 }
 
+// A provider may report the statement's subject but omit its unresolved issue.
+function recoverEmptyUnresolvedIssue(value: unknown, query: string): SemanticQuestionInterpretation | undefined {
+  if (!isRecord(value) || value.schemaVersion !== SEMANTIC_QUESTION_SCHEMA_VERSION ||
+      value.domain !== 'UNKNOWN' || value.requestedOperation !== 'OTHER' ||
+      !validAuthorities(value.authorityCandidates) || value.authorityCandidates.some(authority => authority !== 'UNKNOWN') ||
+      !Array.isArray(value.contextualAuthorities) || value.contextualAuthorities.length !== 0 ||
+      !Array.isArray(value.issues) || value.issues.length !== 0) return undefined;
+  return validateSemanticQuestionInterpretation({
+    ...value,
+    issues: [{
+      subject: value.primarySubject,
+      population: value.population,
+      domain: 'UNKNOWN',
+      governingAuthorities: ['UNKNOWN'],
+      contextualAuthorities: [],
+      operation: 'OTHER',
+      mappedTopicIds: [],
+      evidenceRequirement: 'UNRESOLVED',
+      confidence: value.confidence
+    }]
+  }, query);
+}
+
 function validateFxEventEvidence(value: unknown, query: string): FxEventEvidence {
   if (!isRecord(value) || !hasExactKeys(value, ['status', 'eventText', 'evidenceText']) ||
       !['AFFIRMED', 'AMBIGUOUS', 'MISSING'].includes(value.status as string) ||
@@ -1089,7 +1112,8 @@ export async function interpretSemanticQuestion(
     const semanticValue = requiresFxEvidence && isRecord(raw) && Object.hasOwn(raw, 'fxTransactionEvidence')
       ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'fxTransactionEvidence'))
       : raw;
-    const directInterpretation = validateSemanticQuestionInterpretation(semanticValue, query);
+    const directInterpretation = validateSemanticQuestionInterpretation(semanticValue, query) ||
+      recoverEmptyUnresolvedIssue(semanticValue, query);
     const recovered = directInterpretation ? undefined : recoverContradictoryUnknownDomainIssue(semanticValue, query);
     const interpretation = directInterpretation || recovered?.interpretation;
     if (!interpretation) return {

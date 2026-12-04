@@ -449,6 +449,7 @@ export const VALID_CANONICAL_TRANSACTION_TYPES: readonly TransactionNatureType[]
   'director_expense_settlement',
   'director_fee_payment',
   'expense_payment',
+  'rent_payment',
   'inventory_purchase',
   'payroll_payment',
   'tax_payment',
@@ -542,6 +543,9 @@ export function normalizeInstrument(raw?: string): InstrumentType | undefined {
   }
   if (clean === 'right_of_use_asset_and_lease_liability') {
     return 'right_of_use_asset';
+  }
+  if (clean === 'bank_transfer') {
+    return 'cash_at_bank';
   }
   if (clean === 'bank_loan' || clean === 'loan') {
     return 'debt_instrument';
@@ -870,7 +874,7 @@ export class DeterministicSemanticExtractor {
     return this.extractAmount(query, true);
   }
 
-  public extractExplicitMonetaryMentions(query: string): ExplicitMonetaryMention[] {
+  public extractExplicitMonetaryMentions(query: string, includeStatementPaymentMethod = false): ExplicitMonetaryMention[] {
     const { sanitized, tokens: rawMatches, unresolved } = parseMonetaryTokens(query);
     if (unresolved) return [];
     if (/\bone dollar\b/i.test(sanitized)) rawMatches.push({ start: -1, end: -1, valueCents: 100, currency: 'SGD' });
@@ -899,9 +903,11 @@ export class DeterministicSemanticExtractor {
       const nextStart = idx + 1 < rawMatches.length && rawMatches[idx + 1].start >= 0 ? rawMatches[idx + 1].start : sanitized.length;
       const localAfter = sanitized.slice(item.end, Math.min(nextStart, item.end + 40)).split(/(?<!\d)[.!?;](?!\d)|\band\b/i, 1)[0] || '';
       const localBefore = sanitized.slice(Math.max(prevEnd, item.start - 40), item.start).split(/(?<!\d)[.!?;](?!\d)|\band\b/i).at(-1) || '';
-      const localSpan = `${localBefore} ${localAfter}`;
-      const hasBank = bankSpanRegex.test(localSpan);
-      const hasCash = cashSpanRegex.test(localSpan);
+      const paymentText = includeStatementPaymentMethod && rawMatches.length === 1
+        ? sanitized
+        : `${localBefore} ${localAfter}`;
+      const hasBank = bankSpanRegex.test(paymentText);
+      const hasCash = cashSpanRegex.test(paymentText);
       const rail: 'BANK' | 'CASH' | undefined = hasBank && !hasCash ? 'BANK' : hasCash && !hasBank ? 'CASH' : undefined;
       const isTotalLabel = totalLabelRegex.test(localBefore) || totalAfterRegex.test(localAfter);
       return {
@@ -1749,6 +1755,7 @@ CRITICAL CLASSIFICATION INVARIANTS:
      * paymentStatus = "unpaid"
    - If paid, settled, transferred:
      * paymentStatus = "paid"
+   - Use rent_payment when rent was paid and the user has not established whether it settles a recognized lease liability or goes directly to rent expense. Use lease_payment for an established lease liability settlement and expense_payment for an established direct expense.
    - The words "his", "her", "owner", a currency amount, or "payment" alone are NOT payroll evidence. Classify payroll_payment only when the query establishes an employee/wage/remuneration relationship (for example salary, wages, payroll, CPF, or employee).
    - For own-equity contributions using equipment, inventory, intellectual property, or other non-cash/in-kind consideration, retain ownershipContext = "own_equity", paymentStatus = "paid" when consideration was delivered, and add the asset description/fair-value support to factsMissing when absent.
 5. CURRENCY:
@@ -1872,8 +1879,8 @@ export class TransactionUnderstandingService {
     return this.deterministicExtractor.extractAllExplicitMonetaryAmounts(query);
   }
 
-  public extractExplicitMonetaryMentionsSync(query: string): ExplicitMonetaryMention[] {
-    return this.deterministicExtractor.extractExplicitMonetaryMentions(query);
+  public extractExplicitMonetaryMentionsSync(query: string, includeStatementPaymentMethod = false): ExplicitMonetaryMention[] {
+    return this.deterministicExtractor.extractExplicitMonetaryMentions(query, includeStatementPaymentMethod);
   }
 
   public async understandTransaction(

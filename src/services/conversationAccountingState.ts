@@ -371,17 +371,19 @@ export function resolveSettlementTarget(
   };
 }
 
-/**
- * Derives structured conversation accounting context from the active scenario state and history.
- */
+/** Preserve explicit committed snapshots and legacy entries without proposal markers. */
+export function getCommittedAccountingGroups(scenario?: AccountingScenarioState | null): JournalEntryGroup[] {
+  if (scenario?.committedDirectGroups?.length) return [...scenario.committedDirectGroups];
+  return scenario?.directGroups?.filter(group => !group.isHypothetical &&
+    group.authorityStatus !== 'AI_PROPOSED' && group.authorityStatus !== 'CONDITIONAL') ?? [];
+}
+
+/** Derives structured conversation accounting context from the active scenario state and history. */
 export function extractAccountingContext(
   currentScenario?: AccountingScenarioState | null,
   _chatHistory?: any[]
 ): ConversationAccountingContext {
-  // Committed direct groups (excluding any hypothetical projections)
-  const priorJournals: JournalEntryGroup[] = (currentScenario?.committedDirectGroups && currentScenario.committedDirectGroups.length > 0)
-    ? [...currentScenario.committedDirectGroups]
-    : (currentScenario?.directGroups ? currentScenario.directGroups.filter(g => !g.isHypothetical) : []);
+  const priorJournals = getCommittedAccountingGroups(currentScenario);
 
   // Determine base actual events (source of truth - strictly committed history)
   let actualEvents: AccountingEvent[] = [];
