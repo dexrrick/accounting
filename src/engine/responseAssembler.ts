@@ -387,10 +387,9 @@ export function assembleDeterministicResponse(
     ? (userInputOrScenario as AccountingScenarioState)
     : (typeof currentScenarioOrInput === 'object' && currentScenarioOrInput !== null ? (currentScenarioOrInput as AccountingScenarioState) : null);
 
-  let committedDirectGroups: JournalEntryGroup[] | undefined = currentScenario?.committedDirectGroups;
-  let projectedGroups: JournalEntryGroup[] | undefined = undefined;
-
   const priorCommittedGroups = getCommittedAccountingGroups(currentScenario);
+  let committedDirectGroups = priorCommittedGroups;
+  let projectedGroups: JournalEntryGroup[] | undefined = undefined;
   const settlementCurrency = groundedContext.semanticUnderstanding?.currency?.value || currentScenario?.functionalCurrency || 'SGD';
   const settlementDelta = isSettlementFollowUp
     ? calculateAccountingDelta(extractAccountingContext(currentScenario), followUp!, settlementCurrency)
@@ -1006,46 +1005,42 @@ export function assembleDeterministicResponse(
     ? 'CONDITIONAL'
     : authorityStatus;
 
+  const convContextForState = extractAccountingContext(currentScenario);
   let finalActualEvents = currentScenario?.actualEvents;
   let finalAccountingEvents = currentScenario?.accountingEvents;
   let isHypoScenario = Boolean(currentScenario?.isHypothetical);
   let resolvedAmount: number | undefined = undefined;
 
   if (followUp && (followUp.eventType === 'settlement' || followUp.eventType === 'partial_settlement')) {
-    const convContext = extractAccountingContext(currentScenario);
     const delta = settlementDelta;
     if (delta && delta.resultingAccountingEvent) {
       isHypoScenario = Boolean(delta.isHypothetical);
       resolvedAmount = delta.amount;
-      const priorActual = convContext.actualEvents;
+      const priorActual = convContextForState.actualEvents;
 
       finalActualEvents = isHypoScenario
         ? priorActual
         : commitAccountingEvent(priorActual, delta.resultingAccountingEvent);
       finalAccountingEvents = [...(currentScenario?.accountingEvents || priorActual), delta.resultingAccountingEvent];
     }
-  } else if (!finalActualEvents && directGroups.length > 0) {
-    committedDirectGroups = hasAuthoritativeDeterministicEntries
-      ? directGroups.filter(g => !g.isHypothetical)
-      : priorCommittedGroups;
-    finalActualEvents = hasAuthoritativeDeterministicEntries
-      ? committedDirectGroups.map((grp, idx) => ({
-        id: grp.id || `evt-${idx + 1}`,
-        transactionId: grp.transactionId || grp.id || `tx-${idx + 1}`,
-        targetTransactionId: grp.targetTransactionId,
-        type: 'initial_transaction',
-        description: grp.title,
-        amount: grp.totalDebit,
-        currency: deterministicScenario?.transactionCurrency || 'SGD',
-        affectedAccounts: grp.lines.map(l => l.accountName),
-        journalLines: grp.lines,
-        eventDate: grp.eventDate,
-        isHypothetical: false
-      }))
-      : extractAccountingContext(currentScenario).actualEvents;
+  } else if (hasAuthoritativeDeterministicEntries && !finalActualEvents && directGroups.length > 0) {
+    finalActualEvents = committedDirectGroups.map((grp, idx) => ({
+      id: grp.id || `evt-${idx + 1}`,
+      transactionId: grp.transactionId || grp.id || `tx-${idx + 1}`,
+      targetTransactionId: grp.targetTransactionId,
+      type: 'initial_transaction',
+      description: grp.title,
+      amount: grp.totalDebit,
+      currency: deterministicScenario?.transactionCurrency || 'SGD',
+      affectedAccounts: grp.lines.map(l => l.accountName),
+      journalLines: grp.lines,
+      eventDate: grp.eventDate,
+      isHypothetical: false
+    }));
     finalAccountingEvents = [...finalActualEvents];
-  } else if (hasAuthoritativeDeterministicEntries && !committedDirectGroups) {
-    committedDirectGroups = directGroups.filter(g => !g.isHypothetical);
+  } else if (!hasAuthoritativeDeterministicEntries && !finalActualEvents?.length) {
+    finalActualEvents = convContextForState.actualEvents;
+    finalAccountingEvents ??= [...finalActualEvents];
   }
 
   if (resolvedAmount === undefined) {
@@ -1079,7 +1074,6 @@ export function assembleDeterministicResponse(
     }
   }
 
-  const convContextForState = extractAccountingContext(currentScenario);
   const resolvedActualBasis = currentScenario?.actualMeasurementBasis ||
     deterministicScenario?.actualMeasurementBasis ||
     convContextForState.underlyingTransaction?.actualMeasurementBasis ||
