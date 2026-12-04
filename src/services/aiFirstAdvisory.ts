@@ -1,5 +1,5 @@
 import type { AccountingScenarioState, AccountingStandard, AdvisoryFailureStatus, ChatMessage, QueryDomain } from '../types/accounting';
-import type { ProviderSettings } from '../types/provider';
+import { getOpenAICompatibleConfig, getProviderModel, type ProviderSettings } from '../types/provider';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { isAnswerGroundingEligibleSource } from '../retrieval/sourceRetriever';
@@ -63,8 +63,7 @@ export function hasConfiguredProvider(provider?: ProviderSettings | string): boo
   if (!provider) return false;
   if (provider.activeProvider === 'gemini') return (provider.gemini?.apiKey.trim().length || 0) > 10;
   if (provider.activeProvider === 'azure') return Boolean(provider.azure?.endpoint.trim() && provider.azure?.apiKey.trim());
-  if (provider.activeProvider === 'openai') return (provider.openai?.apiKey.trim().length || 0) > 10;
-  return false;
+  return (getOpenAICompatibleConfig(provider)?.apiKey?.trim().length ?? 0) > 10;
 }
 
 function toQueryDomain(domain: string, isMultiAuthority: boolean): QueryDomain {
@@ -521,9 +520,7 @@ export async function generateAiFirstAdvisory(
     ...(dependencies.onUsage ? { onUsage: dependencies.onUsage } : {}),
     timeoutMs: dependencies.signal ? getRequestTimeoutMs(dependencies.signal, 45_000) : 45_000,
     signal: dependencies.signal,
-    model: typeof provider === 'object'
-      ? provider.activeProvider === 'azure' ? provider.azure.deploymentName : provider.activeProvider === 'openai' ? provider.openai.model : provider.gemini.model
-      : undefined
+    model: typeof provider === 'object' ? getProviderModel(provider) : undefined
   });
   const answer = parseAdvisoryPayload(raw, selected.records);
   if (!answer) throw new Error('The AI returned an advisory answer that did not meet the response contract.');

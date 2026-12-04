@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   History
 } from 'lucide-react';
-import type { ProviderSettings, AIProviderType } from '../types/provider';
+import { FREE_PROVIDER_OPTIONS, getOpenAICompatibleConfig, isFreeProvider, type ProviderSettings, type AIProviderType } from '../types/provider';
 import { defaultLiveRegulatoryFeedService, type LiveSyncState, type RegulatoryUpdatePackage } from '../retrieval/liveRegulatoryFeed';
 import { defaultSourceVersioningManager } from '../standards/sourceVersioning';
 import { getAllAuthoritativeSources } from '../standards/unifiedSourceModel';
@@ -73,6 +73,9 @@ export const Header: React.FC<HeaderProps> = ({
 
   const [openaiKey, setOpenaiKey] = useState(providerSettings.openai.apiKey);
   const [openaiModel, setOpenaiModel] = useState(providerSettings.openai.model);
+  const [freeProviderKeys, setFreeProviderKeys] = useState(providerSettings.freeProviderKeys ?? {});
+  const freeProvider = isFreeProvider(activeTab) ? activeTab : undefined;
+  const freeProviderOption = freeProvider && FREE_PROVIDER_OPTIONS[freeProvider];
 
   // Stop background scrolling when any modal window is open ("windows up front")
   useEffect(() => {
@@ -267,6 +270,7 @@ export const Header: React.FC<HeaderProps> = ({
 
     setOpenaiKey(providerSettings.openai.apiKey);
     setOpenaiModel(providerSettings.openai.model);
+    setFreeProviderKeys(providerSettings.freeProviderKeys ?? {});
 
     setShowSettings(true);
   };
@@ -287,6 +291,10 @@ export const Header: React.FC<HeaderProps> = ({
       openai: {
         apiKey: openaiKey.trim(),
         model: openaiModel
+      },
+      freeProviderKeys: {
+        groq: freeProviderKeys.groq?.trim(),
+        openrouter: freeProviderKeys.openrouter?.trim()
       }
     };
 
@@ -317,11 +325,11 @@ export const Header: React.FC<HeaderProps> = ({
         icon: <Sparkles className="w-3.5 h-3.5 text-blue-400 shrink-0" />
       };
     }
-    if (active === 'openai') {
-      const hasKey = !!providerSettings.openai.apiKey;
+    const compatible = getOpenAICompatibleConfig(providerSettings);
+    if (compatible) {
       return {
-        label: `OpenAI: ${providerSettings.openai.model}`,
-        connected: hasKey,
+        label: compatible.id === 'openai' ? `OpenAI: ${compatible.model}` : compatible.label,
+        connected: Boolean(compatible.apiKey),
         icon: <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
       };
     }
@@ -435,7 +443,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={handleOpenSettings}
               className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-workspace-border dark:border-workspace-border bg-workspace-raised dark:bg-workspace-panel text-slate-800 dark:text-workspace-secondary hover:bg-workspace-hover dark:hover:bg-workspace-hover transition-all shadow-xs"
-              title="Configure AI Provider (Azure OpenAI, Gemini, OpenAI, or Offline)"
+              title="Configure AI provider"
             >
               {badgeInfo.icon}
               <span className="hidden sm:inline font-medium text-slate-700 dark:text-workspace-secondary truncate max-w-[140px]">
@@ -443,7 +451,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
               <span className="sm:hidden text-[11px] font-medium">AI</span>
               {badgeInfo.connected ? (
-                <span className="w-1.5 h-1.5 rounded-full bg-ynab-green shrink-0" title="Connected"></span>
+                <span className="w-1.5 h-1.5 rounded-full bg-ynab-green shrink-0" title={isFreeProvider(providerSettings.activeProvider) ? 'API key configured' : 'Connected'}></span>
               ) : (
                 <span className="w-1.5 h-1.5 rounded-full bg-ynab-amber shrink-0" title="API Key Required"></span>
               )}
@@ -490,9 +498,9 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
 
-            {/* Provider Tabs - 4-Segment Grid: 100% visible, no scrolling needed! */}
+            {/* Provider options */}
             <div className="p-3 sm:p-4 border-b border-workspace-border dark:border-workspace-border bg-workspace-raised dark:bg-workspace-panel">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {/* Tab 1: Microsoft Azure */}
                 <button
                   type="button"
@@ -559,7 +567,27 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </button>
 
-                {/* Tab 4: Offline Engine */}
+                {(['groq', 'openrouter'] as const).map(id => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setActiveTab(id)}
+                    aria-pressed={activeTab === id}
+                    className={`p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[64px] shadow-xs cursor-pointer ${
+                      activeTab === id
+                        ? 'bg-white dark:bg-workspace-raised border-workspace-accent dark:border-workspace-accent text-workspace-accent-text dark:text-white ring-2 ring-workspace-accent/20'
+                        : 'bg-workspace-raised/80 dark:bg-workspace-panel border-workspace-border dark:border-workspace-border text-slate-700 dark:text-workspace-secondary hover:bg-white dark:hover:bg-workspace-hover'
+                    }`}
+                  >
+                    <Server className="w-4 h-4 text-emerald-500" />
+                    <div>
+                      <div className="text-xs font-bold leading-tight">{FREE_PROVIDER_OPTIONS[id].label}</div>
+                      <div className="text-[10px] text-workspace-muted leading-tight">{id === 'groq' ? 'Free plan' : 'Free model'}</div>
+                    </div>
+                  </button>
+                ))}
+
+                {/* Offline engine */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('offline')}
@@ -759,6 +787,32 @@ export const Header: React.FC<HeaderProps> = ({
                       <option value="gpt-4-turbo">gpt-4-turbo</option>
                     </select>
                   </div>
+                </div>
+              )}
+
+              {freeProvider && freeProviderOption && (
+                <div className="space-y-3.5 animate-in fade-in duration-150">
+                  <div>
+                    <label htmlFor={`${freeProvider}-api-key`} className="block text-xs font-semibold text-slate-700 dark:text-workspace-secondary mb-1">
+                      {freeProviderOption.label} API key
+                    </label>
+                    <input
+                      id={`${freeProvider}-api-key`}
+                      type="password"
+                      autoComplete="off"
+                      aria-describedby={`${freeProvider}-api-help`}
+                      value={freeProviderKeys[freeProvider] ?? ''}
+                      onChange={(e) => setFreeProviderKeys({ ...freeProviderKeys, [freeProvider]: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-workspace-raised dark:bg-workspace-input border border-slate-300 dark:border-workspace-border rounded-lg text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-workspace-accent"
+                    />
+                    <p id={`${freeProvider}-api-help`} className="text-[11px] text-workspace-muted mt-1">
+                      {freeProviderOption.description}{' '}
+                      <a className="underline" href={freeProviderOption.keyUrl} target="_blank" rel="noreferrer">Get an API key</a>
+                    </p>
+                  </div>
+                  <p className="text-xs text-workspace-muted break-words">
+                    Model {freeProviderOption.model}. Use Gemini for screenshots and invoice images.
+                  </p>
                 </div>
               )}
 

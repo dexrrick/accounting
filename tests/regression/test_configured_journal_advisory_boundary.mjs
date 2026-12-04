@@ -3,6 +3,7 @@ import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { getDisplayableUncommittedJournalGroups, updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
+import { FREE_PROVIDER_OPTIONS } from '../../src/types/provider.ts';
 
 const provider = {
   activeProvider: 'openai',
@@ -168,13 +169,16 @@ function transactionFactsPayload(testCase) {
 
 const originalFetch = globalThis.fetch;
 const providerRequests = [];
+const freeProviderEndpoints = new Set(Object.values(FREE_PROVIDER_OPTIONS).map(option => `${option.baseUrl}/chat/completions`));
+const providerDestinations = [];
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   const request = init?.body ? JSON.parse(init.body) : {};
-  if (!url.includes('api.openai.com')) return new Response('', { status: 404 });
+  if (!url.includes('api.openai.com') && !freeProviderEndpoints.has(url)) return new Response('', { status: 404 });
 
   const prompt = request.messages?.at(-1)?.content || '';
   providerRequests.push(prompt);
+  providerDestinations.push(url);
   const testCase = [...cases, ...novelProposalCases].reverse().find(candidate => prompt.includes(candidate.question));
   let answer;
   if (prompt.includes('Interpret this question:')) {
@@ -297,6 +301,25 @@ try {
       assert.ok(response.scenarioState.missingFields?.some(field => field.fieldKey === 'amount'),
         'the missing amount is preserved as a clarification rather than assumed');
     }
+  }
+
+  for (const [id, preset] of Object.entries(FREE_PROVIDER_OPTIONS)) {
+    const start = providerRequests.length;
+    const { question } = novelProposalCases[0];
+    const response = await processAccountingQuery(
+      question, null, 'SFRS_I', { ...provider, activeProvider: id, freeProviderKeys: { [id]: 'synthetic-offline-key' } },
+      undefined, [], { journal: true, statutory: false }
+    );
+    const prompts = providerRequests.slice(start);
+    assert.ok(prompts.some(prompt => prompt.includes('Interpret this question:')), id);
+    assert.ok(prompts.some(prompt => prompt.includes('extract structured economic facts:')), id);
+    assert.ok(prompts.some(prompt => prompt.includes('[USER QUERY / FOLLOW-UP]')), id);
+    assert.ok(providerDestinations.slice(start).every(url => url === `${preset.baseUrl}/chat/completions`), id);
+    const [group] = getDisplayableUncommittedJournalGroups(response.scenarioState, 'SFRS_I');
+    assert.deepEqual(group.lines.map(line => [line.accountName, line.debit, line.credit]),
+      [['Rent Expense', 1800, 0], ['Cash at Bank', 0, 1800]], id);
+    assert.equal(group.authorityStatus, 'AI_PROPOSED', id);
+    assert.equal(updateCommittedJournalScenario(null, response.scenarioState, 'SFRS_I'), null, id);
   }
 
   const statutoryQuestion = 'Does this Singapore business need to register for GST based on its current taxable turnover?';

@@ -1,6 +1,6 @@
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
-import type { ProviderSettings } from '../types/provider';
+import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, type ExplicitMonetaryMention } from './transactionUnderstandingService';
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
@@ -502,12 +502,12 @@ export async function processAccountingQuery(
       if (providerOrApiKey.activeProvider === 'azure') {
         const deployment = providerOrApiKey.azure?.deploymentName;
         profiledModel = typeof deployment === 'string' && deployment.trim() ? `azure-${deployment.trim()}` : 'azure';
-      } else if (providerOrApiKey.activeProvider === 'openai') {
-        const model = providerOrApiKey.openai?.model;
-        profiledModel = typeof model === 'string' && model ? `openai-${model}` : 'openai-gpt-4o';
       } else if (providerOrApiKey.activeProvider === 'gemini') {
         const model = providerOrApiKey.gemini?.model;
         if (typeof model === 'string' && model) profiledModel = model;
+      } else {
+        const compatible = getOpenAICompatibleConfig(providerOrApiKey);
+        if (compatible) profiledModel = `${compatible.id}-${compatible.model || 'gpt-4o'}`;
       }
     }
     const profiler = new RequestProfiler(userInput, profiledModel);
@@ -2328,6 +2328,7 @@ async function processAccountingQueryCore(
   if (providerOrApiKey) {
     if (typeof providerOrApiKey === 'object') {
       const active = providerOrApiKey.activeProvider;
+      const compatible = getOpenAICompatibleConfig(providerOrApiKey);
       if (active === 'azure' && providerOrApiKey.azure?.apiKey && providerOrApiKey.azure.endpoint) {
         try {
           return validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal, profiler)));
@@ -2358,23 +2359,24 @@ async function processAccountingQueryCore(
           apiErrorMessage = err?.message || 'Gemini API Error';
           profiler.recordFallback();
         }
-      } else if (active === 'openai' && providerOrApiKey.openai?.apiKey && providerOrApiKey.openai.apiKey.trim().length > 10) {
+      } else if (compatible?.apiKey && compatible.apiKey.trim().length > 10) {
         try {
           return validateJournalResponse(attachAmendmentProvenance(await callStandardOpenAI(
             userInput,
             activeScenario,
             standard,
-            providerOrApiKey.openai,
+            compatible,
             relevantChatHistory,
             groundedContext,
             deterministicScenario,
             signal,
-            profiler
+            profiler,
+            providerOrApiKey
           )));
         } catch (err: any) {
           throwIfRequestAborted(signal);
-          console.warn('OpenAI API call failed, falling back to smart universal engine:', err);
-          apiErrorMessage = err?.message || 'OpenAI API Error';
+          console.warn(`${compatible.label} API call failed, falling back to smart universal engine:`, err);
+          apiErrorMessage = err?.message || `${compatible.label} API Error`;
           profiler.recordFallback();
         }
       }

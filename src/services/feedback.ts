@@ -1,5 +1,5 @@
 import type { AccountingScenarioState, ChatMessage } from '../types/accounting';
-import type { ProviderSettings } from '../types/provider';
+import { getProviderModel, type ProviderSettings } from '../types/provider';
 import type { OutputPreference } from './geminiService';
 import { appBuildInfo } from '../buildInfo';
 
@@ -48,11 +48,7 @@ export const compileFeedbackReport = (input: {
   outputPreference: OutputPreference;
 }): FeedbackReport => {
   const active = input.providerSettings.activeProvider;
-  const model = active === 'offline'
-    ? 'offline rules engine'
-    : active === 'azure'
-      ? input.providerSettings.azure.deploymentName
-      : input.providerSettings[active].model;
+  const model = active === 'offline' ? 'offline rules engine' : getProviderModel(input.providerSettings) ?? '';
   return {
     description: input.description.trim(),
     contactEmail: input.contactEmail?.trim() || undefined,

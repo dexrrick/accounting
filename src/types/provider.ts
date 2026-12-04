@@ -1,4 +1,26 @@
-export type AIProviderType = 'azure' | 'gemini' | 'openai' | 'offline';
+export const FREE_PROVIDER_OPTIONS = {
+  groq: {
+    label: 'Groq',
+    model: 'openai/gpt-oss-20b',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    keyUrl: 'https://console.groq.com/keys',
+    description: 'Use a Groq Free plan key. Requests count against your Groq limits.'
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    model: 'nvidia/nemotron-3.5-super-vl:free',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyUrl: 'https://openrouter.ai/keys',
+    description: 'Uses the free model. OpenRouter applies daily and per-minute limits.'
+  }
+} as const;
+
+export type FreeProviderType = keyof typeof FREE_PROVIDER_OPTIONS;
+export type AIProviderType = 'azure' | 'gemini' | 'openai' | 'offline' | FreeProviderType;
+
+export function isFreeProvider(provider: AIProviderType): provider is FreeProviderType {
+  return Object.hasOwn(FREE_PROVIDER_OPTIONS, provider);
+}
 
 export interface AzureConfig {
   endpoint: string;        // e.g. "https://my-company.openai.azure.com" or "my-company"
@@ -23,6 +45,21 @@ export interface ProviderSettings {
   azure: AzureConfig;
   gemini: GeminiConfig;
   openai: OpenAIConfig;
+  freeProviderKeys?: Partial<Record<FreeProviderType, string>>;
+}
+
+export function getOpenAICompatibleConfig(settings: ProviderSettings) {
+  const id = settings.activeProvider;
+  if (id === 'openai') return { ...settings.openai, id, label: 'OpenAI' };
+  if (isFreeProvider(id)) {
+    return { ...FREE_PROVIDER_OPTIONS[id], id, apiKey: settings.freeProviderKeys?.[id] || '' };
+  }
+}
+
+export function getProviderModel(settings: ProviderSettings): string | undefined {
+  if (settings.activeProvider === 'azure') return settings.azure?.deploymentName;
+  if (settings.activeProvider === 'gemini') return settings.gemini?.model;
+  return getOpenAICompatibleConfig(settings)?.model;
 }
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
@@ -66,6 +103,10 @@ export function loadProviderSettings(): ProviderSettings {
           apiKey: parsed.openai?.apiKey || '',
           model: parsed.openai?.model || 'gpt-4o',
           baseUrl: parsed.openai?.baseUrl || ''
+        },
+        freeProviderKeys: {
+          groq: typeof parsed.freeProviderKeys?.groq === 'string' ? parsed.freeProviderKeys.groq : '',
+          openrouter: typeof parsed.freeProviderKeys?.openrouter === 'string' ? parsed.freeProviderKeys.openrouter : ''
         }
       };
     }
