@@ -1,0 +1,33 @@
+{
+  "1a": {
+    "question": "Our landlord collected SGD 1,800 this morning for this month's office rent through bank transfer.",
+    "outputPreference": {
+      "journal": true,
+      "statutory": false
+    },
+    "replies": [
+      {
+        "stage": "question_understanding",
+        "providerMessageContent": "{\"schemaVersion\":2,\"jurisdiction\":[\"Singapore\"],\"authorityCandidates\":[\"UNKNOWN\"],\"contextualAuthorities\":[],\"domain\":\"ACCOUNTING\",\"population\":\"COMPANY\",\"primarySubject\":\"office rent payment\",\"concepts\":[{\"concept\":\"office rent payment\",\"role\":\"PRIMARY\"},{\"concept\":\"rent expense\",\"role\":\"RELATED\"}],\"requestedOperation\":\"OTHER\",\"factsExplicitlyProvided\":[\"Landlord collected SGD 1,800 for this month's office rent via bank transfer.\"],\"confidence\":0.9,\"issues\":[{\"subject\":\"office rent payment\",\"population\":\"COMPANY\",\"domain\":\"ACCOUNTING\",\"governingAuthorities\":[\"ACCOUNTING_STANDARDS\"],\"contextualAuthorities\":[],\"operation\":\"PREPARE_JOURNAL\",\"mappedTopicIds\":[],\"evidenceRequirement\":\"AUTHORITATIVE_SOURCE_AND_CASE_FACTS\",\"confidence\":0.9}]}"
+      },
+      {
+        "stage": "transaction_understanding",
+        "providerMessageContent": "{\"reportingEntity\":{\"type\":\"company\",\"description\":\"tenant company\"},\"counterparty\":{\"role\":\"other\",\"description\":\"landlord\"},\"transactionType\":\"rent_payment\",\"subject\":\"office rent\",\"instrument\":\"cash_at_bank\",\"ownershipContext\":\"not_applicable\",\"paymentStatus\":\"paid\",\"amount\":1800,\"currency\":{\"value\":\"SGD\",\"source\":\"explicit\",\"confidence\":1.0,\"rationale\":\"explicitly stated in query\"},\"transactionDate\":null,\"jurisdiction\":\"SG\",\"factsMissing\":[\"Transaction date is unspecified\"],\"assumptions\":[],\"confidence\":0.95,\"measurementBasis\":null,\"isHypothetical\":false,\"followUpAnalysis\":{\"eventType\":\"other\",\"isFollowUp\":false,\"targetMeasurementBasis\":null,\"targetOutstandingAccount\":null,\"settlementAmount\":null,\"remainingReceivableOrPayable\":null,\"settlementAccount\":null,\"isHypothetical\":false,\"explanation\":\"No follow-up or hypothetical scenario provided.\"}}"
+      }
+    ]
+  },
+  "1a-default": {
+    "question": "Our landlord collected SGD 1,800 this morning for this month's office rent through bank transfer.",
+    "outputPreference": null,
+    "replies": [
+      {
+        "stage": "question_understanding",
+        "providerMessageContent": "{\"schemaVersion\":2,\"jurisdiction\":[\"Singapore\"],\"authorityCandidates\":[\"UNKNOWN\"],\"contextualAuthorities\":[],\"domain\":\"UNKNOWN\",\"population\":\"UNKNOWN\",\"primarySubject\":\"office rent payment\",\"concepts\":[{\"concept\":\"office rent payment\",\"role\":\"PRIMARY\"}],\"requestedOperation\":\"OTHER\",\"factsExplicitlyProvided\":[\"Landlord collected SGD 1,800 for office rent via bank transfer.\"],\"confidence\":0.9,\"issues\":[]}"
+      },
+      {
+        "stage": "transaction_understanding",
+        "providerMessageContent": "{\"reportingEntity\":{\"type\":\"company\",\"description\":\"the company paying rent\"},\"counterparty\":{\"role\":\"supplier\",\"description\":\"landlord\"},\"transactionType\":\"rent_payment\",\"subject\":\"office rent\",\"instrument\":\"cash_at_bank\",\"ownershipContext\":\"not_applicable\",\"paymentStatus\":\"paid\",\"amount\":1800,\"currency\":{\"value\":\"SGD\",\"source\":\"explicit\",\"confidence\":1.0,\"rationale\":\"explicit mention of SGD\"},\"transactionDate\":null,\"jurisdiction\":\"SG\",\"factsMissing\":[\"Transaction date unspecified\"],\"assumptions\":[],\"confidence\":0.95,\"measurementBasis\":null,\"isHypothetical\":false,\"followUpAnalysis\":{\"eventType\":\"new_transaction\",\"isFollowUp\":false,\"targetMeasurementBasis\":null,\"targetOutstandingAccount\":null,\"settlementAmount\":null,\"remainingReceivableOrPayable\":null,\"settlementAccount\":null,\"isHypothetical\":false,\"explanation\":\"No follow-up or hypothetical scenario.\"}}"
+      }
+    ]
+  }
+}

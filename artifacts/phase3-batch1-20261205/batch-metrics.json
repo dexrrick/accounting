@@ -1,0 +1,738 @@
+{
+  "testedMainCommit": "7eeac4f7bb2889c101be5ba94e48725712227fe5",
+  "testDateSingapore": "05/12/2026",
+  "groqModel": "openai/gpt-oss-20b",
+  "geminiConfigured": false,
+  "readOnlyWorktreeClean": true,
+  "providerAttemptCap": 24,
+  "providerAttemptsUsed": 9,
+  "requiredMinimumSpacingMs": 5100,
+  "observedMinimumSpacingMs": 25117,
+  "localGroqTokenWindowLimit": 8000,
+  "followupParent": {
+    "caseId": "1a-default",
+    "provenance": "in-memory scenarioState reproduced from the exact captured live Groq replies, same query, preference, commit and Singapore date"
+  },
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "1a",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": null,
+      "insideRequestWaitMs": 16,
+      "providerHttpMs": 1765,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2002,
+        "outputTokens": 1297,
+        "thinkingTokens": 1120
+      }
+    },
+    {
+      "number": 2,
+      "caseId": "1a",
+      "stage": "transaction_understanding",
+      "spacingFromPreviousMs": 25117,
+      "insideRequestWaitMs": 23341,
+      "providerHttpMs": 1662,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1742,
+        "outputTokens": 1395,
+        "thinkingTokens": 1188
+      }
+    },
+    {
+      "number": 3,
+      "caseId": "1a",
+      "stage": "accounting_response",
+      "spacingFromPreviousMs": 34996,
+      "insideRequestWaitMs": 33254,
+      "providerHttpMs": 2527,
+      "httpStatus": 400,
+      "providerErrorCode": "json_validate_failed",
+      "usage": null
+    },
+    {
+      "number": 4,
+      "caseId": "1d",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": 60323,
+      "insideRequestWaitMs": 22,
+      "providerHttpMs": 1748,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2019,
+        "outputTokens": 1507,
+        "cachedInputTokens": 1792,
+        "thinkingTokens": 1326
+      }
+    },
+    {
+      "number": 5,
+      "caseId": "1a-default",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": 60168,
+      "insideRequestWaitMs": 16,
+      "providerHttpMs": 2371,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2002,
+        "outputTokens": 1754,
+        "thinkingTokens": 1657
+      }
+    },
+    {
+      "number": 6,
+      "caseId": "1a-default",
+      "stage": "transaction_understanding",
+      "spacingFromPreviousMs": 25138,
+      "insideRequestWaitMs": 22738,
+      "providerHttpMs": 1675,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1742,
+        "outputTokens": 1166,
+        "thinkingTokens": 959
+      }
+    },
+    {
+      "number": 7,
+      "caseId": "1b",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": 35130,
+      "insideRequestWaitMs": 19,
+      "providerHttpMs": 1662,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2095,
+        "outputTokens": 1328,
+        "thinkingTokens": 1142
+      }
+    },
+    {
+      "number": 8,
+      "caseId": "1c",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": 60324,
+      "insideRequestWaitMs": 18,
+      "providerHttpMs": 1825,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2108,
+        "outputTokens": 1320,
+        "thinkingTokens": 1151
+      }
+    },
+    {
+      "number": 9,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "spacingFromPreviousMs": 9874695,
+      "insideRequestWaitMs": 20,
+      "providerHttpMs": 2147,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2033,
+        "outputTokens": 1669,
+        "thinkingTokens": 1469
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "1a",
+      "mode": "Groq",
+      "question": "Our landlord collected SGD 1,800 this morning for this month's office rent through bank transfer.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "INCONCLUSIVE",
+      "acceptanceGrade": "FAIL_ROUTING",
+      "calls": 3,
+      "answerPath": null,
+      "routing": {
+        "intent": "STATUTORY_ADVISORY",
+        "domain": "GENERAL",
+        "transactionType": "rent_payment"
+      },
+      "providerStatus": "FAILED",
+      "totalMs": 62663.53,
+      "firstVisibleMs": 62663.39,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2002,
+          "outputTokens": 1297,
+          "thinkingTokens": 1120
+        },
+        {
+          "stage": "transaction_understanding",
+          "provider": "groq",
+          "inputTokens": 1742,
+          "outputTokens": 1395,
+          "thinkingTokens": 1188
+        }
+      ],
+      "displayFullAnswer": false,
+      "journal": [],
+      "committedGroups": 0,
+      "answerExcerpt": "### Unsupported transaction offline\n\nThis transaction type is not supported by the offline journal engine. Configure an AI provider or provide a more specific supported transaction."
+    },
+    {
+      "id": "1a-default",
+      "mode": "Groq",
+      "question": "Our landlord collected SGD 1,800 this morning for this month's office rent through bank transfer.",
+      "outputPreference": null,
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 2,
+      "answerPath": null,
+      "routing": {
+        "intent": "TRANSACTION",
+        "domain": "ACCOUNTING",
+        "transactionType": "rent_payment",
+        "operation": "OTHER"
+      },
+      "providerStatus": null,
+      "totalMs": 26877.11,
+      "firstVisibleMs": 26876.95,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2002,
+          "outputTokens": 1754,
+          "thinkingTokens": 1657
+        },
+        {
+          "stage": "transaction_understanding",
+          "provider": "groq",
+          "inputTokens": 1742,
+          "outputTokens": 1166,
+          "thinkingTokens": 959
+        }
+      ],
+      "displayFullAnswer": true,
+      "journal": [],
+      "committedGroups": 0,
+      "answerExcerpt": "### Clarification Required for Double Entry\n\nDoes this payment settle an existing lease liability or qualify as a direct rent expense? If you are unsure, please share the lease term and whether a lease liability was already recognized."
+    },
+    {
+      "id": "1b",
+      "mode": "Groq",
+      "question": "This payment is a direct rent expense.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 1,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 1732.26,
+      "firstVisibleMs": 1723.09,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2095,
+          "outputTokens": 1328,
+          "thinkingTokens": 1142
+        }
+      ],
+      "displayFullAnswer": true,
+      "journal": [
+        {
+          "title": "Operating expense payment",
+          "eventDate": "05/12/2026",
+          "totalDebit": 1800,
+          "totalCredit": 1800,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Rent Expense",
+              "debit": 1800,
+              "credit": 0
+            },
+            {
+              "accountName": "Cash at Bank",
+              "debit": 0,
+              "credit": 1800
+            }
+          ]
+        }
+      ],
+      "committedGroups": 1
+    },
+    {
+      "id": "1c",
+      "mode": "Groq",
+      "question": "This payment is a direct rent expense. Determine whether the regulator’s consent is required before closing the office.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 1,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 2009.86,
+      "firstVisibleMs": 2009.8,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2108,
+          "outputTokens": 1320,
+          "thinkingTokens": 1151
+        }
+      ],
+      "displayFullAnswer": true,
+      "journal": [],
+      "committedGroups": 0,
+      "answerExcerpt": "### Statutory question unresolved\n\nVerified evidence is still needed for: Determine whether the regulator’s consent is required before closing the office."
+    },
+    {
+      "id": "1d",
+      "mode": "Groq",
+      "question": "We signed a 3-year office lease commencing 01/01/2026 paying SGD 3,000 per month with an incremental borrowing rate of 5% p.a.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 1,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 1881.05,
+      "firstVisibleMs": 1870.16,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2019,
+          "outputTokens": 1507,
+          "cachedInputTokens": 1792,
+          "thinkingTokens": 1326
+        }
+      ],
+      "displayFullAnswer": true,
+      "journal": [
+        {
+          "title": "Initial Recognition of Lease (Commencement Date)",
+          "eventDate": "01/01/2026",
+          "totalDebit": 100097.1,
+          "totalCredit": 100097.1,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Right-of-Use (ROU) Asset - Leased Premises",
+              "debit": 100097.1,
+              "credit": 0
+            },
+            {
+              "accountName": "Lease Liability",
+              "debit": 0,
+              "credit": 100097.1
+            }
+          ]
+        },
+        {
+          "title": "First Month Lease Payment & Interest Expense",
+          "eventDate": "31/01/2026",
+          "totalDebit": 3000,
+          "totalCredit": 3000,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Lease Liability (Principal Portion)",
+              "debit": 2582.93,
+              "credit": 0
+            },
+            {
+              "accountName": "Finance Costs / Lease Interest Expense (P&L)",
+              "debit": 417.07,
+              "credit": 0
+            },
+            {
+              "accountName": "Cash / Bank",
+              "debit": 0,
+              "credit": 3000
+            }
+          ]
+        },
+        {
+          "title": "First Month ROU Asset Depreciation",
+          "eventDate": "31/01/2026",
+          "totalDebit": 2780.48,
+          "totalCredit": 2780.48,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Depreciation Expense - Right-of-Use Asset (P&L)",
+              "debit": 2780.48,
+              "credit": 0
+            },
+            {
+              "accountName": "Accumulated Depreciation - Right-of-Use Asset",
+              "debit": 0,
+              "credit": 2780.48
+            }
+          ]
+        }
+      ],
+      "committedGroups": 3
+    },
+    {
+      "id": "2a-purchase",
+      "mode": "offline",
+      "question": "On 15/11/2026, a business buys SGD 3,500 of inventory from a supplier on 30-day credit terms.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 211.09,
+      "firstVisibleMs": 152.28,
+      "timeouts": 0,
+      "appLlmUsage": [],
+      "displayFullAnswer": false,
+      "journal": [
+        {
+          "title": "Inventory purchased on supplier credit",
+          "eventDate": "15/11/2026",
+          "totalDebit": 3500,
+          "totalCredit": 3500,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Inventory",
+              "debit": 3500,
+              "credit": 0
+            },
+            {
+              "accountName": "Trade Payables",
+              "debit": 0,
+              "credit": 3500
+            }
+          ]
+        }
+      ],
+      "committedGroups": 1
+    },
+    {
+      "id": "2a-settlement",
+      "mode": "offline",
+      "question": "On 20/11/2026, pay SGD 1,500 of the supplier payable by bank transfer.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 113.88,
+      "firstVisibleMs": 91.21,
+      "timeouts": 0,
+      "appLlmUsage": [],
+      "displayFullAnswer": false,
+      "journal": [
+        {
+          "title": "Inventory purchased on supplier credit",
+          "eventDate": "15/11/2026",
+          "totalDebit": 3500,
+          "totalCredit": 3500,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Inventory",
+              "debit": 3500,
+              "credit": 0
+            },
+            {
+              "accountName": "Trade Payables",
+              "debit": 0,
+              "credit": 3500
+            }
+          ]
+        },
+        {
+          "title": "Settlement of Trade Payables",
+          "eventDate": "20/11/2026",
+          "totalDebit": 1500,
+          "totalCredit": 1500,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Trade Payables",
+              "debit": 1500,
+              "credit": 0
+            },
+            {
+              "accountName": "Cash at Bank (Current Account)",
+              "debit": 0,
+              "credit": 1500
+            }
+          ]
+        }
+      ],
+      "committedGroups": 2,
+      "outstanding": [
+        {
+          "accountName": "Trade Payables",
+          "remainingAmount": 2000
+        }
+      ]
+    },
+    {
+      "id": "2b",
+      "mode": "offline",
+      "question": "We sold goods for SGD 850 for cash, and keep the money in the cash till. Prepare the journal.",
+      "outputPreference": {
+        "journal": true,
+        "statutory": false
+      },
+      "harnessGrade": "PASS",
+      "acceptanceGrade": "PASS",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": 28,
+      "firstVisibleMs": 6.16,
+      "timeouts": 0,
+      "appLlmUsage": [],
+      "displayFullAnswer": false,
+      "journal": [
+        {
+          "title": "Cash sale",
+          "eventDate": "05/12/2026",
+          "totalDebit": 850,
+          "totalCredit": 850,
+          "isBalanced": true,
+          "authorityStatus": "DETERMINISTIC",
+          "lines": [
+            {
+              "accountName": "Cash",
+              "debit": 850,
+              "credit": 0
+            },
+            {
+              "accountName": "Revenue",
+              "debit": 0,
+              "credit": 850
+            }
+          ]
+        }
+      ],
+      "committedGroups": 1
+    },
+    {
+      "id": "3a",
+      "mode": "Groq",
+      "question": "Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "harnessGrade": "INCONCLUSIVE",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "calls": 1,
+      "answerPath": "PROVIDER_FAILURE",
+      "routing": {
+        "intent": "STATUTORY_ADVISORY",
+        "domain": "GST",
+        "transactionType": "asset_purchase",
+        "operation": "DETERMINE_TREATMENT"
+      },
+      "providerStatus": "FAILED",
+      "totalMs": 40135.14,
+      "firstVisibleMs": 40071.71,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 2033,
+          "outputTokens": 1669,
+          "thinkingTokens": 1469
+        }
+      ],
+      "displayFullAnswer": false,
+      "journal": [],
+      "committedGroups": 0,
+      "authorityEvidenceStatus": "INSUFFICIENT",
+      "answerExcerpt": "The provider could not complete the answer. The available source evidence is shown below.\n\nThe available verified evidence does not cover the full tax question. I cannot establish the tax treatment from it.\n\nInformation still needed to complete the question:\n- Vehicle registration classification (S-plate passenger car vs commercial goods vehicle)\n- Vehicle registration/use details and whether a specific motor-car exception applies\n- Vehicle ownership or hire/lease arrangement",
+      "localDispatchBlock": "The request exceeds the full Groq token window",
+      "sourceCitations": [
+        {
+          "canonicalUrl": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax",
+          "label": "GST (General) Regulations",
+          "admittedPassages": 2
+        },
+        {
+          "canonicalUrl": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses",
+          "label": "Motor Vehicles Expenses",
+          "admittedPassages": 3
+        }
+      ],
+      "sourceHttpCounts": [
+        {
+          "host": "html.duckduckgo.com",
+          "status": "200",
+          "count": 3
+        },
+        {
+          "host": "html.duckduckgo.com",
+          "status": "202",
+          "count": 9
+        },
+        {
+          "host": "r.jina.ai",
+          "status": "200",
+          "count": 6
+        },
+        {
+          "host": "r.jina.ai",
+          "status": "AbortError",
+          "count": 3
+        },
+        {
+          "host": "www.iras.gov.sg",
+          "status": "200",
+          "count": 28
+        },
+        {
+          "host": "www.iras.gov.sg",
+          "status": "301",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "3b",
+      "mode": "Gemini",
+      "question": "We are hiring a Singapore citizen employee on a contract of service. Who is responsible for paying CPF contributions, and what employee and pay details should payroll collect before calculating them? Do not calculate a contribution or create a journal.",
+      "outputPreference": null,
+      "harnessGrade": "NOT RUN",
+      "acceptanceGrade": "NOT RUN",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": null,
+      "firstVisibleMs": null,
+      "timeouts": null,
+      "appLlmUsage": [],
+      "displayFullAnswer": null,
+      "journal": [],
+      "committedGroups": 0,
+      "reason": "Gemini key is not configured in the local environment"
+    },
+    {
+      "id": "3c",
+      "mode": "Gemini",
+      "question": "Our employee is covered by the Employment Act and the overtime provisions. Do ordinary salary and overtime have the same payment deadline after the salary period ends? Explain the practical payroll steps and cite the relevant official guidance. No journal is required.",
+      "outputPreference": null,
+      "harnessGrade": "NOT RUN",
+      "acceptanceGrade": "NOT RUN",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": null,
+      "firstVisibleMs": null,
+      "timeouts": null,
+      "appLlmUsage": [],
+      "displayFullAnswer": null,
+      "journal": [],
+      "committedGroups": 0,
+      "reason": "Gemini key is not configured in the local environment"
+    },
+    {
+      "id": "3d",
+      "mode": "Gemini",
+      "question": "Our Singapore private company has one director. Can that sole director also act as company secretary, and what should we do when appointing a secretary? Please cite the official requirements. No accounting entry is requested.",
+      "outputPreference": null,
+      "harnessGrade": "NOT RUN",
+      "acceptanceGrade": "NOT RUN",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": null,
+      "firstVisibleMs": null,
+      "timeouts": null,
+      "appLlmUsage": [],
+      "displayFullAnswer": null,
+      "journal": [],
+      "committedGroups": 0,
+      "reason": "Gemini key is not configured in the local environment"
+    },
+    {
+      "id": "3e",
+      "mode": "Gemini",
+      "question": "We plan to start managing external investors' portfolios from Singapore. What should we establish about MAS licensing or exemptions before starting, and what facts would you need to assess our position? Do not assume we qualify for an exemption. I only need advisory guidance.",
+      "outputPreference": null,
+      "harnessGrade": "NOT RUN",
+      "acceptanceGrade": "NOT RUN",
+      "calls": 0,
+      "answerPath": null,
+      "routing": null,
+      "providerStatus": null,
+      "totalMs": null,
+      "firstVisibleMs": null,
+      "timeouts": null,
+      "appLlmUsage": [],
+      "displayFullAnswer": null,
+      "journal": [],
+      "committedGroups": 0,
+      "reason": "Gemini key is not configured in the local environment"
+    }
+  ]
+}
