@@ -1028,6 +1028,27 @@ function recoverEmptyUnresolvedIssue(value: unknown, query: string): SemanticQue
   }, query);
 }
 
+// Recover an omitted root authority only when every validated issue is accounting-only.
+function recoverAccountingRootAuthorities(value: unknown, query: string): SemanticQuestionInterpretation | undefined {
+  if (!isRecord(value) || value.schemaVersion !== SEMANTIC_QUESTION_SCHEMA_VERSION ||
+      value.domain !== 'ACCOUNTING' || !validAuthorities(value.authorityCandidates) ||
+      value.authorityCandidates.length !== 1 || value.authorityCandidates[0] !== 'UNKNOWN' ||
+      !Array.isArray(value.contextualAuthorities) || value.contextualAuthorities.length !== 0 ||
+      !Array.isArray(value.issues) || value.issues.length === 0 ||
+      value.issues.length > SEMANTIC_V2_WIRE_LIMITS.issueItemsMaximum) return undefined;
+
+  const accountingAuthorities: SemanticAuthority[] = ['ACCOUNTING_STANDARDS', 'IFRS_FOUNDATION'];
+  const authorityCandidates = new Set<SemanticAuthority>();
+  for (const rawIssue of value.issues) {
+    const issue = validateSemanticQuestionIssue(rawIssue);
+    if (!issue || issue.domain !== 'ACCOUNTING' ||
+        !accountingAuthorities.includes(issue.governingAuthorities[0]) ||
+        issue.contextualAuthorities.some(authority => !accountingAuthorities.includes(authority))) return undefined;
+    authorityCandidates.add(issue.governingAuthorities[0]);
+  }
+  return validateSemanticQuestionInterpretation({ ...value, authorityCandidates: [...authorityCandidates] }, query);
+}
+
 function validateFxEventEvidence(value: unknown, query: string): FxEventEvidence {
   if (!isRecord(value) || !hasExactKeys(value, ['status', 'eventText', 'evidenceText']) ||
       !['AFFIRMED', 'AMBIGUOUS', 'MISSING'].includes(value.status as string) ||
@@ -1113,7 +1134,7 @@ export async function interpretSemanticQuestion(
       ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'fxTransactionEvidence'))
       : raw;
     const directInterpretation = validateSemanticQuestionInterpretation(semanticValue, query) ||
-      recoverEmptyUnresolvedIssue(semanticValue, query);
+      recoverEmptyUnresolvedIssue(semanticValue, query) || recoverAccountingRootAuthorities(semanticValue, query);
     const recovered = directInterpretation ? undefined : recoverContradictoryUnknownDomainIssue(semanticValue, query);
     const interpretation = directInterpretation || recovered?.interpretation;
     if (!interpretation) return {

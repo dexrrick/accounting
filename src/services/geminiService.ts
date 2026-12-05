@@ -7,6 +7,7 @@ import type { SemanticIssueReconciliation } from './semanticQuestionUnderstandin
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
 import {
   extractExplicitTransactionDate,
+  isOutgoingRentPaymentTransaction,
   isPendingRentPayment,
   matchBasicTransaction,
   RENT_PAYMENT_TREATMENT_FIELD,
@@ -2381,8 +2382,7 @@ async function processAccountingQueryCore(
   throwIfRequestAborted(signal);
   const transaction = builtGroundedContext.semanticUnderstanding;
   const isSingleStatement = !/[?]|[.!]\s+\S/.test(userInput) && queryClauses.length === 1;
-  const isOutgoingRentPayment = transaction?.transactionType === 'rent_payment' &&
-    transaction.counterparty?.role === 'supplier' && transaction.paymentStatus === 'paid';
+  const isOutgoingRentPayment = isOutgoingRentPaymentTransaction(transaction);
   if (isOutgoingRentPayment && independentAdvisoryClause) return unresolvedRentAdvisory();
   // The payment method can qualify a single outgoing payment even when it
   // occurs later in the statement than the amount.
@@ -2400,7 +2400,8 @@ async function processAccountingQueryCore(
   // interpretation asks for treatment without explicitly requesting a journal.
   const accountingRentTreatment = isSingleStatement && !hasImages && !hasSeparateAdvisoryScope &&
     planAllowsAccountingScope && questionUnderstanding.assessmentStatus === 'PASSED' &&
-    interpretation?.domain === 'ACCOUNTING' && interpretation.requestedOperation === 'DETERMINE_TREATMENT';
+    interpretation?.domain === 'ACCOUNTING' &&
+    (interpretation.requestedOperation === 'DETERMINE_TREATMENT' || interpretation.requestedOperation === 'OTHER');
   const rentPaymentClarification: MissingFieldInfo | undefined = (semanticAccountingJournalRequest ||
     resolvedJournalOutput || accountingRentTreatment) &&
     outputPreference?.journal !== false && !builtGroundedContext.evidenceQuality &&
