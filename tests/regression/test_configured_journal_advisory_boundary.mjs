@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { assembleDeterministicResponse } from '../../src/engine/responseAssembler.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
-import { validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
+import { interpretSemanticQuestion, validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { getDisplayableUncommittedJournalGroups, updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
 import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
 import { FREE_PROVIDER_OPTIONS } from '../../src/types/provider.ts';
@@ -339,6 +340,9 @@ function rentReplyTransaction(transactionType) {
 }
 
 const resolvedRentReply = 'This payment is a direct rent expense.';
+const phase3RentCapture = JSON.parse(readFileSync(new URL(
+  '../../artifacts/phase3-batch1-20261205/rent-semantic-replies.json', import.meta.url
+), 'utf8'))['1a'];
 const originalFetch = globalThis.fetch;
 const providerRequests = [];
 const freeProviderEndpoints = new Set(Object.values(FREE_PROVIDER_OPTIONS).map(option => `${option.baseUrl}/chat/completions`));
@@ -392,7 +396,8 @@ globalThis.fetch = async (input, init) => {
     answer = { directAnswer: 'GST treatment depends on the applicable facts.' };
   }
 
-  return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }), {
+  const content = typeof answer === 'string' ? answer : JSON.stringify(answer);
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' }
   });
@@ -713,11 +718,56 @@ try {
     assert.deepEqual(response.scenarioState.directGroups ?? [], []);
   }
 
-  for (const [question, counterparty, paymentStatus] of [
-    ['Our landlord sent us an unpaid office rent bill for SGD 1,800.', { role: 'supplier', description: 'landlord' }, 'unpaid'],
-    ['Our tenant sent us SGD 1,800 by bank transfer for this month’s office rent.', { role: 'customer', description: 'tenant' }, 'paid']
+  const [phase3QuestionReply, phase3TransactionReply] = phase3RentCapture.replies.map(reply => reply.providerMessageContent);
+  const phase3Question = JSON.parse(phase3QuestionReply);
+  let phase3PendingRent;
+  let phase3RentHistory;
+  for (const preference of [phase3RentCapture.outputPreference, { journal: true, statutory: true }, undefined]) {
+    scriptedRent = { question: phase3QuestionReply, transaction: phase3TransactionReply };
+    const start = providerRequests.length;
+    const history = [{ id: 'rent', sender: 'user', text: phase3RentCapture.question }];
+    const context = `Phase 3 case 1a, ${JSON.stringify(preference ?? 'default output')}`;
+    const response = await processAccountingQuery(
+      phase3RentCapture.question, null, 'SFRS_I', groq, undefined, history, preference
+    );
+    assert.equal(providerRequests.length - start, 2, context);
+    assert.equal(response.clarifications?.[0]?.fieldKey, 'rentPaymentTreatment', context);
+    assert.equal(response.scenarioState.amount, 1800, context);
+    assert.deepEqual(response.scenarioState.directGroups, [], context);
+    assert.deepEqual(response.scenarioState.semanticUnderstanding?.counterparty, { role: 'other', description: 'landlord' }, context);
+    assert.match(response.messageText, /existing lease liability or.*direct rent expense/i, context);
+    assert.doesNotMatch(response.messageText, /straight.line basis|Statutory evidence unresolved|recorded as rent expense/i, context);
+    phase3PendingRent ??= response.scenarioState;
+    phase3RentHistory ??= [...history, { id: 'clarify', sender: 'assistant', text: response.messageText }];
+  }
+
+  const gstIssue = { ...phase3Question.issues[0], subject: 'GST applicability', domain: 'IRAS_GST',
+    governingAuthorities: ['IRAS'], operation: 'DETERMINE_TREATMENT' };
+  for (const [label, invalid] of [
+    ['statutory root', { ...phase3Question, primarySubject: gstIssue.subject, domain: 'IRAS_GST', issues: [gstIssue] }],
+    ['mixed child issues', { ...phase3Question, issues: [...phase3Question.issues, gstIssue] }],
+    ['statutory root context', { ...phase3Question, contextualAuthorities: ['IRAS'] }],
+    ['statutory child context', { ...phase3Question, issues: [{ ...phase3Question.issues[0], contextualAuthorities: ['IRAS'] }] }]
   ]) {
-    scriptedRent = { question: rentReplyInterpretation(), transaction: { ...capturedRentTransaction, counterparty, paymentStatus } };
+    assert.equal(validateSemanticQuestionInterpretation(invalid, phase3RentCapture.question), undefined, label);
+    const rejected = await interpretSemanticQuestion(phase3RentCapture.question, groq, async () => JSON.stringify(invalid));
+    assert.equal(rejected.mode, 'DETERMINISTIC_FALLBACK', label);
+    assert.equal(rejected.failureReason, 'CONTRADICTORY_FIELDS', label);
+  }
+
+  for (const [question, counterparty, paymentStatus, reportingEntity] of [
+    ['Our landlord sent us an unpaid office rent bill for SGD 1,800.', { role: 'supplier', description: 'landlord' }, 'unpaid'],
+    ['Our tenant sent us SGD 1,800 by bank transfer for this month’s office rent.', { role: 'customer', description: 'tenant' }, 'paid'],
+    [phase3RentCapture.question, { role: 'other', description: 'tenant' }, 'paid'],
+    [phase3RentCapture.question, { role: 'other', description: 'counterparty' }, 'paid'],
+    [phase3RentCapture.question, { role: 'other', description: 'landlord' }, 'unpaid'],
+    [phase3RentCapture.question, { role: 'other', description: 'landlord and tenant' }, 'paid'],
+    [phase3RentCapture.question, { role: 'other', description: 'landlord' }, 'paid', { type: 'company', description: 'lessor' }]
+  ]) {
+    scriptedRent = {
+      question: rentReplyInterpretation(),
+      transaction: { ...capturedRentTransaction, counterparty, paymentStatus, ...(reportingEntity ? { reportingEntity } : {}) }
+    };
     const response = await processAccountingQuery(
       question, null, 'SFRS_I', groq, undefined, [], { journal: true, statutory: false }
     );
@@ -736,20 +786,23 @@ try {
     'It is a direct rent expense.',
     'Direct rent expense.'
   ].flatMap(reply => ['PREPARE_JOURNAL', 'OTHER', 'DETERMINE_TREATMENT'].map(operation => [reply, operation]));
-  for (const [reply, operation] of confirmationCases) {
+  for (const [reply, operation, prior = pendingRent, history = priorRentHistory] of [
+    ...confirmationCases,
+    [resolvedRentReply, 'OTHER', phase3PendingRent, phase3RentHistory]
+  ]) {
     const context = `${operation}: ${reply}`;
     scriptedRent = { question: rentReplyInterpretation(operation), transaction: rentReplyTransaction('expense_payment') };
     assert.ok(validateSemanticQuestionInterpretation(scriptedRent.question, reply), context);
-    const relevantHistory = [...priorRentHistory, { id: 'reply', sender: 'user', text: reply }];
+    const relevantHistory = [...history, { id: 'reply', sender: 'user', text: reply }];
     const response = await processAccountingQuery(
-      reply, pendingRent, 'SFRS_I', groq, undefined, relevantHistory, { journal: true, statutory: false }
+      reply, prior, 'SFRS_I', groq, undefined, relevantHistory, { journal: true, statutory: false }
     );
     assert.equal(response.displayFullAnswer, true, context);
     assert.doesNotMatch(response.messageText, /Clarification Required|Journal Rejected|Statutory evidence unresolved/i, context);
     const commitCandidate = response.deterministicJournalScenario ?? response.scenarioState;
     const committed = updateCommittedJournalScenario(legacyScenario, commitCandidate, 'SFRS_I', false, {
       rawQuery: reply,
-      clarificationScenario: pendingRent,
+      clarificationScenario: prior,
       evidenceTexts: relevantHistory.filter(message => message.sender === 'user').map(message => message.text)
     });
     assert.notEqual(committed, legacyScenario, context);
@@ -814,6 +867,10 @@ try {
     ...regulatoryQuestions.map(regulatory => ({
       ...regulatory, text: `This payment is a direct rent expense. ${regulatory.reply}`, prior: pendingRent
     })),
+    {
+      ...regulatoryQuestions[0], text: `${resolvedRentReply} ${regulatoryQuestions[0].reply}`,
+      prior: phase3PendingRent, history: phase3RentHistory
+    },
     { ...regulatoryQuestions[0], text: `${regulatoryQuestions[0].reply} ${resolvedRentReply}`, prior: pendingRent },
     ...[
       'Please advise whether the regulator’s consent is required before closing the office.',
@@ -840,7 +897,7 @@ try {
       const plannedSubjects = [];
       const response = await processAccountingQuery(
         request.text, request.prior, 'SFRS_I', groq, undefined,
-        [...(request.prior ? priorRentHistory : []), { id: 'mixed', sender: 'user', text: request.text }],
+        [...(request.prior ? request.history ?? priorRentHistory : []), { id: 'mixed', sender: 'user', text: request.text }],
         { journal: true, statutory: false }, {
           onGroundedContext: grounded => intents.push(grounded.classification.intent),
           onAuthorityWorkstreams: result => plannedSubjects.push(...result.issuePlan.issues.map(issue => issue.subject))
@@ -848,6 +905,11 @@ try {
       );
       assert.doesNotMatch(response.messageText, /existing lease liability or.*direct rent expense|closing the office\.\./i, context);
       assert.ok((response.scenarioState.directGroups ?? []).every(group => group.totalDebit === 0), context);
+      if (request.history) {
+        assert.deepEqual(response.scenarioState.directGroups, [], context);
+        assert.match(response.messageText, /(?:regulat.*consent|consent.*regulat)/i, context);
+        assert.match(response.messageText, /unresolved|could not be verified/i, context);
+      }
       if (request.prior) assert.notEqual(response.scenarioState.amount, 1800, context);
       assert.equal(updateCommittedJournalScenario(null, response.scenarioState, 'SFRS_I'), null, context);
       const regulatoryTopic = /regulat|consent|approval|notif|\b(?:ACRA|MAS|MOM)\b/i;

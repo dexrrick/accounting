@@ -8,6 +8,7 @@ import type {
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import type { TransactionUnderstanding } from '../services/transactionUnderstandingService';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -4180,12 +4181,22 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 /** Resolve only short, explicit answers to a pending owner-drawings or basic bookkeeping field. */
 export const RENT_PAYMENT_TREATMENT_FIELD = 'rentPaymentTreatment';
 
+export function isOutgoingRentPaymentTransaction(transaction?: TransactionUnderstanding): boolean {
+  if (transaction?.transactionType !== 'rent_payment' || transaction.paymentStatus !== 'paid') return false;
+  const { counterparty, reportingEntity } = transaction;
+  const description = counterparty?.description ?? '';
+  if (/\b(?:tenant|lessee|customer|client)\b/i.test(description)) return false;
+  const landlordOrLessor = /\b(?:landlord|lessor)\b/i;
+  return counterparty?.role === 'supplier' || (
+    counterparty?.role === 'other' && landlordOrLessor.test(description) &&
+    !landlordOrLessor.test(reportingEntity?.description ?? '')
+  );
+}
+
 export function isPendingRentPayment(scenario: AccountingScenarioState | null | undefined): scenario is AccountingScenarioState & { isComplete: false } {
-  const transaction = scenario?.semanticUnderstanding;
   return Boolean(scenario && !scenario.isComplete &&
     scenario.missingFields?.some(field => field.fieldKey === RENT_PAYMENT_TREATMENT_FIELD) &&
-    transaction?.transactionType === 'rent_payment' && transaction.counterparty?.role === 'supplier' &&
-    transaction.paymentStatus === 'paid');
+    isOutgoingRentPaymentTransaction(scenario.semanticUnderstanding));
 }
 
 export function resolveConfirmedRentExpense(
