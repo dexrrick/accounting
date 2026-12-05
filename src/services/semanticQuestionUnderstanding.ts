@@ -1522,7 +1522,7 @@ interface QueryClauseSpan {
 
 function queryClauseSpans(query: string): QueryClauseSpan[] {
   const clauses: QueryClauseSpan[] = [];
-  const separator = /[?!;]+|\.(?=\s+(?:please\s+)?(?:explain|describe|outline|summari[sz]e|do\s+not|don['’]?t|never|under|according\s+to|based\s+on|using|this\s+is\s+a\s+general|what|which|who|how|can|could|do|does|is|are|will|would|should)\b)|(?<!\d),(?!\d)|\b(?:however|whereas|but also|also|separately)\b|\band\s+(?=(?:what|how|who|explain|compare|whether|do|does|is|are|can|could|may)\b)/gi;
+  const separator = /[?!;]+|\.(?=\s+(?:please\s+)?(?:explain|describe|outline|summari[sz]e|(?:determine|assess|advise|check)\s+(?:whether|if)|(?:this|that)\s+payment|do\s+not|don['’]?t|never|under|according\s+to|based\s+on|using|this\s+is\s+a\s+general|what|which|who|how|can|could|do|does|is|are|will|would|should)\b)|(?<!\d),(?!\d)|\b(?:however|whereas|but also|also|separately)\b|\band\s+(?=(?:please\s+)?(?:what|how|who|explain|compare|whether|(?:determine|assess|advise|check)\s+(?:whether|if)|do|does|is|are|can|could|may)\b)/gi;
   let start = 0;
   const append = (end: number) => {
     const raw = query.slice(start, end);

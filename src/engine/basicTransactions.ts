@@ -7,7 +7,7 @@ import type {
 } from '../types/accounting';
 import { formatSingaporeDate } from '../utils/dateUtils';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
-import { hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, hasNegativeMonetarySign, hasUnresolvedMonetaryAmount, parseExactAmountToCents } from '../services/transactionUnderstandingService';
 
 /**
  * Narrow, evidence-based bookkeeping patterns. Unknown or ambiguous facts are
@@ -4178,6 +4178,45 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 }
 
 /** Resolve only short, explicit answers to a pending owner-drawings or basic bookkeeping field. */
+export const RENT_PAYMENT_TREATMENT_FIELD = 'rentPaymentTreatment';
+
+export function isPendingRentPayment(scenario: AccountingScenarioState | null | undefined): scenario is AccountingScenarioState & { isComplete: false } {
+  const transaction = scenario?.semanticUnderstanding;
+  return Boolean(scenario && !scenario.isComplete &&
+    scenario.missingFields?.some(field => field.fieldKey === RENT_PAYMENT_TREATMENT_FIELD) &&
+    transaction?.transactionType === 'rent_payment' && transaction.counterparty?.role === 'supplier' &&
+    transaction.paymentStatus === 'paid');
+}
+
+export function resolveConfirmedRentExpense(
+  query: string,
+  prior: AccountingScenarioState | null | undefined
+): AccountingScenarioState | undefined {
+  if (!isPendingRentPayment(prior)) return undefined;
+
+  // Only an affirmative answer to the pending treatment question can reuse the
+  // original amount. A separate request needs its own transaction evidence.
+  const answer = query.trim();
+  if (!/^(?:yes[,\s]+)?(?:(?:(?:this|that)\s+(?:rent\s+)?payment|it)\s+(?:is|was|qualifies as)\s+(?:a\s+)?)?direct rent expense\.?$/i.test(answer)) {
+    return undefined;
+  }
+  const original = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(prior.rawQuery, true);
+  const [stated] = original;
+  if (original.length !== 1 || stated.currency !== 'SGD' || stated.amount !== prior.amount || !stated.rail) return undefined;
+
+  const resolved = matchBasicTransaction(`${prior.rawQuery} This payment is a direct rent expense.`);
+  if (!resolved?.isComplete || resolved.amount !== stated.amount || resolved.directGroups?.length !== 1) return undefined;
+  const [group] = resolved.directGroups;
+  const [debit, credit] = group.lines;
+  if (debit?.accountName !== 'Rent Expense' || credit?.accountName !== (stated.rail === 'BANK' ? 'Cash at Bank' : 'Cash')) return undefined;
+  const priorDate = extractExplicitTransactionDate(prior.semanticUnderstanding?.transactionDate ?? '');
+  return {
+    ...resolved,
+    rawQuery: `${prior.rawQuery}\n${query}`,
+    directGroups: [{ ...group, eventDate: priorDate.date ?? group.eventDate }]
+  };
+}
+
 export function resolveBasicOwnerDrawingsFollowUp(
   query: string,
   currentScenario?: AccountingScenarioState | null

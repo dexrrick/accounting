@@ -5,7 +5,14 @@ import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettleme
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
-import { matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
+import {
+  extractExplicitTransactionDate,
+  isPendingRentPayment,
+  matchBasicTransaction,
+  RENT_PAYMENT_TREATMENT_FIELD,
+  resolveBasicOwnerDrawingsFollowUp,
+  resolveConfirmedRentExpense
+} from '../engine/basicTransactions';
 import { calculateDoubleEntries } from '../engine/accountingEngine';
 import {
   buildGuardrailValidationMessage,
@@ -31,7 +38,7 @@ import {
 import { RequestProfiler } from './telemetry';
 import { emitLlmUsage, readLlmUsage, type LlmUsage, type LlmUsageCallback } from './aiUsage';
 import { defaultSourceFreshnessManager } from '../standards/sourceFreshnessManager';
-import { formatSingaporeDate } from '../utils/dateUtils';
+import { formatSingaporeDate, getSingaporeDateString } from '../utils/dateUtils';
 import { isSingleMonthlySalaryAmendment, resolveFactAmendment } from './factAmendmentService';
 import {
   hasAffirmativeResetDirective,
@@ -1111,6 +1118,7 @@ async function processAccountingQueryCore(
     ? { intent: 'QUESTION' as const }
     : rawAmendmentResolution;
   let authorityEvidencePresentation: AuthorityEvidencePresentation | undefined;
+  let accountingOnlyAuthorityPlan = false;
   let authorityEvidenceQueryIntent: AccountingScenarioState['queryIntent'];
   let requestCompletenessContext: RequestCompletenessContext | undefined;
   let advisoryFailureStatus: AdvisoryFailureStatus | undefined;
@@ -1883,9 +1891,73 @@ async function processAccountingQueryCore(
     hasImages,
     isShortSemanticFollowUp: isContextualFollowUp
   });
+  const pendingRentPayment = isPendingRentPayment(activeScenario) ? activeScenario : undefined;
+  const queryClauses = getSemanticQueryClauses(userInput);
+  const independentAdvisoryClause = queryClauses.length > 1 ? queryClauses.find(clause => {
+    const scoped = classifyQuestion(clause);
+    return scoped.taxAnalysisRequired || scoped.regulatoryAnalysisRequired ||
+      (scoped.primaryDomain !== 'ACCOUNTING' && ((pendingRentPayment && userInput.includes(`${clause}?`)) ||
+        /^(?:please\s+)?(?:determine|assess|advise|check)\s+(?:whether|if)\b/i.test(clause)));
+  }) : undefined;
+  const plannedIssues = reconciledQuestionUnderstanding.issuePlan.issues;
+  const separateStatutoryIssue = plannedIssues.length > 1 && plannedIssues.some(issue =>
+    issue.domain !== 'ACCOUNTING' && (issue.domain !== 'UNKNOWN' ||
+      (issue.operation !== 'OTHER' && issue.operation !== 'PREPARE_JOURNAL')));
+  const interpretation = questionUnderstanding.interpretation;
+  const accountingOrUnknownAuthority = (authority: string) =>
+    authority === 'UNKNOWN' || authority === 'ACCOUNTING_STANDARDS' || authority === 'IFRS_FOUNDATION';
+  const planAllowsAccountingScope = !separateStatutoryIssue && interpretation &&
+    interpretation.authorityCandidates.every(accountingOrUnknownAuthority) &&
+    interpretation.contextualAuthorities.every(accountingOrUnknownAuthority) &&
+    plannedIssues.every(issue =>
+      (issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN') &&
+      issue.governingAuthorities.every(accountingOrUnknownAuthority) &&
+      issue.contextualAuthorities.every(accountingOrUnknownAuthority));
+  const hasSeparateAdvisoryScope = explicitIrasEvidenceRequest || independentAdvisoryClause || separateStatutoryIssue ||
+    classification.taxAnalysisRequired || classification.regulatoryAnalysisRequired;
+  const defaultLeaseJournalRequested = outputPreference === undefined && !hasSeparateAdvisoryScope &&
+    planAllowsAccountingScope && interpretation?.domain === 'UNKNOWN' && interpretation.requestedOperation === 'OTHER' &&
+    queryClauses.length === 1 && !userInput.includes('?') &&
+    plannedIssues.some(issue => issue.mappedTopicIds.includes('sfrsi_leases'));
+  const mixedRentFollowUp = Boolean(pendingRentPayment && (independentAdvisoryClause || separateStatutoryIssue));
+  const unresolvedRentAdvisory = () => {
+    const subjects = independentAdvisoryClause ? [independentAdvisoryClause] :
+      plannedIssues.filter(issue => issue.domain !== 'ACCOUNTING').map(issue => issue.subject);
+    const subjectText = subjects.join('; ');
+    const endPunctuation = /[.!?]$/.test(subjectText) ? '' : '.';
+    profiler.recordFirstVisibleResponse();
+    return attachAmendmentProvenance({
+      messageText: `### Statutory question unresolved\n\nVerified evidence is still needed for: ${subjectText}${endPunctuation}`,
+      answerPath: 'AI_GROUNDED_SYNTHESIS_FALLBACK',
+      displayFullAnswer: true,
+      scenarioState: {
+        scenarioType: 'UNRECOGNIZED',
+        rawQuery: userInput,
+        transactionTitle: 'Separate statutory question',
+        functionalCurrency: 'SGD',
+        transactionCurrency: 'SGD',
+        queryIntent: 'HYBRID',
+        directGroups: [],
+        missingFields: [],
+        isComplete: false
+      }
+    });
+  };
+  const pendingAccountingReply = !hasImages && !explicitIrasEvidenceRequest && !mixedRentFollowUp &&
+    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired &&
+    outputPreference?.journal !== false && !userInput.includes('?') &&
+    (rawQuestionUnderstanding.interpretation?.issues ?? []).every(issue =>
+      issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN')
+    ? pendingRentPayment
+    : undefined;
+  const confirmedRent = resolveConfirmedRentExpense(userInput, pendingAccountingReply);
+  const isPendingLeaseReply = pendingAccountingReply && deterministicClassification.primaryDomain === 'ACCOUNTING' &&
+    !/[.!;]\s+\S/.test(userInput) && !explicitNewQuestion;
   const bypassAuthorityForBasicBookkeeping = isBasicBookkeepingTransaction &&
+    !mixedRentFollowUp && !separateStatutoryIssue &&
     !hasMomRulesAndUnresolvedAccountingJournal(reconciledQuestionUnderstanding.issuePlan, classification);
-  const authorityEvidenceRuntimeEnabled = !isPayrollSalaryAmendment && !semanticAccountingJournalRequest &&
+  const authorityEvidenceRuntimeEnabled = !confirmedRent && !isPendingLeaseReply &&
+    !isPayrollSalaryAmendment && !semanticAccountingJournalRequest &&
     !bypassAuthorityForBasicBookkeeping && (shouldUseAuthorityEvidenceRuntime({
     issuePlan: reconciledQuestionUnderstanding.issuePlan,
     classification,
@@ -1918,6 +1990,7 @@ async function processAccountingQueryCore(
       signal
     });
     throwIfRequestAborted(signal);
+    accountingOnlyAuthorityPlan = hasOnlyAccountingAuthorityPlan(authorityResult);
     authorityEvidencePresentation = createAuthorityEvidencePresentation(authorityResult);
     diagnostics?.onAuthorityWorkstreams?.(authorityResult, authorityEvidencePresentation);
     profiler.setQueryMode('AUTHORITY_WORKSTREAM_EVIDENCE');
@@ -1926,8 +1999,8 @@ async function processAccountingQueryCore(
       (issue.domain === 'ACCOUNTING' || issue.operation === 'PREPARE_JOURNAL')
     );
     const authorityOnlyQuestion = !hasActiveOpenSettlementFollowUp && (
-      unsupportedAccountingRuleExplanationRuntimeEnabled ||
-      (!materialPlanRequestsAccounting && !journalRequested && !outputJournalRequested)
+      mixedRentFollowUp || unsupportedAccountingRuleExplanationRuntimeEnabled ||
+      (!materialPlanRequestsAccounting && !journalRequested && !defaultLeaseJournalRequested)
     );
     // No supported accounting application has been established for this mixed
     // plan. Parsing its combined amounts as payroll would misattribute sale
@@ -1972,6 +2045,7 @@ async function processAccountingQueryCore(
       });
     }
   }
+  if (!hasImages && mixedRentFollowUp) return unresolvedRentAdvisory();
   const standaloneIrasQuestion = usesIrasEvidencePolicy(classification, userInput) &&
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
     (!questionUnderstanding.interpretation || questionUnderstanding.interpretation.requestedOperation !== 'PREPARE_JOURNAL') &&
@@ -2090,14 +2164,11 @@ async function processAccountingQueryCore(
   }
   const tDet0 = Date.now();
   throwIfRequestAborted(signal);
-  const rentTreatmentField = 'rentPaymentTreatment';
-  // Reuse monetary facts only when the user explicitly confirms the treatment
-  // of this payment. A new or compound request must supply its own figures.
-  const confirmsPriorRentExpense = /^\s*(?:this|that)\s+(?:rent\s+)?payment\s+(?:is|was|qualifies as)\s+(?:a\s+)?direct rent expense[.]?\s*$/i.test(userInput);
-  const priorRentFacts = semanticAccountingJournalRequest && !hasImages && !outputPreference?.statutory &&
-    confirmsPriorRentExpense && activeScenario?.missingFields?.some(field => field.fieldKey === rentTreatmentField)
-    ? activeScenario.rawQuery
-    : undefined;
+  if (confirmedRent) {
+    onDeterministicScenario?.(confirmedRent);
+    profiler.recordFirstVisibleResponse();
+    return { ...attachAmendmentProvenance(renderStructuredOfflineResponse(confirmedRent, standard)), displayFullAnswer: true };
+  }
   // A statutory-only request still uses the governed evidence and provider
   // path. Leave the ledger engine and its synthesis-recovery snapshot empty.
   deterministicScenario = suppressJournalForStatutoryOptOut ? {
@@ -2109,11 +2180,29 @@ async function processAccountingQueryCore(
     directGroups: [],
     isComplete: false,
     missingFields: []
-  } : await parseAccountingQuery(
-    priorRentFacts ? `${priorRentFacts}\n${userInput}` : userInput,
-    activeScenario, questionUnderstanding, signal
-  );
+  } : await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal);
   throwIfRequestAborted(signal);
+  if (isPendingLeaseReply && pendingAccountingReply && deterministicScenario.scenarioType === 'LEASE_IFRS16' &&
+      !deterministicScenario.isComplete &&
+      !defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput).length) {
+    const settlesLiability = hasAffirmativeCompletedSettlement(userInput) ||
+      /\b(?:a|an|the|our)\s+lease liability\s+(?:(?:has|had)\s+been|is|was)\s+(?:already\s+)?recogni[sz]ed\b/i.test(userInput);
+    const clarification: MissingFieldInfo = {
+      fieldKey: RENT_PAYMENT_TREATMENT_FIELD,
+      fieldName: settlesLiability ? 'Lease payment allocation' : 'Lease recognition exemption',
+      prompt: settlesLiability
+        ? 'For this payment against the existing lease liability, how much is principal and how much is interest? Please confirm the payment date as well.'
+        : 'Please confirm the lease term at commencement, including renewal periods you are reasonably certain to take, any purchase option, and whether you elected the short-term lease recognition exemption.',
+      whyNeeded: 'The payment alone does not establish the correct debit accounts.'
+    };
+    profiler.recordFirstVisibleResponse();
+    return attachAmendmentProvenance({
+      messageText: `### Lease payment clarification\n\n${clarification.prompt}`,
+      displayFullAnswer: true,
+      scenarioState: { ...pendingAccountingReply, missingFacts: [clarification.fieldName], missingFields: [clarification] },
+      clarifications: [clarification]
+    });
+  }
   if (irasEvidenceRequired && hasActiveOpenSettlementFollowUp && deterministicScenario.directGroups?.some(group =>
     group.targetTransactionId && !activeScenario?.directGroups?.some(prior => prior.id === group.id)
   ) && !deterministicScenario.directGroups.some(group => group.lines.some(line => /\bgst\b|input tax|output tax/i.test(line.accountName)))) {
@@ -2151,7 +2240,10 @@ async function processAccountingQueryCore(
     deterministicScenario.missingFields?.some(field => field.fieldKey === 'independentSaleJournal');
   // A complete deterministic journal wins. Otherwise permit the existing AI
   // pipeline to attempt a proposal, but never invent missing recognized facts.
-  if (journalRequested && !hasImages) {
+  const leaseJournalScope = deterministicScenario.scenarioType === 'LEASE_IFRS16' && deterministicScenario.isComplete &&
+    outputPreference?.journal !== false && (journalRequested || defaultLeaseJournalRequested) && !hasSeparateAdvisoryScope &&
+    (!authorityEvidencePresentation || accountingOnlyAuthorityPlan || defaultLeaseJournalRequested);
+  if ((journalRequested || leaseJournalScope) && !hasImages) {
     const calculatedDeterministicGroups = !deterministicScenario.directGroups?.length &&
       deterministicScenario.isComplete &&
       deterministicScenario.authorityStatus === 'DETERMINISTIC' &&
@@ -2181,6 +2273,16 @@ async function processAccountingQueryCore(
         ? deterministicScenario
         : { ...deterministicScenario, directGroups: groups };
       profiler.recordFirstVisibleResponse();
+      if (leaseJournalScope) {
+        authorityEvidencePresentation = undefined;
+        const journal = {
+          ...groundedScenario,
+          singaporeTaxTreatmentSummary: undefined,
+          regulatoryMandatesSummary: undefined
+        };
+        onDeterministicScenario?.(journal);
+        return { ...attachAmendmentProvenance(renderStructuredOfflineResponse(journal, standard)), displayFullAnswer: true };
+      }
       return attachAmendmentProvenance(await governedOfflineResponse(groundedScenario));
     }
     if (groups.length > 0 && !integrity.isValid) {
@@ -2216,7 +2318,7 @@ async function processAccountingQueryCore(
       };
     }
     if (materialClarification && deterministicScenario.scenarioType !== 'UNRECOGNIZED' &&
-        !hasExplicitUnresolvedSaleJournal) {
+        !hasExplicitUnresolvedSaleJournal && !authorityEvidencePresentation) {
       return attachAmendmentProvenance({
         messageText: '### Clarification Required for Double Entry\n\n' + deterministicScenario.missingFields.map(f => f.prompt).join('\n'),
         scenarioState: { ...deterministicScenario, directGroups: [], isComplete: false },
@@ -2230,7 +2332,7 @@ async function processAccountingQueryCore(
     /\b(?:still\s+need\s+to\s+be\s+confirmed|need(?:ed)?\s+before\s+calculat|apply\s+to\s+(?:the|our)\s+employee)\b/i.test(userInput);
   if (!hasImages && deterministicScenario.scenarioType !== 'UNRECOGNIZED' &&
       !deterministicScenario.isComplete && materialClarification &&
-      !hasExplicitUnresolvedSaleJournal &&
+      !hasExplicitUnresolvedSaleJournal && !authorityEvidencePresentation &&
       !isAdvisoryFactDiscoveryQuestion &&
       (!deterministicScenario.directGroups || deterministicScenario.directGroups.length === 0)) {
     profiler.recordFirstVisibleResponse();
@@ -2278,40 +2380,39 @@ async function processAccountingQueryCore(
   });
   throwIfRequestAborted(signal);
   const transaction = builtGroundedContext.semanticUnderstanding;
-  const isSingleStatement = !/[?]|[.!]\s+\S/.test(userInput) && getSemanticQueryClauses(userInput).length === 1;
+  const isSingleStatement = !/[?]|[.!]\s+\S/.test(userInput) && queryClauses.length === 1;
+  const isOutgoingRentPayment = transaction?.transactionType === 'rent_payment' &&
+    transaction.counterparty?.role === 'supplier' && transaction.paymentStatus === 'paid';
+  if (isOutgoingRentPayment && independentAdvisoryClause) return unresolvedRentAdvisory();
   // The payment method can qualify a single outgoing payment even when it
   // occurs later in the statement than the amount.
   const singleOutgoingPaymentStatement = isSingleStatement &&
-    (transaction?.transactionType === 'expense_payment' ||
-      (transaction?.transactionType === 'rent_payment' && transaction.counterparty?.role === 'supplier')) &&
-    transaction.paymentStatus === 'paid';
-  const interpretation = questionUnderstanding.interpretation;
-  const accountingOrUnknownAuthority = (authority: string) =>
-    authority === 'UNKNOWN' || authority === 'ACCOUNTING_STANDARDS' || authority === 'IFRS_FOUNDATION';
+    ((transaction?.transactionType === 'expense_payment' && transaction.paymentStatus === 'paid') || isOutgoingRentPayment);
   // The generic classifier defaults to advisory. An explicit journal request
   // can use validated transaction facts for one statement with no statutory scope.
-  const resolvedJournalOutput = journalRequested && !hasImages && !outputPreference?.statutory &&
+  const resolvedJournalOutput = (journalRequested || (outputPreference === undefined && isOutgoingRentPayment)) &&
+    !hasImages && planAllowsAccountingScope &&
     builtGroundedContext.classification.primaryDomain === 'GENERAL' && !builtGroundedContext.evidenceQuality &&
     isSingleStatement && questionUnderstanding.assessmentStatus === 'PASSED' && interpretation?.domain === 'UNKNOWN' &&
     interpretation.requestedOperation === 'OTHER' &&
-    interpretation.authorityCandidates.every(accountingOrUnknownAuthority) &&
-    interpretation.contextualAuthorities.every(accountingOrUnknownAuthority) &&
-    reconciledQuestionUnderstanding.issuePlan.issues.every(issue =>
-      (issue.domain === 'UNKNOWN' || issue.domain === 'ACCOUNTING') &&
-      issue.governingAuthorities.every(accountingOrUnknownAuthority) &&
-      issue.contextualAuthorities.every(accountingOrUnknownAuthority)) &&
     transaction?.transactionType && transaction.transactionType !== 'unclassified_transaction';
-  const useJournalScope = semanticAccountingJournalRequest || resolvedJournalOutput;
-  const rentPaymentClarification: MissingFieldInfo | undefined = useJournalScope &&
-    !outputPreference?.statutory && !builtGroundedContext.evidenceQuality &&
-    transaction?.transactionType === 'rent_payment' && deterministicScenario?.scenarioType === 'UNRECOGNIZED'
+  // An unresolved outgoing payment needs the posting basis even when the
+  // interpretation asks for treatment without explicitly requesting a journal.
+  const accountingRentTreatment = isSingleStatement && !hasImages && !hasSeparateAdvisoryScope &&
+    planAllowsAccountingScope && questionUnderstanding.assessmentStatus === 'PASSED' &&
+    interpretation?.domain === 'ACCOUNTING' && interpretation.requestedOperation === 'DETERMINE_TREATMENT';
+  const rentPaymentClarification: MissingFieldInfo | undefined = (semanticAccountingJournalRequest ||
+    resolvedJournalOutput || accountingRentTreatment) &&
+    outputPreference?.journal !== false && !builtGroundedContext.evidenceQuality &&
+    isOutgoingRentPayment && deterministicScenario?.scenarioType === 'UNRECOGNIZED'
     ? {
-      fieldKey: rentTreatmentField,
+      fieldKey: RENT_PAYMENT_TREATMENT_FIELD,
       fieldName: 'Whether the rent payment settles a recognized lease liability or is treated as a direct rent expense',
       prompt: 'Does this payment settle an existing lease liability or qualify as a direct rent expense? If you are unsure, please share the lease term and whether a lease liability was already recognized.',
       whyNeeded: 'The debit account depends on how the lease is accounted for.'
     }
     : undefined;
+  const useJournalScope = semanticAccountingJournalRequest || resolvedJournalOutput || Boolean(rentPaymentClarification);
   const groundedContext: GroundedReasoningContext = useJournalScope ? {
     ...builtGroundedContext,
     missingFacts: [...new Set([
@@ -2347,9 +2448,14 @@ async function processAccountingQueryCore(
   diagnostics?.onGroundedContext?.(groundedContext);
   profiler.recordStage('grounding', Date.now() - tGround0);
 
-  if (rentPaymentClarification && deterministicScenario) {
+  if (rentPaymentClarification && deterministicScenario && transaction) {
     const amounts = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput);
     const statedAmount = amounts.length === 1 ? amounts[0] : undefined;
+    const statedDate = extractExplicitTransactionDate(userInput);
+    const paymentDate = statedDate.date ??
+      (!statedDate.invalid && /\b(?:today|this (?:morning|afternoon|evening))\b/i.test(userInput)
+        ? formatSingaporeDate(getSingaporeDateString())
+        : null);
     profiler.recordFirstVisibleResponse();
     return attachAmendmentProvenance({
       messageText: `### Clarification Required for Double Entry\n\n${rentPaymentClarification.prompt}`,
@@ -2361,7 +2467,7 @@ async function processAccountingQueryCore(
         transactionTitle: 'Rent payment',
         transactionCurrency: statedAmount?.currency ?? deterministicScenario.transactionCurrency,
         amount: statedAmount?.amount,
-        semanticUnderstanding: transaction,
+        semanticUnderstanding: { ...transaction, transactionDate: paymentDate },
         missingFacts: groundedContext.missingFacts,
         missingFields: [rentPaymentClarification],
         directGroups: [],

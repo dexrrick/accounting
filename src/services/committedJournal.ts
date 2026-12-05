@@ -12,7 +12,7 @@ import {
 import { extractAccountingContext } from './conversationAccountingState';
 import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { defaultTransactionUnderstandingService } from './transactionUnderstandingService';
-import { resolveBasicOwnerDrawingsFollowUp } from '../engine/basicTransactions';
+import { isPendingRentPayment, resolveBasicOwnerDrawingsFollowUp, resolveConfirmedRentExpense } from '../engine/basicTransactions';
 
 export interface JournalValidationContext {
   rawQuery?: string;
@@ -72,14 +72,17 @@ function hasResolvedBasicClarification(
   candidate: AccountingScenarioState,
   query: string
 ): boolean {
-  if (!prior || !needsBasicClarificationProof(prior, candidate) || candidate.authorityStatus !== 'DETERMINISTIC' ||
+  if (!prior || (!needsBasicClarificationProof(prior, candidate) && !isPendingRentPayment(prior)) ||
+      candidate.scenarioType !== 'BASIC_BOOKKEEPING' || candidate.authorityStatus !== 'DETERMINISTIC' ||
       !hasVerifiedPriorMonetaryFacts(prior) || startsNewAccountingScenario(query, prior)) {
     return false;
   }
 
   // Reconstruct the narrowly scoped engine reply. A prior amount is admissible
   // only if the completed journal matches the facts the resolver retained.
-  const resolved = resolveBasicOwnerDrawingsFollowUp(query, prior);
+  const resolved = isPendingRentPayment(prior)
+    ? resolveConfirmedRentExpense(query, prior)
+    : resolveBasicOwnerDrawingsFollowUp(query, prior);
   if (!resolved?.isComplete || resolved.rawQuery !== candidate.rawQuery || resolved.amount !== candidate.amount ||
       resolved.functionalCurrency !== candidate.functionalCurrency || resolved.transactionCurrency !== candidate.transactionCurrency) return false;
   const groups = candidate.directGroups || [];
@@ -90,7 +93,8 @@ function hasResolvedBasicClarification(
       return group.eventDate === expected.eventDate && group.lines.length === expected.lines.length &&
         group.lines.every((line, lineIndex) => {
           const expectedLine = expected.lines[lineIndex];
-          return line.accountCode === expectedLine.accountCode && line.debit === expectedLine.debit && line.credit === expectedLine.credit;
+          return line.accountCode === expectedLine.accountCode && line.accountName === expectedLine.accountName &&
+            line.debit === expectedLine.debit && line.credit === expectedLine.credit;
         });
     });
 }
@@ -115,7 +119,7 @@ export function hasSameTransactionPriorMonetaryEvidence(
       !extractAccountingContext(prior).outstandingBalances.some(balance => balance.documentReference === reference)) {
     return false;
   }
-  if (needsBasicClarificationProof(prior, candidate)) {
+  if (needsBasicClarificationProof(prior, candidate) || isPendingRentPayment(prior)) {
     return hasResolvedBasicClarification(prior, candidate, effectiveQuery);
   }
 
