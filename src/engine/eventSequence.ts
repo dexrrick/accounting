@@ -137,6 +137,10 @@ export interface EventSequenceResolution {
   clarifications: MissingFieldInfo[];
 }
 
+export function mentionsCommercialGoods(text: string): boolean {
+  return /\b(inventory|merchandise|goods|widgets?|stock)\b/i.test(text);
+}
+
 /**
  * Single, conservative dispatch point for multi-event requests.  A family is
  * only claimed when its deterministic resolver owns every posted event; this
@@ -156,7 +160,7 @@ export function resolveEventSequence(text: string, standard: AccountingStandard 
 
   const sequence = aiCandidate || extractEventSequence(text);
   if (!sequence) return undefined;
-  const isGoodsLifecycle = /\b(inventory|merchandise|goods|widgets?|stock)\b/i.test(text) &&
+  const isGoodsLifecycle = mentionsCommercialGoods(text) &&
     sequence.events.every(event => ['purchase', 'purchase_return', 'supplier_settlement', 'purchase_discount', 'sale', 'credit_note'].includes(event.type));
   if (!isGoodsLifecycle) return undefined;
   return { family: 'commercial_goods', sequence, ...resolveCommercialEventSequence(sequence, standard) };

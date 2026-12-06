@@ -58,7 +58,7 @@ import {
 import { answerShareStructureQuery } from '../engine/shareTransferQuery';
 import { extractAccountingContext } from './conversationAccountingState';
 import { createRequestDeadline, getRequestTimeoutMs, raceRequestWithAbort, throwIfRequestAborted } from './requestDeadline';
-import { normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
+import { mentionsCommercialGoods, normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
 import { getCitation } from '../standards/standardsKnowledge';
 import { UNIFIED_SOURCE_REGISTRY } from '../standards/unifiedSourceModel';
 import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
@@ -131,13 +131,16 @@ export interface AccountingQueryDiagnostics {
   onAuthorityWorkstreams?: (result: AuthorityWorkstreamsResult) => void;
 }
 
-function hasMultiEventSequenceCues(query: string): boolean {
+function hasCommercialGoodsSequenceCues(query: string): boolean {
+  if (!mentionsCommercialGoods(query)) return false;
   if (/\b(?:transactions?|events?)\s*#?\s*(?:[2-9]|\d{2,})\b|\b(?:sale[ -]and[ -]leaseback|sequence of (?:events|transactions))\b/i.test(query) ||
       (/^\s*1[.)]\s+/m.test(query) && /^\s*2[.)]\s+/m.test(query))) return true;
-  const { dates } = extractAllExplicitTransactionDates(query);
+  // A common leap year lets us compare yearless dates for routing only.
+  const { dates } = extractAllExplicitTransactionDates(query, 2000);
   if (new Set(dates.filter(date => date.clauseRole !== 'ADMIN').map(date => date.ymd)).size > 1) return true;
   if (/\b(?:before|after|then|later|subsequently|followed by)\b/i.test(query) &&
       defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(query, true).length > 1) return true;
+  if (/\b(?:bought|purchased|acquired|sourced|sold)\b[\s\S]*?(?:[.!?;\n]|\band\b)\s+[^.!?;\n]*?\b(?:paid|settled|remitted|returned|credit note|allowance)\b/i.test(query)) return true;
   return /\b(?:bought|purchased|acquired|sold|signed)\b[\s\S]*\b(?:then|later|subsequently|followed by)\b[\s\S]*\b(?:paid|settled|sold|disposed|returned|modified|terminated)\b/i.test(query);
 }
 
@@ -666,6 +669,7 @@ async function processAccountingQueryWithinDeadline(
       messageText: synthesis.messageText,
       displayFullAnswer: true,
       answerPath: 'AI_GROUNDED_SYNTHESIS',
+      providerStatus: 'SUCCEEDED',
       synthesisVerification: synthesis.verification,
       scenarioState: {
         ...response.scenarioState,
@@ -2112,7 +2116,7 @@ async function processAccountingQueryCore(
       const apiKey = typeof providerOrApiKey === 'string' ? providerOrApiKey : geminiConfig?.apiKey;
       aiExtractionRequired = Boolean(!irasEvidenceRequired && outputJournalRequested && apiKey?.trim() && apiKey.trim().length > 10 && /\btransaction\s*2\b/i.test(userInput));
       if (!irasEvidenceRequired && apiKey?.trim() && apiKey.trim().length > 10 &&
-          (aiExtractionRequired || deterministicSequence || hasMultiEventSequenceCues(userInput))) {
+          (aiExtractionRequired || deterministicSequence || hasCommercialGoodsSequenceCues(userInput))) {
         const extractionStarted = performance.now();
         try {
           aiCandidate = await extractEventSequenceWithGemini(
@@ -2511,7 +2515,6 @@ async function processAccountingQueryCore(
     }
     if (!accountingRequested && !journalRequested && !outputJournalRequested &&
         groundedContext.classification.intent === 'STATUTORY_ADVISORY' &&
-        !hasAffirmativeCompletedSettlement(userInput) &&
         !plannedIssues.some(issue => issue.domain === 'ACCOUNTING' || issue.operation === 'PREPARE_JOURNAL') &&
         !hasImages && !requestUserTurn?.images?.length && !isJournalDisplayRequest(userInput) &&
         hasConfiguredProvider(providerOrApiKey)) {

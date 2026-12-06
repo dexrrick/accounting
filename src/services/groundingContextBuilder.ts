@@ -3113,8 +3113,9 @@ export async function buildGroundedReasoningContext(
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
     !retrievalOptions.journalRequested && !retrievalOptions.hasImages &&
     (!relevantScenario || relevantScenario.scenarioType === 'AUTHORITY_ADVISORY') &&
-    interpretation?.domain !== 'UNKNOWN' && interpretation?.domain !== 'ACCOUNTING' &&
-    !interpretation?.issues?.some(issue => issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN' ||
+    interpretation !== undefined && interpretation.requestedOperation !== 'PREPARE_JOURNAL' &&
+    interpretation.domain !== 'UNKNOWN' && interpretation.domain !== 'ACCOUNTING' &&
+    !interpretation.issues?.some(issue => issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN' ||
       issue.operation === 'PREPARE_JOURNAL') &&
     classification.authorities.some(authority => ['CPF', 'MOM', 'ACRA', 'MAS'].includes(authority));
   const imageOnly = retrievalOptions.hasImages && !userInput.trim();

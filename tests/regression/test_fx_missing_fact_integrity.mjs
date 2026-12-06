@@ -719,9 +719,10 @@ const capturedMissingDisposalDate = await runMockFxSemanticQuery(capturedMissing
   outputPreference: { journal: true, statutory: false }
 });
 assert.equal(capturedMissingDisposalDate.semanticCalls, 1);
-assert.equal(capturedMissingDisposalDate.eventExtractionCalls, 1);
+assert.equal(capturedMissingDisposalDate.eventExtractionCalls, 0,
+  'a non-goods acquisition and disposal does not use optional event extraction');
 assert.equal(capturedMissingDisposalDate.response.providerStatus, undefined,
-  'the reconstructed semantic and event provider responses both succeed');
+  'the reconstructed semantic response still leads to deterministic clarification');
 assert.equal(capturedMissingDisposalDate.authorityWorkstreams.length, 0,
   'a journal clarification with only an unassigned taxonomy residual must not launch statutory evidence workstreams');
 assert.equal(capturedMissingDisposalDate.response.scenarioState.directGroups?.length || 0, 0);

@@ -177,7 +177,7 @@ function classifyDateClauseRole(text: string, idx: number, rawLen: number): 'REC
   return 'OTHER';
 }
 
-export function extractAllExplicitTransactionDates(query: string): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
+export function extractAllExplicitTransactionDates(query: string, yearForYearlessDates?: number): { dates: ExtractedDateCandidate[]; invalid?: boolean } {
   // Strip negated dates (e.g. "not 31 April 2026") before scanning/validating dates.
   const sanitized = query.replace(NEGATED_DATE_PHRASE_REGEX, ' ');
   const duePrefixPattern = /(?:\b(?:(?:payment|invoice|repayment|filing|submission)\s+)?(?:(?:due|maturity|expiry)\s+date|deadline|cut[- ]?off(?:\s+date)?)\s*(?:is|was|will\s+be|falls\s+on|of|[:\-–])?|\b(?:due|payable|matur(?:es?|ing)|expir(?:es?|ing)|repayable)(?:\s+(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before|on|by|before|until|till|date(?:\s+(?:is|was))?))?\s*[:\-–]?|\b(?:(?:please|kindly|must|should|need(?:s)?\s+to|required\s+to|to)\s+)?(?:pay|settle|remit|clear|make\s+payment|be\s+paid|be\s+settled)(?:\s+[^.!?;]{1,40}?)?\s+(?:by|before|until|till|no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)|\b(?:no\s+later\s+than|not\s+later\s+than|on\s+or\s+before)|\b(?:last|final|latest)\s+(?:(?:business|working|calendar)\s+)?(?:day|date)\s+(?:to\s+(?:pay|settle|remit|clear|file|submit)|for\s+(?:payment|settlement|filing|submission))\s*(?:is|was|[:\-–])?)\s*$/i;
@@ -201,15 +201,17 @@ export function extractAllExplicitTransactionDates(query: string): { dates: Extr
   for (const m of sanitized.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)) {
     pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), Number(m[2]), Number(m[3]));
   }
-  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_NAMES_SOURCE})\\s+(\\d{4})\\b`, 'gi');
+  const dmyYear = yearForYearlessDates === undefined ? '\\s+(\\d{4})' : '(?:\\s+(\\d{4}))?';
+  const dmyMonthRegex = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_NAMES_SOURCE})${dmyYear}\\b`, 'gi');
   for (const m of sanitized.matchAll(dmyMonthRegex)) {
     const monthNum = MONTH_NAME_TO_NUM[m[2].toLowerCase()];
-    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), monthNum, Number(m[3]));
+    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[1]), monthNum, Number(m[3] ?? yearForYearlessDates));
   }
-  const mdyMonthRegex = new RegExp(`\\b(${MONTH_NAMES_SOURCE})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'gi');
+  const mdyYear = yearForYearlessDates === undefined ? ',?\\s+(\\d{4})' : '(?:,?\\s+(\\d{4}))?';
+  const mdyMonthRegex = new RegExp(`\\b(${MONTH_NAMES_SOURCE})\\s+(\\d{1,2})(?:st|nd|rd|th)?${mdyYear}\\b`, 'gi');
   for (const m of sanitized.matchAll(mdyMonthRegex)) {
     const monthNum = MONTH_NAME_TO_NUM[m[1].toLowerCase()];
-    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[2]), monthNum, Number(m[3]));
+    if (monthNum) pushCandidate(m.index ?? 0, m[0].length, Number(m[2]), monthNum, Number(m[3] ?? yearForYearlessDates));
   }
 
   if (rawCandidates.length === 0) return { dates: [] };

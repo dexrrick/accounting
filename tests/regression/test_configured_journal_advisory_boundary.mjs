@@ -984,6 +984,16 @@ try {
     assert.equal(context.classification.primaryDomain, 'PAYROLL');
     assert.equal(providerRequests.length - start, expectedCalls, 'only pure statutory grounding skips transaction inference');
   }
+  scriptedRent = { question: {} };
+  const fallbackStart = providerRequests.length;
+  const fallbackContext = await buildGroundedReasoningContext(cpfQuestion, null, undefined, provider, { localOnly: true });
+  assert.equal(fallbackContext.classification.intent, 'STATUTORY_ADVISORY');
+  assert.ok(fallbackContext.classification.authorities.includes('CPF'));
+  assert.equal(fallbackContext.questionUnderstanding.mode, 'DETERMINISTIC_FALLBACK');
+  assert.equal(fallbackContext.questionUnderstanding.interpretation, undefined);
+  assert.equal(providerRequests.slice(fallbackStart).filter(prompt =>
+    prompt.includes('Analyze the following commercial query and extract structured economic facts:')).length, 1,
+  'a failed statutory interpretation still runs transaction understanding');
   scriptedRent = undefined;
 
   const statutoryQuestion = 'Does this Singapore business need to register for GST based on its current taxable turnover?';

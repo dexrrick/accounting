@@ -819,10 +819,22 @@ export function hasCompleteGroundedSynthesisResponseEvidence(input: GroundedSynt
   if (!input.query.trim() || !hasConfiguredProvider(input.provider) || !records?.length) return false;
   const { claimPassages } = buildResponseClaimEvidence(input, requestedIssues(input));
   return isRelevantEvidence(claimPassages) && records.every(record => {
-    const quotes = claimPassages.filter(passage => passage.sourceRecordId === record.id)
-      .map(passage => normalizeEvidenceText(passage.verifiedQuote));
-    return quotes.length > 0 && splitEvidenceTextBlocks(record.sourceText).every(block =>
-      quotes.some(quote => quote.includes(normalizeEvidenceText(block))));
+    const quoteBlocks = new Set(claimPassages.filter(passage => passage.sourceRecordId === record.id)
+      .flatMap(passage => splitEvidenceTextBlocks(passage.verifiedQuote).map(normalizeEvidenceText)));
+    if (!quoteBlocks.size) return false;
+    const longestQuote = Math.max(...Array.from(quoteBlocks, block => block.length));
+    const sourceBlocks = splitEvidenceTextBlocks(record.sourceText).map(normalizeEvidenceText);
+    const covered = new Set<number>();
+    for (let start = 0; start < sourceBlocks.length; start++) {
+      let joined = '';
+      for (let end = start; end < sourceBlocks.length; end++) {
+        joined += (end === start ? '' : ' ') + sourceBlocks[end];
+        if (joined.length > longestQuote) break;
+        if (!quoteBlocks.has(joined)) continue;
+        for (let index = start; index <= end; index++) covered.add(index);
+      }
+    }
+    return covered.size === sourceBlocks.length;
   });
 }
 

@@ -361,6 +361,14 @@ try {
   assert.deepEqual(new Set(limited.claimVerification.accepted.map(claim => claim.recordId)),
     new Set(limited.evidenceQuality.eligibleRecords.map(record => record.id)));
   assert.deepEqual(limited.scenarioState.directGroups, []);
+  const completedPaymentQuery = 'Our GST-registered company paid SGD 120,000 for a private motor car by bank transfer. Can we claim input GST? I only need advice, not a journal.';
+  limitedStages.length = 0;
+  const completedPayment = await processAccountingQuery(completedPaymentQuery, null, 'SFRS_I', {
+    activeProvider: 'gemini', gemini: { apiKey: 'test-placeholder-key', model: 'gemini-3.5-flash-lite' }
+  }, undefined, [], { journal: false, statutory: true });
+  assert.deepEqual(limitedStages, ['question_understanding', 'grounded_synthesis'],
+    'the completed payment does not add quote selection when the statutory scaffold covers the admitted evidence');
+  assert.deepEqual(completedPayment.scenarioState.directGroups, []);
   defaultSourceCache.clear();
 
   const residencyQuery = 'For Singapore corporate income tax, is incorporation in Singapore alone enough to make a company tax resident? Explain the general control-and-management test using IRAS guidance. Do not calculate tax or create journal entries.';
