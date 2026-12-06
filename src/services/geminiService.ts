@@ -6,6 +6,7 @@ import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
 import {
+  extractAllExplicitTransactionDates,
   extractExplicitTransactionDate,
   isOutgoingRentPaymentTransaction,
   isPendingRentPayment,
@@ -57,7 +58,7 @@ import {
 import { answerShareStructureQuery } from '../engine/shareTransferQuery';
 import { extractAccountingContext } from './conversationAccountingState';
 import { createRequestDeadline, getRequestTimeoutMs, raceRequestWithAbort, throwIfRequestAborted } from './requestDeadline';
-import { normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
+import { mentionsCommercialGoods, normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
 import { getCitation } from '../standards/standardsKnowledge';
 import { UNIFIED_SOURCE_REGISTRY } from '../standards/unifiedSourceModel';
 import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
@@ -87,7 +88,7 @@ import { removeNegatedJournalDirectives } from '../utils/journalRequestIntent';
 import { createRequestCompletenessContext, isCurrentRequestCompletenessContext, type RequestCompletenessContext } from './requestCompleteness';
 import { buildAdvisoryConversation, classifyAdvisoryFailure, generateAiFirstAdvisory, hasConfiguredProvider, isAiFirstAdvisoryEligible,
   isHighRiskStatutoryClaim } from './aiFirstAdvisory';
-import { tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
+import { hasCompleteGroundedSynthesisResponseEvidence, tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
 import type { IrasApplicationConclusion } from '../engine/irasApplicationEvaluator';
 import { defaultQueryTopicResolver } from '../retrieval/queryTopicResolver';
@@ -128,6 +129,19 @@ export interface OutputPreference {
 export interface AccountingQueryDiagnostics {
   onGroundedContext?: (context: GroundedReasoningContext) => void;
   onAuthorityWorkstreams?: (result: AuthorityWorkstreamsResult) => void;
+}
+
+function hasCommercialGoodsSequenceCues(query: string): boolean {
+  if (!mentionsCommercialGoods(query)) return false;
+  if (/\b(?:transactions?|events?)\s*#?\s*(?:[2-9]|\d{2,})\b|\b(?:sale[ -]and[ -]leaseback|sequence of (?:events|transactions))\b/i.test(query) ||
+      (/^\s*1[.)]\s+/m.test(query) && /^\s*2[.)]\s+/m.test(query))) return true;
+  // A common leap year lets us compare yearless dates for routing only.
+  const { dates } = extractAllExplicitTransactionDates(query, 2000);
+  if (new Set(dates.filter(date => date.clauseRole !== 'ADMIN').map(date => date.ymd)).size > 1) return true;
+  if (/\b(?:before|after|then|later|subsequently|followed by)\b/i.test(query) &&
+      defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(query, true).length > 1) return true;
+  if (/\b(?:bought|purchased|acquired|sourced|sold)\b[\s\S]*?(?:[.!?;\n]|\band\b)\s+[^.!?;\n]*?\b(?:paid|settled|remitted|returned|credit note|allowance)\b/i.test(query)) return true;
+  return /\b(?:bought|purchased|acquired|sold|signed)\b[\s\S]*\b(?:then|later|subsequently|followed by)\b[\s\S]*\b(?:paid|settled|sold|disposed|returned|modified|terminated)\b/i.test(query);
 }
 
 /** AI may identify factual events only; strict normalization blocks journals and invented schema. */
@@ -655,6 +669,7 @@ async function processAccountingQueryWithinDeadline(
       messageText: synthesis.messageText,
       displayFullAnswer: true,
       answerPath: 'AI_GROUNDED_SYNTHESIS',
+      providerStatus: 'SUCCEEDED',
       synthesisVerification: synthesis.verification,
       scenarioState: {
         ...response.scenarioState,
@@ -2092,6 +2107,7 @@ async function processAccountingQueryCore(
     );
   };
   if (journalRequested && !hasImages) {
+    const deterministicSequence = resolveEventSequence(userInput, standard);
     let aiCandidate: AccountingEventSequence | undefined;
     let aiExtractionRequired = false;
     let aiExtractionFailure: string | undefined;
@@ -2099,7 +2115,8 @@ async function processAccountingQueryCore(
       const geminiConfig = typeof providerOrApiKey === 'object' && providerOrApiKey.activeProvider === 'gemini' ? providerOrApiKey.gemini : undefined;
       const apiKey = typeof providerOrApiKey === 'string' ? providerOrApiKey : geminiConfig?.apiKey;
       aiExtractionRequired = Boolean(!irasEvidenceRequired && outputJournalRequested && apiKey?.trim() && apiKey.trim().length > 10 && /\btransaction\s*2\b/i.test(userInput));
-      if (!irasEvidenceRequired && apiKey?.trim() && apiKey.trim().length > 10) {
+      if (!irasEvidenceRequired && apiKey?.trim() && apiKey.trim().length > 10 &&
+          (aiExtractionRequired || deterministicSequence || hasCommercialGoodsSequenceCues(userInput))) {
         const extractionStarted = performance.now();
         try {
           aiCandidate = await extractEventSequenceWithGemini(
@@ -2119,7 +2136,7 @@ async function processAccountingQueryCore(
       const clarification: MissingFieldInfo = { fieldKey: 'aiEventExtraction', fieldName: 'AI event extraction', prompt: aiExtractionFailure || 'Gemini responded, but its event-fact sequence did not pass validation. Please retry or check the configured model.', whyNeeded: 'Multi-event journals are configured to require validated AI fact extraction before deterministic accounting treatment.' };
       return attachAmendmentProvenance({ messageText: `### AI Event Extraction Failed\n\n${clarification.prompt}`, scenarioState: { scenarioType: 'EVENT_SEQUENCE', rawQuery: userInput, transactionTitle: 'Pending AI event extraction', functionalCurrency: 'SGD', transactionCurrency: 'SGD', directGroups: [], isComplete: false, missingFields: [] }, providerStatus: 'FAILED' });
     }
-    const resolution = resolveEventSequence(userInput, standard, aiCandidate);
+    const resolution = aiCandidate ? resolveEventSequence(userInput, standard, aiCandidate) : deterministicSequence;
     if (resolution) {
       profiler.setQueryMode('EVENT_SEQUENCE');
       const sequenceScenario: AccountingScenarioState = {
@@ -2377,6 +2394,7 @@ async function processAccountingQueryCore(
   const tGround0 = Date.now();
   const builtGroundedContext = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
     questionUnderstanding, requestCompletenessContext, signal, onLlmUsage: profiler.recordLlmUsage,
+    journalRequested: journalRequested || outputJournalRequested, hasImages,
     fetchOptions: signal ? { signal } : undefined
   });
   throwIfRequestAborted(signal);
@@ -2494,6 +2512,21 @@ async function processAccountingQueryCore(
         {}, groundedContext, userInput, deterministicScenario, standard,
         localCoversQuestion ? 'LOCAL' : 'BLOCKED'
       ));
+    }
+    if (!accountingRequested && !journalRequested && !outputJournalRequested &&
+        groundedContext.classification.intent === 'STATUTORY_ADVISORY' &&
+        !plannedIssues.some(issue => issue.domain === 'ACCOUNTING' || issue.operation === 'PREPARE_JOURNAL') &&
+        !hasImages && !requestUserTurn?.images?.length && !isJournalDisplayRequest(userInput) &&
+        hasConfiguredProvider(providerOrApiKey)) {
+      const scaffold = renderIrasEvidenceResponse({}, groundedContext, userInput, deterministicScenario, standard, 'BLOCKED');
+      if (!(scaffold.calculation && isStandaloneOutputGstCalculationRequest(userInput)) &&
+          hasCompleteGroundedSynthesisResponseEvidence({
+            query: userInput, standard, provider: providerOrApiKey, history: relevantChatHistory,
+            response: scaffold, context: groundedContext
+          })) {
+        profiler.recordFirstVisibleResponse();
+        return attachAmendmentProvenance(scaffold);
+      }
     }
   }
 
@@ -3366,7 +3399,8 @@ export async function callGeminiAPI(
   const imageEvidenceSummary = formatImageEvidenceForAccounting(imageEvidence);
   const tGround0 = Date.now();
   const context = groundedContext || await buildGroundedReasoningContext(userInput, currentScenario, undefined, apiKey, {
-    signal, onLlmUsage: profiler.recordLlmUsage, fetchOptions: signal ? { signal } : undefined
+    signal, onLlmUsage: profiler.recordLlmUsage, hasImages: imageAttachments.length > 0,
+    fetchOptions: signal ? { signal } : undefined
   });
   if (context.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(context.sourceMapFallbackTrace);
   const systemInstruction = formatGroundedSystemPrompt(context, standard);

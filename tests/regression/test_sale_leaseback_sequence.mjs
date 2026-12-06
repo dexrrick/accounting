@@ -69,6 +69,56 @@ try {
   assert.equal(result.scenarioState.directGroups[0].lines.find(line => line.accountName === 'Gain on Sale and Leaseback')?.credit, 26539.6);
   assert.equal(result.scenarioState.directGroups[1].lines.find(line => line.accountName === 'Finance Cost — Lease Liability')?.debit, 8019.06);
 
+  const sale = 'We sold goods for SGD 850 in cash and put the proceeds in the cash till. Prepare the journal entries.';
+  const purchaseAndSettlement = 'We bought inventory on credit for SGD 1,000, then paid the supplier SGD 400 by bank transfer. Prepare the journal entries.';
+  const unlabelledSequence = 'We sourced inventory on supplier credit for SGD 1,000 before remitting SGD 400 to the supplier. Please prepare the journal entries.';
+  const settlementEvents = [
+    { type: 'purchase', description: 'Bought inventory on credit.', amount: 1000 },
+    { type: 'supplier_settlement', description: 'Paid supplier by bank transfer.', amount: 400 }
+  ];
+  const returnEvents = [
+    { type: 'purchase', description: 'Bought widgets on credit.', amount: 1000, quantity: 100, unitPrice: 10 },
+    { type: 'purchase_return', description: 'Returned defective widgets to the supplier.', quantity: 20, relatesTo: ['event-1'] }
+  ];
+  const allowanceEvents = [
+    { type: 'sale', description: 'Sold goods on credit.', amount: 1000 },
+    { type: 'credit_note', description: 'Issued a credit note for damaged goods.', amount: 100 }
+  ];
+  for (const [text, events, expectedDebits] of [
+    [sale],
+    [purchaseAndSettlement, settlementEvents, [1000, 400]],
+    [unlabelledSequence, settlementEvents, [1000, 400]],
+    ['We bought inventory on credit for SGD 1,000. We paid the supplier SGD 400 by bank transfer. Prepare the journal entries.',
+      settlementEvents, [1000, 400]],
+    ['We bought 100 widgets on credit at SGD 10 each and returned 20 defective units to the supplier. Prepare the journal entries.',
+      returnEvents, [1000, 200]],
+    ['On 5 Oct we bought inventory on credit for SGD 1,000. On 12 Oct we paid the supplier SGD 400 by bank transfer. Prepare the journal entries.',
+      settlementEvents, [1000, 400]],
+    ['On Oct 5 inventory arrived on supplier credit for SGD 1,000. On Oct 12 we wired SGD 400 to the supplier. Prepare the journal entries.',
+      settlementEvents, [1000, 400]],
+    ['We sold goods on credit for SGD 1,000 and issued a credit note for SGD 100 for damage. Prepare the journal entries.',
+      allowanceEvents, [1000, 100]],
+    ['We bought office equipment for SGD 10,000 after a trade discount of SGD 1,000. Prepare the journal entries.']
+  ]) {
+    let extractionCalls = 0;
+    globalThis.fetch = async (_url, init) => {
+      const kind = requestKind(init);
+      if (kind === 'intent') return makeResponse({ ...accountingIntent, contextualAuthorities: [],
+        primarySubject: 'sale or purchase of goods', concepts: [{ concept: 'goods transaction', role: 'PRIMARY' }] });
+      if (kind === 'events') {
+        extractionCalls += 1;
+        return makeResponse({ events });
+      }
+      return makeResponse({});
+    };
+    const response = await processAccountingQuery(text, null, 'SFRS_I', provider, provider.gemini.model,
+      [], { journal: true, statutory: false });
+    assert.equal(extractionCalls, events ? 1 : 0, text);
+    const groups = response.scenarioState.directGroups;
+    if (expectedDebits) assert.deepEqual(groups?.map(group => group.totalDebit), expectedDebits, response.messageText);
+    if (events || text === sale) assert.ok(groups?.length > 0 && groups.every(group => group.isBalanced), response.messageText);
+  }
+
   calls = 0;
   intentCalls = 0;
   eventCalls = 0;

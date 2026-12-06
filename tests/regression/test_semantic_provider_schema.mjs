@@ -202,9 +202,27 @@ for (const provider of ['synthetic-gemini-provider-key', semanticProvider]) {
   assert.equal(captured.options.jsonMode, true);
   assert.equal(captured.options.timeoutMs, SEMANTIC_QUESTION_TIMEOUT_MS);
   assert.equal(captured.options.temperature, 0);
+  assert.deepEqual(Object.keys(captured.options).sort(),
+    ['jsonMode', 'responseJsonSchema', 'temperature', 'timeoutMs']);
+  assert.ok(captured.prompt.length < 7_000, `V2 prompt stays condensed (${captured.prompt.length} characters)`);
   assert.ok(captured.prompt.includes(SEMANTIC_V2_INTERPRETATION_KEYS.join(', ')));
   assert.ok(captured.prompt.includes(SEMANTIC_DOMAIN_VALUES.join('|')));
 }
+
+const fxQuery = 'Our functional currency is SGD. We acquired USD 1,000 of Apple shares on 13/11/2099 at USD/SGD spot rate of 1.30. Prepare the journal entries.';
+const fxEvidence = {
+  acquisition: { status: 'MISSING', eventText: '', evidenceText: '' },
+  disposal: { status: 'MISSING', eventText: '', evidenceText: '' }
+};
+const nativeProviderResult = { ...valid };
+delete nativeProviderResult.requiresUserSpecificFacts;
+let fxSchema;
+await interpretSemanticQuestion(fxQuery, semanticProvider, async (prompt, _system, _provider, options) => {
+  assert.match(prompt, /FX event ownership is a separate fact assessment/);
+  fxSchema = options.responseJsonSchema;
+  return JSON.stringify({ ...nativeProviderResult, fxTransactionEvidence: fxEvidence });
+});
+assert.ok(fxSchema.properties.fxTransactionEvidence, 'the FX query retains the dedicated evidence schema');
 
 const previousFetch = globalThis.fetch;
 const requests = [];
@@ -218,9 +236,13 @@ globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const body = JSON.parse(init.body);
   requests.push({ url, body, headers: init.headers });
+  const nativeSchema = body.response_format?.json_schema?.schema;
+  const compatibleProviderText = nativeSchema ? JSON.stringify(nativeSchema.properties.fxTransactionEvidence
+    ? { ...nativeProviderResult, fxTransactionEvidence: fxEvidence }
+    : nativeProviderResult) : providerText;
   const payload = url.includes('generativelanguage.googleapis.com')
     ? { candidates: [{ content: { parts: [{ text: providerText }] } }] }
-    : { choices: [{ message: { content: providerText } }] };
+    : { choices: [{ message: { content: compatibleProviderText } }] };
   return { ok: true, status: 200, json: async () => payload };
 };
 try {
@@ -275,6 +297,38 @@ try {
   assert.equal(Object.hasOwn(requests[6].body, 'responseJsonSchema'), false, 'OpenAI payload stays unchanged');
   assert.deepEqual(requests[7].body.response_format, { type: 'json_object' });
   assert.equal(Object.hasOwn(requests[7].body, 'responseJsonSchema'), false, 'Azure OpenAI payload stays unchanged');
+
+  const query = 'Explain a general accounting recognition rule.';
+  for (const [text, wireSchema, schemaName] of [
+    [query, schema, 'semantic_question_v2'],
+    [fxQuery, fxSchema, 'semantic_question_fx_v2']
+  ]) {
+    const start = requests.length;
+    const understanding = await interpretSemanticQuestion(text, openai);
+    assert.equal(understanding.mode, 'SEMANTIC_INTERPRETATION');
+    assert.equal(requests.length - start, 1, 'native schema dispatch requires a single request');
+    assert.deepEqual(requests.at(-1).body.response_format, {
+      type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: wireSchema }
+    }, 'first-party OpenAI receives the selected schema unchanged');
+  }
+
+  for (const provider of [
+    azure,
+    { ...openai, openai: { ...openai.openai, model: 'gpt-4o-2024-05-13' } },
+    { ...openai, openai: { ...openai.openai, baseUrl: 'https://custom.example/v1' } },
+    { ...openai, activeProvider: 'groq', freeProviderKeys: { groq: 'synthetic-groq-provider-key' } },
+    { ...openai, activeProvider: 'openrouter', freeProviderKeys: { openrouter: 'synthetic-openrouter-provider-key' } }
+  ]) {
+    const understanding = await interpretSemanticQuestion(query, provider);
+    assert.equal(understanding.mode, 'SEMANTIC_INTERPRETATION', provider.activeProvider);
+    assert.deepEqual(requests.at(-1).body.response_format, { type: 'json_object' },
+      `JSON-mode compatibility for ${provider.activeProvider}: ${requests.at(-1).url}`);
+  }
+
+  await executeStructuredLlmCall('non-JSON OpenAI prompt', 'system', openai, {
+    jsonMode: false, responseJsonSchema: schema, openAiStrictSchemaName: 'semantic_question_v2'
+  });
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'response_format'), false);
 } finally {
   globalThis.fetch = previousFetch;
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   extractExplicitTransactionDate,
   hasNamedIndividualPayrollRecipient,
@@ -24,6 +25,7 @@ import { resolveFactAmendment } from '../../src/services/factAmendmentService.ts
 import { defaultTransactionUnderstandingService } from '../../src/services/transactionUnderstandingService.ts';
 import { extractObligationReference } from '../../src/services/obligationIdentity.ts';
 import { hasMonetaryEvidence } from '../../src/verification/journalIntegrity.ts';
+import { defaultSourceCache } from '../../src/retrieval/sourceCache.ts';
 
 console.log('=== RUNNING PHASE 1 BOOKKEEPING STABILITY & MULTI-TURN CONTEXT SUITE ===\n');
 
@@ -2947,15 +2949,37 @@ async function withMockedFetch(handler, fn) {
   assert.equal(explicitMixedFalse.deterministicJournalScenario, undefined, 'R7-Bonus (journal:false): explicit opt-out omits deterministicJournalScenario');
 
   const statutoryOnlySettlement = 'We settled the remaining supplier payable balance by bank transfer. Is input GST claimable?';
+  const inputTaxUrl = 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax';
+  const inputTaxPage = readFileSync(new URL('../fixtures/statutoryKnowledge20261027b/iras-mas-input-tax-native.html', import.meta.url), 'utf8');
+  const inputTaxSubject = 'conditions for claiming input GST on a supplier purchase';
   let governedProviderCalls = 0;
   let synthesisCalls = 0;
+  let officialPageCalls = 0;
   let statutorySynthesisPacket;
+  defaultSourceCache.clear();
   const statutoryOnlyResult = await withMockedFetch(async (url, init) => {
+    if (String(url) === inputTaxUrl) {
+      officialPageCalls++;
+      return new Response(inputTaxPage, { headers: { 'content-type': 'text/html' } });
+    }
+    if (/^https:\/\/www\.iras\.gov\.sg\/.*sitemap/i.test(String(url))) {
+      return new Response(`<urlset><url><loc>${inputTaxUrl}</loc></url></urlset>`, { headers: { 'content-type': 'application/xml' } });
+    }
     if (!String(url).startsWith('https://api.openai.com/')) return new Response('offline', { status: 503 });
     const request = JSON.parse(init.body);
     const system = request.messages[0].content;
     let payload = {};
-    if (system.includes('[IRAS_EVIDENCE_BOUND_ANSWER]')) {
+    if (request.messages.at(-1).content.includes('Interpret this question:')) {
+      payload = {
+        schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: ['IRAS'], contextualAuthorities: [],
+        domain: 'IRAS_GST', population: 'COMPANY', primarySubject: inputTaxSubject,
+        concepts: [{ concept: inputTaxSubject, role: 'PRIMARY' }], requestedOperation: 'CHECK_ELIGIBILITY',
+        factsExplicitlyProvided: [], requiresUserSpecificFacts: true, confidence: 0.99,
+        issues: [{ subject: inputTaxSubject, domain: 'IRAS_GST', population: 'COMPANY', operation: 'CHECK_ELIGIBILITY',
+          governingAuthorities: ['IRAS'], contextualAuthorities: [], mappedTopicIds: ['iras-gst-input-tax'],
+          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.99 }]
+      };
+    } else if (system.includes('[IRAS_EVIDENCE_BOUND_ANSWER]')) {
       governedProviderCalls++;
       payload = {
         taxClaims: [],
@@ -2969,7 +2993,12 @@ async function withMockedFetch(handler, fn) {
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }), { status: 200 });
   }, () => processAccountingQuery(statutoryOnlySettlement, committedPurchaseR2, 'SFRS_I', mockedOpenAiProvider,
     undefined, [], { journal: false, statutory: true }));
-  assert.equal(governedProviderCalls, 1);
+  defaultSourceCache.clear();
+  assert.ok(officialPageCalls > 0, 'the settlement test retrieves the official input-tax fixture');
+  assert.ok(statutoryOnlyResult.evidenceQuality?.eligibleRecords.some(record => record.provenance === 'LIVE_EXTERNAL' &&
+    record.officialSourceUrl === inputTaxUrl && record.sourceText.includes('\n\n')),
+  JSON.stringify(statutoryOnlyResult.evidenceQuality?.eligibleRecords.map(record => [record.id, record.sourceText.slice(0, 500)])));
+  assert.equal(governedProviderCalls, 1, 'incomplete quote coverage exercises the provider journal-stripping boundary');
   assert.equal(synthesisCalls, 1);
   assert.ok(statutorySynthesisPacket.evidencePassages.length > 0);
   assert.ok(!statutorySynthesisPacket.trustedDeterministicOutputs.some(output => output.kind === 'VALIDATED_JOURNAL'));

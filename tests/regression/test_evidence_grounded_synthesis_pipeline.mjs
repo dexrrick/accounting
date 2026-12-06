@@ -7,6 +7,7 @@ import { ComplianceRationale } from '../../src/components/ComplianceRationale.ts
 import { InputHandlerPanel } from '../../src/components/InputHandlerPanel.tsx';
 import { JournalTable } from '../../src/components/JournalTable.tsx';
 import { createGroundedSynthesisFailureResponse, hasUnverifiedStatutoryClaim, processAccountingQuery } from '../../src/services/geminiService.ts';
+import { hasCompleteGroundedSynthesisResponseEvidence } from '../../src/services/evidenceGroundedSynthesis.ts';
 import { postProcessAIResponse } from '../../src/services/groundingContextBuilder.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
 import { defaultSourceCache } from '../../src/retrieval/sourceCache.ts';
@@ -100,6 +101,10 @@ globalThis.fetch = async (input, init) => {
     if (phase2Case && user.includes('Interpret this question:')) {
       providerStages.push('existing-pipeline');
       return modelReply(phase2Case.interpretation);
+    }
+    if (phase2Case && system.includes('[IRAS_EVIDENCE_BOUND_ANSWER]')) {
+      providerStages.push('quote-selection');
+      return modelReply({ taxClaims: [] });
     }
     if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
       try {
@@ -216,7 +221,7 @@ function officialFixturePage(title, publisher, text, nonce = '') {
   return `<!doctype html><html lang="en"><head><title>${title} | ${publisher}</title><meta name="site_name" content="${publisher}"><meta name="capture-run" content="${nonce}"></head><body><main><h1>${title}</h1><article>${paragraphs}</article><footer>${publisher}</footer></main></body></html>`;
 }
 
-async function runPhase2ApplicationCase(testCase, queryText, history = []) {
+async function runPhase2ApplicationCase(testCase, queryText, history = [], outputPreference) {
   mockFailure = undefined;
   defaultSourceCache.clear();
   providerStages.length = 0;
@@ -224,7 +229,7 @@ async function runPhase2ApplicationCase(testCase, queryText, history = []) {
   phase2Case = testCase;
   let authorityWorkstreams;
   try {
-    const result = await processAccountingQuery(queryText, null, 'SFRS_I', provider, 'unused', history, undefined, {
+    const result = await processAccountingQuery(queryText, null, 'SFRS_I', provider, 'unused', history, outputPreference, {
       onAuthorityWorkstreams: value => { authorityWorkstreams = value; }
     });
     if (mockFailure) throw mockFailure;
@@ -848,6 +853,84 @@ try {
   accountingOnlyStatutoryClaimMode = false;
   accountingOnlyStatutoryClaimText = '';
   accountingOnlyMode = false;
+
+  const residencyQuery = 'For Singapore corporate income tax, is incorporation in Singapore alone enough to make a company tax resident? Explain the general control-and-management test using IRAS guidance. Do not calculate tax or create journal entries.';
+  const residencySubject = 'company tax residency determination';
+  const residencyUrl = 'https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/tax-residency-of-a-company-certificate-of-residence';
+  const residencyParagraphs = [
+    'Your company is a tax resident of Singapore when its control and management is exercised in Singapore.',
+    'Generally, a company is considered a Singapore tax resident for a particular Year of Assessment (YA) if the control and management of its business was exercised in Singapore in the preceding calendar year.',
+    'The place of incorporation of a company is not necessarily indicative of the tax residency of a company.'
+  ];
+  const residencyInterpretation = makePhase2Interpretation({
+    domain: 'IRAS_INCOME_TAX', population: 'COMPANY', authorities: ['IRAS'], subject: residencySubject, operation: 'EXPLAIN_RULE',
+    issues: [{ subject: residencySubject, domain: 'IRAS_INCOME_TAX', population: 'COMPANY', governingAuthorities: ['IRAS'],
+      operation: 'EXPLAIN_RULE', mappedTopicIds: ['iras-corporate-tax-residency'] }]
+  });
+  const residencyCase = {
+    interpretation: residencyInterpretation,
+    pages: new Map([[residencyUrl, officialFixturePage('Tax Residency of a Company/ Certificate of Residence',
+      'Inland Revenue Authority of Singapore', residencyParagraphs.join('\n\n'))]]),
+    generate: packet => {
+      const paragraphs = packet.evidencePassages.filter(passage => /^LIVE_TOPIC_iras-corporate-tax-residency_/.test(passage.sourceRecordId));
+      assert.equal(new Set(paragraphs.map(passage => passage.sourceRecordId)).size, 1);
+      assert.deepEqual(paragraphs.map(passage => passage.completeAdmittedPassage), residencyParagraphs);
+      return [{ id: 'control-and-management', kind: 'RULE',
+        text: 'IRAS states that your company is a tax resident of Singapore when its control and management is exercised in Singapore.',
+        supportIds: [paragraphs[0].id], factRefs: [], issueId: paragraphs[0].issueId }];
+    },
+    verify: packet => {
+      assert.equal(packet.claims.length, 1);
+      assert.equal(packet.claims[0].citedPassages[0].completeAdmittedPassage, residencyParagraphs[0]);
+      return { verdicts: [{ claimId: 'control-and-management', support: 'SUPPORTED', claimType: 'RULE' }] };
+    }
+  };
+  const residencyHistory = [{ id: 'residency', sender: 'user', text: residencyQuery }];
+  const advisoryOnly = { journal: false, statutory: true };
+  const coveredResidency = await runPhase2ApplicationCase(residencyCase, residencyQuery, residencyHistory, advisoryOnly);
+  assert.deepEqual(coveredResidency.stages, ['existing-pipeline', 'synthesis', 'support-check'],
+    'full quote coverage skips the intermediate IRAS selection and preserves claim verification');
+  assert.equal(coveredResidency.result.evidenceQuality?.status, 'RETRIEVED_SUFFICIENT');
+  assert.equal(coveredResidency.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
+  assert.equal(coveredResidency.result.providerStatus, 'SUCCEEDED');
+  assert.ok(coveredResidency.result.scenarioState.officialAnswerLinks.some(link => link.url === residencyUrl));
+  assert.deepEqual(coveredResidency.result.scenarioState.directGroups, []);
+
+  const incompleteParagraphs = [...residencyParagraphs];
+  incompleteParagraphs[0] += ' Not every company incorporated in Singapore qualifies.';
+  const incompleteResidency = await runPhase2ApplicationCase({
+    ...residencyCase,
+    pages: new Map([[residencyUrl, officialFixturePage('Tax Residency of a Company/ Certificate of Residence',
+      'Inland Revenue Authority of Singapore', [incompleteParagraphs[0], 'No', ...incompleteParagraphs.slice(1)].join('\n\n'))]]),
+    generate: packet => {
+      const paragraphs = packet.evidencePassages.filter(passage => /^LIVE_TOPIC_iras-corporate-tax-residency_/.test(passage.sourceRecordId));
+      assert.deepEqual(paragraphs.map(passage => passage.completeAdmittedPassage), incompleteParagraphs);
+      return [];
+    }
+  }, residencyQuery, residencyHistory, advisoryOnly);
+  assert.ok(incompleteResidency.result.evidenceQuality?.eligibleRecords.some(record => record.sourceText.split('\n\n').includes('No')),
+    'the short block is retained in the admitted source');
+  assert.deepEqual(incompleteResidency.stages, ['existing-pipeline', 'quote-selection', 'synthesis'],
+    'the omitted No block requires quote selection even when a selected paragraph contains Not');
+
+  const residencyRecord = coveredResidency.result.evidenceQuality.eligibleRecords[0];
+  const rule = 'Expenses on motor cars are generally blocked.';
+  const qualification = 'However, an exception may apply.';
+  const listBlocks = ['The records to keep are:', '(a) Tax invoices.', '(b) Import permits.'];
+  const hasCoverage = (sourceBlocks, quotes) => hasCompleteGroundedSynthesisResponseEvidence({
+    query: residencyQuery, standard: 'SFRS_I', provider, history: [],
+    response: {
+      scenarioState: coveredResidency.result.scenarioState,
+      evidenceQuality: { eligibleRecords: [{ ...residencyRecord, sourceText: sourceBlocks.join('\n\n') }] },
+      claimVerification: { accepted: quotes.map(quote => ({
+        recordId: residencyRecord.id, quote, text: quote, supportKind: 'EXACT_SOURCE_QUOTE'
+      })), rejected: [] }
+    }
+  });
+  assert.equal(hasCoverage(['motor car', rule], [rule]), false);
+  assert.equal(hasCoverage([rule, qualification, ...listBlocks], [
+    `${rule} ${qualification}`, listBlocks.join('\n\n')
+  ]), true, 'space-joined qualifications and blank-line-joined lists cover their complete source blocks');
 
   const motorCarQuery = 'Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.';
   const motorCarList = readFileSync(new URL('../fixtures/iras-motor-car-qualified-list.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n').trim();

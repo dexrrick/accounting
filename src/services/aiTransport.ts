@@ -13,6 +13,11 @@ import { emitLlmUsage, readLlmUsage, type LlmUsageCallback } from './aiUsage';
 
 export const MAX_STRUCTURED_LLM_INPUT_CHARS = 100_000;
 const MAX_GEMINI_ERROR_BODY_BYTES = 8_192;
+const FIRST_PARTY_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const OPENAI_STRICT_SCHEMA_MODELS = new Set([
+  'gpt-4o', 'gpt-4o-2024-08-06', 'gpt-4o-2024-11-20',
+  'gpt-4o-mini', 'gpt-4o-mini-2024-07-18'
+]);
 
 const GEMINI_ERROR_STATUSES = new Set<string>([
   'ABORTED',
@@ -147,8 +152,10 @@ export interface StructuredLlmOptions {
   onUsage?: LlmUsageCallback;
   jsonMode?: boolean;
   model?: string;
-  /** Optional JSON Schema constraint supported by Gemini structured output. Other providers ignore it. */
+  /** Optional JSON Schema constraint for Gemini or an opted-in first-party OpenAI request. */
   responseJsonSchema?: Readonly<Record<string, unknown>>;
+  /** Opt in only with a schema that satisfies OpenAI's strict Structured Outputs subset. */
+  openAiStrictSchemaName?: string;
   timeoutMs?: number;
   temperature?: number;
   /** Opts Gemini calls into at most two total attempts for transient HTTP failures and attempt timeouts. */
@@ -368,9 +375,18 @@ async function executeStructuredLlmCallOnce(
         if (!compatible.apiKey) {
           throw new Error(`${compatible.label} API key is not configured.`);
         }
-        const baseUrl = compatible.baseUrl?.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1';
+        const baseUrl = compatible.baseUrl?.trim().replace(/\/+$/, '') || FIRST_PARTY_OPENAI_BASE_URL;
         const model = (compatible.id === 'openai' ? options.model : undefined) || compatible.model || 'gpt-4o';
         const url = `${baseUrl}/chat/completions`;
+        const supportsNativeSchema = compatible.id === 'openai' && baseUrl === FIRST_PARTY_OPENAI_BASE_URL &&
+          OPENAI_STRICT_SCHEMA_MODELS.has(model);
+        const { openAiStrictSchemaName: schemaName, responseJsonSchema: schema } = options;
+        const responseFormat = options.jsonMode === false ? undefined : supportsNativeSchema && schemaName && schema
+          ? {
+            type: 'json_schema',
+            json_schema: { name: schemaName, strict: true, schema }
+          }
+          : { type: 'json_object' };
 
         const res = await fetch(url, {
           method: 'POST',
@@ -384,7 +400,7 @@ async function executeStructuredLlmCallOnce(
               { role: 'system', content: systemInstruction },
               { role: 'user', content: prompt }
             ],
-            response_format: options.jsonMode !== false ? { type: 'json_object' } : undefined,
+            response_format: responseFormat,
             temperature: options.temperature ?? 0.1,
             ...getOpenAICompatibleRouting(compatible.id)
           }),
