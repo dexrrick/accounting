@@ -422,6 +422,8 @@ export interface OfficialDomainSearchAdapter {
 
 export interface MappedFallbackOptions {
   onLlmUsage?: LlmStageUsageCallback;
+  journalRequested?: boolean;
+  hasImages?: boolean;
   webRetriever?: ControlledWebRetriever;
   fetchOptions?: Omit<ControlledFetchOptions, 'topicValidation'>;
   discoveryAdapter?: OfficialSourceDiscoveryAdapter;
@@ -3105,11 +3107,22 @@ export async function buildGroundedReasoningContext(
     !hasContextualPriorReference);
   const relevantScenario = ignorePriorAccountingContext ? null : currentScenario;
   const conversationContext = extractAccountingContext(relevantScenario);
+  const interpretation = questionUnderstanding.interpretation;
+  const pureStatutoryAdvisory = classification.intent === 'STATUTORY_ADVISORY' &&
+    classification.primaryDomain !== 'GENERAL' && classification.regulatoryAnalysisRequired &&
+    !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
+    !retrievalOptions.journalRequested && !retrievalOptions.hasImages &&
+    (!relevantScenario || relevantScenario.scenarioType === 'AUTHORITY_ADVISORY') &&
+    interpretation?.domain !== 'UNKNOWN' && interpretation?.domain !== 'ACCOUNTING' &&
+    !interpretation?.issues?.some(issue => issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN' ||
+      issue.operation === 'PREPARE_JOURNAL') &&
+    classification.authorities.some(authority => ['CPF', 'MOM', 'ACRA', 'MAS'].includes(authority));
+  const imageOnly = retrievalOptions.hasImages && !userInput.trim();
   const semanticUnderstanding = await defaultTransactionUnderstandingService.understandTransaction(
     userInput,
     relevantScenario?.functionalCurrency || 'SGD',
     'SG',
-    irasPolicy ? undefined : providerOrApiKey,
+    irasPolicy || pureStatutoryAdvisory || imageOnly ? undefined : providerOrApiKey,
     conversationContext,
     retrievalOptions.signal,
     onLlmUsage && (usage => onLlmUsage('transaction_understanding', usage))

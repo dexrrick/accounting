@@ -73,6 +73,33 @@ try {
 }
 
 try {
+  const provider = { activeProvider: 'gemini', gemini: { apiKey: 'test-key-long-enough', model: 'gemini-3.5-flash-lite' } };
+  for (const text of ['', 'The attached equipment invoice was paid SGD 1,200 by bank transfer.']) {
+    const stages = [];
+    globalThis.fetch = async (_url, init) => {
+      const prompt = JSON.parse(init.body).contents?.at(-1)?.parts?.[0]?.text || '';
+      if (prompt.startsWith('Extract only visible document evidence')) {
+        stages.push('image_extraction');
+        return Response.json(candidate(invoiceVisionResponse));
+      }
+      if (prompt.includes('Analyze the following commercial query and extract structured economic facts:')) {
+        stages.push('transaction_understanding');
+        return Response.json(candidate({}));
+      }
+      if (prompt.includes('Interpret this question:')) return Response.json(candidate({}));
+      return new Response(`data: ${JSON.stringify(candidate({}))}\n\n`);
+    };
+    const response = await processAccountingQuery(text, null, 'SFRS_I', provider, undefined,
+      [{ id: 'attached', sender: 'user', text, images: [image] }]);
+    assert.equal(stages.includes('transaction_understanding'), Boolean(text), 'text inference is only useful with user text');
+    assert.ok(stages.includes('image_extraction'));
+    assert.equal(response.scenarioState.imageEvidence?.[0]?.imageId, image.id);
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+try {
   for (const status of [400, 401, 403, 404, 413, 429, 500, 502, 503, 504]) {
     const calls = [];
     globalThis.fetch = async input => {

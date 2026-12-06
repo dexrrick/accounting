@@ -787,6 +787,45 @@ function requestedIssues(input: GroundedSynthesisInput): RequestedIssue[] {
   return [...issues.values()];
 }
 
+function buildResponseClaimEvidence(input: GroundedSynthesisInput, issueList: RequestedIssue[]) {
+  let derived = {
+    calculation: input.response.calculation,
+    applicationConclusions: input.response.applicationConclusions
+  };
+  let claims = input.response.claimVerification?.accepted || [];
+  if (!claims.length && input.context?.evidenceQuality) {
+    const evidenceQualityFallback = buildEvidenceQualityOnlyClaims(input);
+    claims = evidenceQualityFallback.claims;
+    derived = {
+      calculation: derived.calculation || evidenceQualityFallback.calculation,
+      applicationConclusions: derived.applicationConclusions || evidenceQualityFallback.applicationConclusions
+    };
+  }
+  const records = input.response.evidenceQuality?.eligibleRecords?.length
+    ? input.response.evidenceQuality.eligibleRecords
+    : input.context?.evidenceQuality?.eligibleRecords || [];
+  return {
+    derived,
+    claimPassages: buildClaimVerificationPassages(
+      claims, records, input.response.evidenceQuality?.targetDate || input.context?.evidenceQuality?.targetDate,
+      input.context?.authorityIssue, issueList
+    )
+  };
+}
+
+/** Only bypass quote selection when the scaffold already carries the complete source material. */
+export function hasCompleteGroundedSynthesisResponseEvidence(input: GroundedSynthesisInput): boolean {
+  const records = input.response.evidenceQuality?.eligibleRecords;
+  if (!input.query.trim() || !hasConfiguredProvider(input.provider) || !records?.length) return false;
+  const { claimPassages } = buildResponseClaimEvidence(input, requestedIssues(input));
+  return isRelevantEvidence(claimPassages) && records.every(record => {
+    const quotes = claimPassages.filter(passage => passage.sourceRecordId === record.id)
+      .map(passage => normalizeEvidenceText(passage.verifiedQuote));
+    return quotes.length > 0 && splitEvidenceTextBlocks(record.sourceText).every(block =>
+      quotes.some(quote => quote.includes(normalizeEvidenceText(block))));
+  });
+}
+
 function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConversation): {
   passages: EvidencePassage[];
   facts: PacketFact[];
@@ -809,27 +848,8 @@ function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConver
   const workstreamPassages = input.workstreams
     ? buildWorkstreamPassages(input.workstreams, input.query, targetDate)
     : { verifiedPassages: [], admittedDocumentPassages: [] };
-  let derived = {
-    calculation: input.response.calculation,
-    applicationConclusions: input.response.applicationConclusions
-  };
-  let claims = input.response.claimVerification?.accepted || [];
-  if (!claims.length && input.context?.evidenceQuality) {
-    const evidenceQualityFallback = buildEvidenceQualityOnlyClaims(input);
-    claims = evidenceQualityFallback.claims;
-    derived = {
-      calculation: derived.calculation || evidenceQualityFallback.calculation,
-      applicationConclusions: derived.applicationConclusions || evidenceQualityFallback.applicationConclusions
-    };
-  }
-  const records = input.response.evidenceQuality?.eligibleRecords?.length
-    ? input.response.evidenceQuality.eligibleRecords
-    : input.context?.evidenceQuality?.eligibleRecords || [];
   const issueList = requestedIssues(input);
-  const claimPassages = buildClaimVerificationPassages(
-    claims, records, input.response.evidenceQuality?.targetDate || input.context?.evidenceQuality?.targetDate,
-    input.context?.authorityIssue, issueList
-  );
+  const { derived, claimPassages } = buildResponseClaimEvidence(input, issueList);
   const passages = mergePassages(
     workstreamPassages.verifiedPassages, claimPassages, workstreamPassages.admittedDocumentPassages
   );

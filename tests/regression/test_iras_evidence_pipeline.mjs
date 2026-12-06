@@ -9,6 +9,7 @@ import { evaluateEvidenceQuality } from '../../src/retrieval/evidenceQualityGate
 import { formatGroundedSystemPrompt, postProcessAIResponse, buildGroundedReasoningContext } from '../../src/services/groundingContextBuilder.ts';
 import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from '../../src/services/irasEvidencePolicy.ts';
 import { verifyEvidenceClaims } from '../../src/verification/claimEvidenceVerifier.ts';
+import { defaultSourceCache } from '../../src/retrieval/sourceCache.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { IRAS_SOURCE_MAP_DEFINITIONS } from '../../src/standards/coverageRegistry.ts';
@@ -270,11 +271,11 @@ const ir8aDeadline = 'Employers specified under paragraph 4 of the gazette must 
 const pageHtml = (title, paragraphs) => `<html><head><title>IRAS | ${title}</title></head><body><main><h1>IRAS | ${title}</h1>${paragraphs.map(text => `<p>${text}</p>`).join('')}</main></body></html>`;
 let ir21SourceRecordId = '';
 let ir21GroundedContext;
+const ir21ProviderStages = [];
 
-// A provider HTTP 200 with no Gemini candidate is a provider failure, not an
-// evidence failure. The application shows only bounded, verified source
-// paragraphs and keeps the missing IR21 facts visible.
-globalThis.fetch = async input => {
+// The full page can supply quotes beyond the evidence-only rendering, and
+// incomplete provider quotes must still be rejected by the existing verifier.
+globalThis.fetch = async (input, init) => {
   const url = String(input);
   if (url === ir21Map.canonicalSourceUrl) {
   const ir21Html = `<html><head><title>IRAS | ${ir21Map.pageTitle}</title></head><body><main>
@@ -285,9 +286,16 @@ globalThis.fetch = async input => {
     return new Response(ir21Html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
   }
   if (url.includes('streamGenerateContent')) {
+    ir21ProviderStages.push('accounting_response');
     const incompleteClaim = { text: ir21IncompleteListClaim, quote: ir21IncompleteListClaim, recordId: ir21SourceRecordId, kind: 'RULE' };
     const event = { candidates: [{ content: { parts: [{ text: JSON.stringify({ taxClaims: [incompleteClaim] }) }] } }] };
     return new Response(`data: ${JSON.stringify(event)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }
+  if (url.includes(':generateContent')) {
+    const system = JSON.parse(init.body).systemInstruction?.parts?.[0]?.text || '';
+    const synthesis = system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS');
+    ir21ProviderStages.push(synthesis ? 'grounded_synthesis' : 'question_understanding');
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(synthesis ? { claims: [] } : {}) }] } }] });
   }
   throw new Error(`Unexpected provider or source request: ${url}`);
 };
@@ -299,6 +307,7 @@ try {
     ir21GroundedContext = ctx;
     ir21SourceRecordId = ctx.evidenceQuality.eligibleRecords.find(record => record.provenance === 'LIVE_EXTERNAL').id;
   } });
+  assert.deepEqual(ir21ProviderStages, ['question_understanding', 'accounting_response', 'grounded_synthesis']);
   assert.equal(ir21Fallback.providerStatus, 'SUCCEEDED');
   assert.equal(ir21Fallback.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
   assert.equal(ir21Fallback.advisoryFailureStatus, 'OTHER');
@@ -321,6 +330,38 @@ try {
   assert.doesNotMatch(ir21Fallback.messageText, /IR21 is always required/i);
 
   const ir21LiveRecord = ir21GroundedContext.evidenceQuality.eligibleRecords.find(record => record.id === ir21SourceRecordId);
+  const limitedStages = [];
+  defaultSourceCache.clear();
+  const limitedQuery = 'Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.';
+  const limitedUnderstanding = {
+    schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: ['IRAS'], contextualAuthorities: [],
+    domain: 'IRAS_GST', population: 'COMPANY', primarySubject: 'input GST recovery on private motor car',
+    concepts: [{ concept: 'input GST recovery', role: 'PRIMARY' }, { concept: 'private motor car', role: 'RELATED' }],
+    requestedOperation: 'DETERMINE_TREATMENT', factsExplicitlyProvided: ['GST-registered Singapore company'], confidence: 0.9,
+    issues: [{ subject: 'input GST recovery on private motor car', population: 'COMPANY', domain: 'IRAS_GST',
+      governingAuthorities: ['IRAS'], contextualAuthorities: [], operation: 'DETERMINE_TREATMENT',
+      mappedTopicIds: [], evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.9 }]
+  };
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.includes('generativelanguage.googleapis.com')) return new Response('', { status: 404 });
+    const synthesis = JSON.parse(init.body).systemInstruction?.parts?.[0]?.text.startsWith('EVIDENCE_GROUNDED_SYNTHESIS');
+    const stage = synthesis ? 'grounded_synthesis' : url.includes('streamGenerateContent') ? 'accounting_response' : 'question_understanding';
+    limitedStages.push(stage);
+    const text = JSON.stringify(stage === 'question_understanding' ? limitedUnderstanding : { claims: [] });
+    const reply = { candidates: [{ content: { parts: [{ text }] } }] };
+    return stage === 'accounting_response' ? new Response(`data: ${JSON.stringify(reply)}\n\n`) : Response.json(reply);
+  };
+  const limited = await processAccountingQuery(limitedQuery, null, 'SFRS_I', {
+    activeProvider: 'gemini', gemini: { apiKey: 'test-placeholder-key', model: 'gemini-3.5-flash-lite' }
+  }, undefined, [], { journal: false, statutory: true });
+  assert.equal(limited.evidenceQuality.status, 'LIMITED');
+  assert.deepEqual(limitedStages, ['question_understanding', 'grounded_synthesis']);
+  assert.equal(limited.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
+  assert.deepEqual(new Set(limited.claimVerification.accepted.map(claim => claim.recordId)),
+    new Set(limited.evidenceQuality.eligibleRecords.map(record => record.id)));
+  assert.deepEqual(limited.scenarioState.directGroups, []);
+  defaultSourceCache.clear();
 
   const residencyQuery = 'For Singapore corporate income tax, is incorporation in Singapore alone enough to make a company tax resident? Explain the general control-and-management test using IRAS guidance. Do not calculate tax or create journal entries.';
   const reliefQuery = 'Under IRAS rules, can cash top-ups to my own CPF Special Account or Retirement Account qualify for tax relief? Explain the general eligibility conditions and relief limits using official IRAS guidance. This is a general rules question; do not calculate my personal tax or create journal entries.';

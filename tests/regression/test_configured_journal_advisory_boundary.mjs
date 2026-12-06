@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { assembleDeterministicResponse } from '../../src/engine/responseAssembler.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { buildGroundedReasoningContext } from '../../src/services/groundingContextBuilder.ts';
 import { interpretSemanticQuestion, validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { getDisplayableUncommittedJournalGroups, updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
 import { extractAccountingContext } from '../../src/services/conversationAccountingState.ts';
@@ -957,6 +958,31 @@ try {
     const committedLease = updateCommittedJournalScenario(null, leaseCandidate, 'SFRS_I', false, { rawQuery: completeLease });
     assert.equal(committedLease?.directGroups.length, 3);
     assert.ok(committedLease.directGroups.every(group => group.authorityStatus === 'DETERMINISTIC'));
+  }
+  const cpfQuestion = 'What is the CPF Ordinary Wage ceiling in Singapore?';
+  const cpfIssue = {
+    ...phase3Question.issues[0], subject: 'CPF Ordinary Wage ceiling', domain: 'CPF_PAYROLL',
+    population: 'EMPLOYEE', operation: 'EXPLAIN_RULE', governingAuthorities: ['CPF'],
+    mappedTopicIds: ['cpf-ordinary-wages'], evidenceRequirement: 'AUTHORITATIVE_SOURCE'
+  };
+  scriptedRent = { question: {
+    ...phase3Question, domain: cpfIssue.domain, population: cpfIssue.population, authorityCandidates: ['CPF'],
+    primarySubject: cpfIssue.subject, concepts: [{ concept: cpfIssue.subject, role: 'PRIMARY' }],
+    requestedOperation: cpfIssue.operation, factsExplicitlyProvided: [], issues: [cpfIssue]
+  } };
+  for (const [scenario, journalRequested, hasImages, expectedCalls] of [
+    [null, false, false, 1],
+    [null, true, false, 2],
+    [null, false, true, 2],
+    [phase3PendingRent, false, false, 2]
+  ]) {
+    const start = providerRequests.length;
+    const context = await buildGroundedReasoningContext(cpfQuestion, scenario, undefined, provider, {
+      localOnly: true, journalRequested, hasImages
+    });
+    assert.equal(context.classification.intent, 'STATUTORY_ADVISORY');
+    assert.equal(context.classification.primaryDomain, 'PAYROLL');
+    assert.equal(providerRequests.length - start, expectedCalls, 'only pure statutory grounding skips transaction inference');
   }
   scriptedRent = undefined;
 

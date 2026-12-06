@@ -670,7 +670,7 @@ const capturedFxAcquisition = await runMockFxSemanticQuery(capturedFxAcquisition
   outputPreference: { journal: true, statutory: false }
 });
 assert.equal(capturedFxAcquisition.semanticCalls, 1);
-assert.equal(capturedFxAcquisition.eventExtractionCalls, 1);
+assert.equal(capturedFxAcquisition.eventExtractionCalls, 0, 'A single acquisition needs no multi-event extraction.');
 assert.notEqual(capturedFxAcquisition.response.providerStatus, 'FAILED',
   'the app must not treat the valid deterministic journal response as a provider failure');
 assert.equal(capturedFxAcquisition.response.advisoryFailureStatus, undefined,
@@ -804,7 +804,7 @@ const budgetScopeQuery = 'Our functional currency is SGD. This is a budget illus
 const closingEvidence = 'The acquisition USD/SGD spot rate is 1.28.';
 const aiGuidedConfirmation = await runMockFxSemanticQuery(budgetScopeQuery, closingEvidence);
 assert.equal(aiGuidedConfirmation.semanticCalls, 1, 'FX ownership uses the existing semantic interpretation call once.');
-assert.equal(aiGuidedConfirmation.eventExtractionCalls, 1, 'The existing journal event extractor remains a separate unchanged call.');
+assert.equal(aiGuidedConfirmation.eventExtractionCalls, 0, 'The FX evidence assessment is sufficient for one acquisition.');
 assert.ok(aiGuidedConfirmation.requestBody.generationConfig.responseFormat.text.schema.required.includes('fxTransactionEvidence'));
 assert.match(aiGuidedConfirmation.requestBody.contents[0].parts[0].text, /FX event ownership/i);
 assert.equal(aiGuidedConfirmation.response.scenarioState.isComplete, false,

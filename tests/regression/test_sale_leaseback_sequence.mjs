@@ -69,6 +69,31 @@ try {
   assert.equal(result.scenarioState.directGroups[0].lines.find(line => line.accountName === 'Gain on Sale and Leaseback')?.credit, 26539.6);
   assert.equal(result.scenarioState.directGroups[1].lines.find(line => line.accountName === 'Finance Cost — Lease Liability')?.debit, 8019.06);
 
+  const sale = 'We sold goods for SGD 850 in cash and put the proceeds in the cash till. Prepare the journal entries.';
+  const purchaseAndSettlement = 'We bought inventory on credit for SGD 1,000, then paid the supplier SGD 400 by bank transfer. Prepare the journal entries.';
+  const unlabelledSequence = 'We sourced inventory on supplier credit for SGD 1,000 before remitting SGD 400 to the supplier. Please prepare the journal entries.';
+  for (const [text, expectedEventCalls] of [[sale, 0], [purchaseAndSettlement, 1], [unlabelledSequence, 1]]) {
+    let extractionCalls = 0;
+    globalThis.fetch = async (_url, init) => {
+      const kind = requestKind(init);
+      if (kind === 'intent') return makeResponse({ ...accountingIntent, contextualAuthorities: [],
+        primarySubject: 'sale or purchase of goods', concepts: [{ concept: 'goods transaction', role: 'PRIMARY' }] });
+      if (kind === 'events') {
+        extractionCalls += 1;
+        return makeResponse({ events: [
+          { type: 'purchase', description: 'Bought inventory on credit.', amount: 1000 },
+          { type: 'supplier_settlement', description: 'Paid supplier by bank transfer.', amount: 400 }
+        ] });
+      }
+      return makeResponse({});
+    };
+    const response = await processAccountingQuery(text, null, 'SFRS_I', provider, provider.gemini.model,
+      [], { journal: true, statutory: false });
+    assert.equal(extractionCalls, expectedEventCalls, text);
+    assert.ok(response.scenarioState.directGroups?.length > 0, response.messageText);
+    assert.ok(response.scenarioState.directGroups.every(group => group.isBalanced), text);
+  }
+
   calls = 0;
   intentCalls = 0;
   eventCalls = 0;
