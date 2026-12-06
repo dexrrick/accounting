@@ -933,7 +933,9 @@ const supportedRule = quote;
       { claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE' },
       { claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE' }
     ] },
-    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'MAYBE' }] }
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'MAYBE' }] },
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED|UNSUPPORTED', claimType: 'RULE' }] },
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE|CONDITIONAL_APPLICATION|DEFINITIVE_APPLICATION' }] }
   ];
   for (const malformed of malformedVerdicts) {
     const scripted = scriptedCall(() => ({ claims: [exactRule, deceptiveLimitation] }), () => malformed);
@@ -951,6 +953,17 @@ const supportedRule = quote;
   assert.ok(result);
   assert.ok(!result.messageText.includes(deceptiveLimitation.text), 'support-check provider failures withhold selected claims');
   assert.ok(result.messageText.includes(supportedRule));
+
+  const [generation, verification] = failedReview.calls;
+  const claimExample = JSON.parse(generation.system.match(/\{"claims":.*\}/)[0]).claims[0];
+  const verdictExample = JSON.parse(verification.system.match(/\{"verdicts":.*\}/)[0]).verdicts[0];
+  assert.equal(claimExample.kind, 'RULE', 'the generation example uses one concrete kind');
+  assert.equal(verdictExample.support, 'SUPPORTED', 'the support example uses one concrete support verdict');
+  assert.equal(verdictExample.claimType, 'RULE', 'the support example uses one concrete claim type');
+  for (const { system } of [generation, verification]) {
+    assert.doesNotMatch(system, /"(?:kind|support|claimType)"\s*:\s*"[A-Z_]+\|/,
+      'prompt JSON examples contain no pipe-separated enum values');
+  }
 }
 
 {
@@ -1732,6 +1745,13 @@ const supportedRule = quote;
   await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: malformed.call }), error =>
     /response contract/.test(error.message) && !/verdicts/.test(error.message) &&
     classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
+
+  const pipeKind = scriptedCall(() => ({ claims: [
+    claim('copied-pipe-enum', supportedRule, ['passage-1'], { kind: 'RULE|APPLICATION|ACCOUNTING|LIMITATION' })
+  ] }));
+  await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: pipeKind.call }), error =>
+    /response contract/.test(error.message) && classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
+  assert.equal(pipeKind.calls.length, 1, 'a pipe-separated claim kind is rejected before support verification');
 
   const failures = [
     { error: new Error('401 unauthorized; secret credential and provider body must not leak'), category: 'AUTH_OR_PERMISSION' },
@@ -2658,6 +2678,53 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   assert.equal(result.verification.providerCalls, 2);
   assert.ok(generationPacket.requestedIssues.find(issue => issue.id === checklistIssueId).admittedPassageIds.length >= 3);
   assert.equal(supportPacket.claims.find(item => item.claimId === 'cpf-payroll-checklist').citedPassages.length, 3);
+
+  // Run the same CPF question with the complete retained source available to each issue.
+  // This pressures the Groq request budget while keeping a deterministic evidence fixture.
+  const fullCpfSource = makeAdmittedNarrativeSource({
+    id: cpfSource.id, authority: 'CPF', title: cpfSource.documentTitle, url: cpfSource.canonicalSourceUrl,
+    domain: 'CPF_BOARD', topicId: 'cpf_contribution_rates', sourceText: captured.record.sourceText
+  });
+  const fullCpfIssues = issues.map(issue => ({
+    ...makeCurrentAdmittedNarrativeIssue({
+      issueId: issue.issueId, authority: 'CPF', domain: 'CPF_PAYROLL', subject: issue.subject,
+      population: 'EMPLOYER', source: fullCpfSource, legacyQuote: undefined
+    }),
+    applicationStatus: issue.applicationStatus
+  }));
+  const fullCpfInput = {
+    ...input,
+    workstreams: {
+      ...input.workstreams,
+      workstreams: input.workstreams.workstreams.map(stream => ({ ...stream, issues: fullCpfIssues, sources: [fullCpfSource] }))
+    }
+  };
+  const baselineCallIndex = scripted.calls.length;
+  const baseline = await tryGenerateGroundedSynthesis(fullCpfInput, { call: scripted.call });
+  assert.ok(baseline);
+  const fullyEncoded = scripted.calls[baselineCallIndex];
+  const fullPacket = packetFrom(fullyEncoded.prompt);
+  const groqCallIndex = scripted.calls.length;
+  const compactResult = await tryGenerateGroundedSynthesis({
+    ...fullCpfInput, provider: { ...provider, activeProvider: 'groq', freeProviderKeys: { groq: 'test-key-for-mocked-synthesis' } }
+  }, { call: scripted.call });
+  assert.ok(compactResult);
+  const compactCall = scripted.calls[groqCallIndex];
+  const compactPacket = packetFrom(compactCall.prompt);
+  const groqReservation = ({ system, prompt }) => Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt)) / 3.5) + 128 + 2500;
+  assert.ok(groqReservation(fullyEncoded) > 8000, 'the expanded CPF fixture reproduces the Groq sizing blocker');
+  assert.ok(groqReservation(compactCall) <= 8000, `compaction fits the Batch 2 Groq request estimate (${groqReservation(compactCall)})`);
+  const restoredPassages = compactPacket.evidencePassages.map(({ bindingRef, ...passage }) => {
+    const binding = compactPacket.evidenceBindings.find(entry => entry.id === bindingRef);
+    assert.ok(binding);
+    const { id: _bindingId, ...metadata } = binding;
+    return { ...metadata, ...passage };
+  });
+  assert.deepEqual(restoredPassages, fullPacket.evidencePassages, 'compact CPF packets retain every admitted passage and its metadata');
+  assert.deepEqual(compactPacket.requestedIssues, fullPacket.requestedIssues);
+  assert.deepEqual(compactResult.officialAnswerLinks, baseline.officialAnswerLinks);
+  assert.deepEqual(packetFrom(scripted.calls[groqCallIndex + 1].prompt), packetFrom(scripted.calls[baselineCallIndex + 1].prompt),
+    'the verifier receives the same claims, owned passages and complete supporting context after compaction');
 }
 
 console.log('PASS: evidence-grounded synthesis admission, deterministic guards, scoped gaps, and provider diagnostics');

@@ -742,6 +742,42 @@ try {
     phase3RentHistory ??= [...history, { id: 'clarify', sender: 'assistant', text: response.messageText }];
   }
 
+  // Reconstruct the Batch 2 issue projection. The raw reply was not retained.
+  const batch2JournalIssue = { ...rentReplyInterpretation().issues[0], subject: 'expense journal entry' };
+  const batch2TaxIssue = {
+    ...batch2JournalIssue, subject: 'rent expense deductibility', domain: 'IRAS_INCOME_TAX',
+    governingAuthorities: ['IRAS'], operation: 'CHECK_ELIGIBILITY', evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS'
+  };
+  const batch2RentInterpretation = {
+    ...capturedRentQuestion,
+    concepts: [
+      { concept: 'office rent', role: 'RELATED' },
+      { concept: 'expense accounting', role: 'PRIMARY' },
+      { concept: 'tax deductibility', role: 'PRIMARY' }
+    ],
+    issues: [batch2JournalIssue, batch2TaxIssue]
+  };
+  assert.equal(validateSemanticQuestionInterpretation(batch2RentInterpretation, rentQuestion)?.issues?.length, 2);
+  const batch2Preference = { journal: true, statutory: false };
+  scriptedRent = { question: batch2RentInterpretation, transaction: capturedRentTransaction };
+  const beforeBatch2Replay = providerRequests.length;
+  const batch2Response = await processAccountingQuery(rentQuestion, null, 'SFRS_I', groq, undefined, [], batch2Preference);
+  assert.equal(providerRequests.length - beforeBatch2Replay, 2, 'Batch 2 reaches clarification within its original call ceiling');
+  assert.match(providerRequests[beforeBatch2Replay], /The user selected journal output/);
+  assert.match(batch2Response.messageText, /existing lease liability or.*direct rent expense/i);
+  assert.equal(batch2Response.clarifications?.[0]?.fieldKey, 'rentPaymentTreatment');
+  assert.deepEqual(batch2Response.scenarioState.directGroups, []);
+  assert.equal(updateCommittedJournalScenario(null, batch2Response.scenarioState, 'SFRS_I'), null);
+
+  const requestedTaxQuery = `${rentQuestion.slice(0, -1)} and advise whether this rent is tax deductible.`;
+  let requestedTaxIssues = [];
+  const requestedTaxResponse = await processAccountingQuery(requestedTaxQuery, null, 'SFRS_I', groq, undefined, [], batch2Preference, {
+    onAuthorityWorkstreams: result => { requestedTaxIssues = result.issuePlan.issues; }
+  });
+  assert.ok(requestedTaxIssues.some(issue => issue.governingAuthorities.includes('IRAS')),
+    'the journal toggle preserves an explicit tax question in the same sentence');
+  assert.doesNotMatch(requestedTaxResponse.messageText, /existing lease liability or.*direct rent expense/i);
+
   const gstIssue = { ...phase3Question.issues[0], subject: 'GST applicability', domain: 'IRAS_GST',
     governingAuthorities: ['IRAS'], operation: 'DETERMINE_TREATMENT' };
   for (const [label, invalid] of [
