@@ -1,0 +1,1111 @@
+{
+  "testedCommit": "c2adb63e11bed01be8af5e2da5321bd013e00b76",
+  "fixPullRequest": 41,
+  "testDateSingapore": "06/12/2026",
+  "provider": "groq",
+  "groqModel": "openai/gpt-oss-20b",
+  "geminiConfigured": false,
+  "openRouterConfigured": false,
+  "readOnlyWorktreeClean": true,
+  "startedAt": "2026-12-06T12:30:20.896Z",
+  "runnerSha256": "0a0500ee8044cb5e7bb54bb9ef9ed2c9128dd485ff531abfab51a618c89b4c25",
+  "providerAttemptCap": 24,
+  "providerAttemptsUsed": 5,
+  "requiredMinimumSpacingMs": 5100,
+  "observedMinimumSpacingMs": 65121.31,
+  "localGroqTokenWindowLimit": 8000,
+  "rollingWindowMs": 60100,
+  "interCaseCooldownMs": 65000,
+  "estimation": {
+    "encoder": "o200k_base",
+    "implementation": "js-tiktoken@1.0.21",
+    "method": "Sum encoded message content and add a framing allowance and per-stage completion reserve.",
+    "initialFramingTokens": 128,
+    "framingCalibration": "Raise the allowance when reported input exceeds encoded message content plus the current allowance, with a 16-token margin.",
+    "rollingAccounting": "Reserve estimated input and completion until usage is reported, then book provider total_tokens until the dispatch expires."
+  },
+  "order": [
+    "3b",
+    "3c",
+    "3d",
+    "3e",
+    "3a"
+  ],
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "3b",
+      "stage": "question_understanding",
+      "encodedContentTokens": 1614,
+      "framingTokens": 128,
+      "inputEstimate": 1742,
+      "completionHeadroom": 2100,
+      "reservedTokens": 3842,
+      "limit": 8000,
+      "spacingFromPreviousMs": null,
+      "insideRequestWaitMs": 14.98,
+      "rollingWindowTokens": 3842,
+      "providerHttpMs": 2717.71,
+      "httpStatus": 400,
+      "providerErrorCode": "json_validate_failed",
+      "usage": null,
+      "providerReportedTpmLimit": 8000
+    },
+    {
+      "number": 2,
+      "caseId": "3c",
+      "stage": "question_understanding",
+      "encodedContentTokens": 1616,
+      "framingTokens": 128,
+      "inputEstimate": 1744,
+      "completionHeadroom": 2100,
+      "reservedTokens": 3844,
+      "limit": 8000,
+      "spacingFromPreviousMs": 65185.37,
+      "insideRequestWaitMs": 18.02,
+      "rollingWindowTokens": 3766,
+      "providerHttpMs": 2621.98,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1718,
+        "outputTokens": 2048,
+        "thinkingTokens": 1839,
+        "cachedInputTokens": null
+      },
+      "providerReportedTpmLimit": 8000
+    },
+    {
+      "number": 3,
+      "caseId": "3d",
+      "stage": "question_understanding",
+      "encodedContentTokens": 1611,
+      "framingTokens": 128,
+      "inputEstimate": 1739,
+      "completionHeadroom": 2100,
+      "reservedTokens": 3839,
+      "limit": 8000,
+      "spacingFromPreviousMs": 65121.31,
+      "insideRequestWaitMs": 15.08,
+      "rollingWindowTokens": 3345,
+      "providerHttpMs": 2210.56,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1713,
+        "outputTokens": 1632,
+        "thinkingTokens": 1410,
+        "cachedInputTokens": null
+      },
+      "providerReportedTpmLimit": 8000
+    },
+    {
+      "number": 4,
+      "caseId": "3e",
+      "stage": "question_understanding",
+      "encodedContentTokens": 1620,
+      "framingTokens": 128,
+      "inputEstimate": 1748,
+      "completionHeadroom": 2100,
+      "reservedTokens": 3848,
+      "limit": 8000,
+      "spacingFromPreviousMs": 65143.65,
+      "insideRequestWaitMs": 14.28,
+      "rollingWindowTokens": 3748,
+      "providerHttpMs": 2379.17,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1722,
+        "outputTokens": 2026,
+        "thinkingTokens": 1719,
+        "cachedInputTokens": null
+      },
+      "providerReportedTpmLimit": 8000
+    },
+    {
+      "number": 5,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "encodedContentTokens": 1620,
+      "framingTokens": 128,
+      "inputEstimate": 1748,
+      "completionHeadroom": 2100,
+      "reservedTokens": 3848,
+      "limit": 8000,
+      "spacingFromPreviousMs": 65129.96,
+      "insideRequestWaitMs": 17.41,
+      "rollingWindowTokens": 3848,
+      "providerHttpMs": 2535.07,
+      "httpStatus": 400,
+      "providerErrorCode": "json_validate_failed",
+      "usage": null,
+      "providerReportedTpmLimit": 8000
+    }
+  ],
+  "stopped": {
+    "type": "repeated_provider_or_contract_failures",
+    "caseId": "3a",
+    "count": 2
+  },
+  "providerOrContractFailureCount": 2,
+  "hardStopPolicy": "Immediate on provider HTTP 401/403/429 or batch cap. Stop after two provider or response-contract failures across cases. Case-local size/cooldown skips do not count as provider failures.",
+  "finishedAt": "2026-12-06T12:34:44.264Z",
+  "schemaVersion": 1,
+  "batchStatus": "STOPPED",
+  "case1a": {
+    "status": "PREVIOUS_LIVE_PASS",
+    "testedCommit": "cd1fd465e198caab5161ab279297ab0e45589bb9",
+    "repeated": false
+  },
+  "offlineValidationReference": {
+    "node": "22.23.5",
+    "affectedSynthesisSuites": "PASS",
+    "lint": "PASS",
+    "build": "PASS",
+    "smoke": "PASS"
+  },
+  "liveSourceTransport": "Headless application retrieval through the Cloud network proxy.",
+  "tokenFieldNotes": "Groq output includes thinking. Null means unreported or unmeasured. Provider HTTP stage latency includes response body receipt and excludes pacing. A blocked preparation is not a provider HTTP attempt.",
+  "cases": [
+    {
+      "id": "3b",
+      "question": "We are hiring a Singapore citizen employee on a contract of service. Who is responsible for paying CPF contributions, and what employee and pay details should payroll collect before calculating them? Do not calculate a contribution or create a journal.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "encodedContentTokens": 1614,
+          "framingTokens": 128,
+          "inputEstimate": 1742,
+          "completionHeadroom": 2100,
+          "reservedTokens": 3842,
+          "limit": 8000
+        }
+      ],
+      "caseStop": {
+        "type": "provider_http_error",
+        "stage": "question_understanding",
+        "httpStatus": 400,
+        "providerErrorCode": "json_validate_failed"
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": null,
+      "providerStatus": "FAILED",
+      "advisoryFailureStatus": null,
+      "totalMs": 3013.18,
+      "firstVisibleMs": 2993.42,
+      "timeouts": 0,
+      "appLlmUsage": [],
+      "questionUnderstanding": {
+        "mode": "DETERMINISTIC_FALLBACK",
+        "population": "UNKNOWN",
+        "primarySubject": "",
+        "requestedOperation": "OTHER",
+        "authorityCandidates": [],
+        "concepts": []
+      },
+      "plannedIssues": null,
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 1,
+            "latencyMs": 2717.71,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 0,
+      "citations": [],
+      "routing": {
+        "intent": "STATUTORY_ADVISORY",
+        "domain": "CPF_BOARD"
+      },
+      "displayFullAnswer": null,
+      "journals": {
+        "directGroups": 1,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": "provider_http_error",
+      "authority": "CPF",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "semanticIssueScore": null,
+      "providerCallsSucceeded": 0,
+      "sourceRequestsByHostAndStatus": [],
+      "answerExcerpt": "> ⚠️ **Provider Notice**: Groq Connection Failed: Network error reaching . Reverted seamlessly to the Singapore Statutory Offline Engine.\n\n### Statutory Directive: Section 7 & First Schedule, First Schedule\n\n**Governing Authority**: **CPF** | **Legislation**: **Central Provident Fund Act 1953 (Section 7 & First Schedule)**\n\n---\n\n#### 1. Statutory Principle\nUnder Section 7 and the First Schedule of the Central Provident Fund Act 1953, the employer pays both employer and employee contributions. The employee share is deducted from wages with cents discarded. The total contribution is rounded to the nearest dollar, and employer contribution is the difference between total and employee contribution.\n\n---\n\n#### 2. Key Rules, Thresholds & Compliance Mandates\n* Employee CPF Share: For age 55 and below, 20% of Ordinary Wages. Statutory Rounding: Cents are discarded / dropped.\n* Employer CPF Share: For age 55 and below, 17% of Ordinary Wages. Rounding: Total CPF rounded to nearest dollar; Employer CPF = Total CPF - Employee CPF.\n* Ordinary Wage (OW) Ceiling: SGD 8,000 per month effective 1 January 2026.\n* Tax Deductibility: Mandatory employer CPF is 100% tax-deductible under Section 14(1)(e) of the Income Tax Act 1947.\n\n---\n\n#### 3. Official Statutory Source & Verification\n* Verified against Central Provident Fund Act 1953 Section 7 & First Schedule using the registered official source record.\n* Review the **Statutory Citations & \"Why\"** tab for full legal references and citations.",
+      "withheldClaimIds": null,
+      "generationContractPassedInApp": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    },
+    {
+      "id": "3c",
+      "question": "Our employee is covered by the Employment Act and the overtime provisions. Do ordinary salary and overtime have the same payment deadline after the salary period ends? Explain the practical payroll steps and cite the relevant official guidance. No journal is required.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "encodedContentTokens": 1616,
+          "framingTokens": 128,
+          "inputEstimate": 1744,
+          "completionHeadroom": 2100,
+          "reservedTokens": 3844,
+          "limit": 8000
+        },
+        {
+          "stage": "grounded_synthesis",
+          "encodedContentTokens": 7364,
+          "framingTokens": 128,
+          "inputEstimate": 7492,
+          "completionHeadroom": 1700,
+          "reservedTokens": 9192,
+          "limit": 8000
+        }
+      ],
+      "semanticV2": {
+        "schemaVersion": 2,
+        "rawIssues": [
+          {
+            "subject": "salary and overtime payment deadline",
+            "domain": "MOM_EMPLOYMENT",
+            "governingAuthorities": [
+              "MOM"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "EMPLOYEE"
+          }
+        ],
+        "validatesAsReturned": true,
+        "validatedIssues": [
+          {
+            "subject": "salary and overtime payment deadline",
+            "domain": "MOM_EMPLOYMENT",
+            "governingAuthorities": [
+              "MOM"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYEE"
+          }
+        ]
+      },
+      "synthesisPacket": {
+        "requestedIssues": [
+          {
+            "id": "issue_af432f30",
+            "subject": "salary and overtime payment deadline",
+            "domain": "MOM_EMPLOYMENT",
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYEE"
+          }
+        ],
+        "encoding": "FACTORED_BINDINGS",
+        "passageCount": 67,
+        "bindingCount": 6,
+        "passagesByIssueAndSource": [
+          {
+            "issueId": "issue_af432f30",
+            "authority": "MOM",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadline_33b586e29e12",
+            "count": 24
+          },
+          {
+            "issueId": "issue_af432f30",
+            "authority": "MOM",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_eaa3e5b86913",
+            "count": 10
+          },
+          {
+            "issueId": "issue_af432f30",
+            "authority": "MOM",
+            "sourceRecordId": "LIVE_TOPIC_mom_overtime_39e878497a0c",
+            "count": 33
+          }
+        ]
+      },
+      "caseStop": {
+        "type": "estimated_single_request_window_exceeded",
+        "stage": "grounded_synthesis",
+        "encodedContentTokens": 7364,
+        "framingTokens": 128,
+        "inputEstimate": 7492,
+        "completionHeadroom": 1700,
+        "reservedTokens": 9192,
+        "limit": 8000,
+        "excessTokens": 1192,
+        "providerDispatched": false
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "providerStatus": null,
+      "advisoryFailureStatus": "OTHER",
+      "totalMs": 9102.3,
+      "firstVisibleMs": 9058.67,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 1718,
+          "outputTokens": 2048,
+          "thinkingTokens": 1839,
+          "cachedInputTokens": null
+        }
+      ],
+      "questionUnderstanding": {
+        "mode": "SEMANTIC_PLUS_RULES",
+        "population": "EMPLOYEE",
+        "primarySubject": "salary and overtime payment deadline",
+        "requestedOperation": "DETERMINE_TREATMENT",
+        "authorityCandidates": [
+          "MOM"
+        ],
+        "concepts": [
+          "salary payment deadline",
+          "overtime payment deadline",
+          "Employment Act"
+        ]
+      },
+      "plannedIssues": [
+        {
+          "id": "issue_af432f30",
+          "subject": "salary and overtime payment deadline",
+          "domain": "MOM_EMPLOYMENT",
+          "governingAuthorities": [
+            "MOM"
+          ],
+          "operation": "DETERMINE_TREATMENT",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "EMPLOYEE"
+        }
+      ],
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 2,
+            "latencyMs": 2621.98,
+            "inputTokens": 1718,
+            "outputTokens": 2048,
+            "thinkingTokens": 1839,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 10,
+      "citations": [
+        {
+          "title": "Hours of work, overtime and rest day",
+          "url": "https://www.mom.gov.sg/employment-practices/hours-of-work-overtime-and-rest-days"
+        },
+        {
+          "title": "Allowable salary deductions",
+          "url": "https://www.mom.gov.sg/employment-practices/salary/salary-deductions"
+        },
+        {
+          "title": "Paying salary",
+          "url": "https://www.mom.gov.sg/employment-practices/salary/paying-salary"
+        }
+      ],
+      "routing": {
+        "intent": "TRANSACTION"
+      },
+      "displayFullAnswer": true,
+      "journals": {
+        "directGroups": 0,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": "estimated_single_request_window_exceeded",
+      "authority": "MOM",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "semanticIssueScore": null,
+      "providerCallsSucceeded": 1,
+      "sourceRequestsByHostAndStatus": [
+        {
+          "host": "mom.gov.sg",
+          "httpStatus": 301,
+          "count": 4
+        },
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200,
+          "count": 6
+        }
+      ],
+      "answerExcerpt": "### Statutory Compliance & Legal Authority\n\n**Whole-question status:** Evidence is incomplete for one or more material issues.\n\n#### Ministry of Manpower — Employment requirements\n\n**Status:** Verified evidence; case application unresolved\n\n**salary and overtime payment deadline** (party in scope: Employee)\n- **Application unresolved:** For salary and overtime payment deadline, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.",
+      "withheldClaimIds": null,
+      "generationContractPassedInApp": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    },
+    {
+      "id": "3d",
+      "question": "Our Singapore private company has one director. Can that sole director also act as company secretary, and what should we do when appointing a secretary? Please cite the official requirements. No accounting entry is requested.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "encodedContentTokens": 1611,
+          "framingTokens": 128,
+          "inputEstimate": 1739,
+          "completionHeadroom": 2100,
+          "reservedTokens": 3839,
+          "limit": 8000
+        },
+        {
+          "stage": "grounded_synthesis",
+          "encodedContentTokens": 6310,
+          "framingTokens": 128,
+          "inputEstimate": 6438,
+          "completionHeadroom": 1700,
+          "reservedTokens": 8138,
+          "limit": 8000
+        }
+      ],
+      "semanticV2": {
+        "schemaVersion": 2,
+        "rawIssues": [
+          {
+            "subject": "director acting as company secretary",
+            "domain": "ACRA_CORPORATE",
+            "governingAuthorities": [
+              "ACRA"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "appointing a company secretary",
+            "domain": "ACRA_CORPORATE",
+            "governingAuthorities": [
+              "ACRA"
+            ],
+            "operation": "FILING_REQUIREMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "COMPANY"
+          }
+        ],
+        "validatesAsReturned": true,
+        "validatedIssues": [
+          {
+            "subject": "director acting as company secretary",
+            "domain": "ACRA_CORPORATE",
+            "governingAuthorities": [
+              "ACRA"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "appointing a company secretary",
+            "domain": "ACRA_CORPORATE",
+            "governingAuthorities": [
+              "ACRA"
+            ],
+            "operation": "FILING_REQUIREMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          }
+        ]
+      },
+      "synthesisPacket": {
+        "requestedIssues": [
+          {
+            "id": "issue_cce99077",
+            "subject": "director acting as company secretary",
+            "domain": "ACRA_CORPORATE",
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          },
+          {
+            "id": "issue_a4a01540",
+            "subject": "appointing a company secretary",
+            "domain": "ACRA_CORPORATE",
+            "operation": "FILING_REQUIREMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          }
+        ],
+        "encoding": "FACTORED_BINDINGS",
+        "passageCount": 48,
+        "bindingCount": 5,
+        "passagesByIssueAndSource": [
+          {
+            "issueId": "issue_a4a01540",
+            "authority": "ACRA",
+            "sourceRecordId": "LIVE_TOPIC_acra_company-secretary_d22c507fd8d8",
+            "count": 6
+          },
+          {
+            "issueId": "issue_a4a01540",
+            "authority": "ACRA",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-acra-appointing-a-company-secretary_d22c507fd8d8",
+            "count": 24
+          },
+          {
+            "issueId": "issue_cce99077",
+            "authority": "ACRA",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-acra-director-acting-as-company-secretary_2cace2616264",
+            "count": 18
+          }
+        ]
+      },
+      "caseStop": {
+        "type": "estimated_single_request_window_exceeded",
+        "stage": "grounded_synthesis",
+        "encodedContentTokens": 6310,
+        "framingTokens": 128,
+        "inputEstimate": 6438,
+        "completionHeadroom": 1700,
+        "reservedTokens": 8138,
+        "limit": 8000,
+        "excessTokens": 138,
+        "providerDispatched": false
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "providerStatus": null,
+      "advisoryFailureStatus": "OTHER",
+      "totalMs": 10792.73,
+      "firstVisibleMs": 10749.4,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 1713,
+          "outputTokens": 1632,
+          "thinkingTokens": 1410,
+          "cachedInputTokens": null
+        }
+      ],
+      "questionUnderstanding": {
+        "mode": "SEMANTIC_PLUS_RULES",
+        "population": "COMPANY",
+        "primarySubject": "company secretary appointment",
+        "requestedOperation": "OTHER",
+        "authorityCandidates": [
+          "ACRA"
+        ],
+        "concepts": [
+          "company secretary",
+          "director"
+        ]
+      },
+      "plannedIssues": [
+        {
+          "id": "issue_cce99077",
+          "subject": "director acting as company secretary",
+          "domain": "ACRA_CORPORATE",
+          "governingAuthorities": [
+            "ACRA"
+          ],
+          "operation": "DETERMINE_TREATMENT",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "COMPANY"
+        },
+        {
+          "id": "issue_a4a01540",
+          "subject": "appointing a company secretary",
+          "domain": "ACRA_CORPORATE",
+          "governingAuthorities": [
+            "ACRA"
+          ],
+          "operation": "FILING_REQUIREMENT",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "COMPANY"
+        }
+      ],
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 3,
+            "latencyMs": 2210.56,
+            "inputTokens": 1713,
+            "outputTokens": 1632,
+            "thinkingTokens": 1410,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 11,
+      "citations": [
+        {
+          "title": "Step 4.3: Choosing company directors & other key officers | Accounting and Corporate Regulatory Authority",
+          "url": "https://www.acra.gov.sg/register/business/registering-different-business-structures/local-company/appointing-company-directors-other-key-officers/"
+        }
+      ],
+      "routing": {
+        "intent": "TRANSACTION"
+      },
+      "displayFullAnswer": true,
+      "journals": {
+        "directGroups": 0,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": "estimated_single_request_window_exceeded",
+      "authority": "ACRA",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "semanticIssueScore": null,
+      "providerCallsSucceeded": 1,
+      "sourceRequestsByHostAndStatus": [
+        {
+          "host": "www.acra.gov.sg",
+          "httpStatus": 200,
+          "count": 11
+        }
+      ],
+      "answerExcerpt": "### Statutory Compliance & Legal Authority\n\n**Whole-question status:** Verified general guidance is available. Evidence is incomplete for one or more material issues.\n\n**General statutory guidance:** Verified for the issues identified below; other issues remain incomplete.\n**Individual applicability:** Additional case facts or checks are required; see the issue-level limitations.\n**Material evidence gaps:** See the evidence gaps and coverage limitations below.\n\n#### ACRA — Corporate filing and governance\n\n**Status:** Evidence incomplete\n\n**director acting as company secretary** (party in scope: Company)\n- **Application unresolved:** For director acting as company secretary, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** Verified quotations do not support the requested topic acra_company-secretary.\n- **Evidence gap:** Verified quotations do not support the requested topic iras-authority-query-issue-acra-director-acting-as-company-secretary.\n\n**appointing a company secretary** (party in scope: Company)\n- **ACRA rule explanation:** A company secretary must be appointed within six months of successful company registration, and the position cannot be vacant for more than six months. The secretary must be a natural person who meets the stated local-residency rules. The sole director cannot also act as the company secretary. The secretary is a required officer; check eligibility and residency independently of the appointment deadline. The single-director restriction applies where the only director would also be the secretary. ACRA’s page does not establish an extension or waiver of the appointment requirement. A case-specific conclusion requires: Successful registration date, current secretary, number of directors and which director is ordinarily resident. Candidate’s status as an individual and compliance with local residency eligibility. Current guidance; do not project this page onto an unverified historical incorporation period. A company-specific eligibility assessment requires the officer facts listed above. [Step 4.3: Choosing company directors & other key officers | Accounting and Corporate Regulatory Authority](https://www.acra.gov.sg/register/business/registering-different-business-structures/local-company/appointing-company-directors-other-key-officers/)\n- **Application unresolved:** For appointing a company secretary, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** director acting as company secretary: No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** director acting as company secretary: Verified quotations do not support the requested topic acra_company-secretary.\n- **Evidence gap:** director acti",
+      "withheldClaimIds": null,
+      "generationContractPassedInApp": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    },
+    {
+      "id": "3e",
+      "question": "We plan to start managing external investors' portfolios from Singapore. What should we establish about MAS licensing or exemptions before starting, and what facts would you need to assess our position? Do not assume we qualify for an exemption. I only need advisory guidance.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "encodedContentTokens": 1620,
+          "framingTokens": 128,
+          "inputEstimate": 1748,
+          "completionHeadroom": 2100,
+          "reservedTokens": 3848,
+          "limit": 8000
+        }
+      ],
+      "semanticV2": {
+        "schemaVersion": 2,
+        "rawIssues": [
+          {
+            "subject": "MAS licensing requirement for managing external investors' portfolios",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "MAS exemption eligibility for managing external investors' portfolios",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "CHECK_ELIGIBILITY",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "facts needed to assess MAS licensing or exemption position",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "COMPANY"
+          }
+        ],
+        "validatesAsReturned": true,
+        "validatedIssues": [
+          {
+            "subject": "MAS licensing requirement for managing external investors' portfolios",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "MAS exemption eligibility for managing external investors' portfolios",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "CHECK_ELIGIBILITY",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          },
+          {
+            "subject": "facts needed to assess MAS licensing or exemption position",
+            "domain": "MAS_FUNDS",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "COMPANY"
+          }
+        ]
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "providerStatus": null,
+      "advisoryFailureStatus": "OTHER",
+      "totalMs": 14915.25,
+      "firstVisibleMs": 14801.17,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 1722,
+          "outputTokens": 2026,
+          "thinkingTokens": 1719,
+          "cachedInputTokens": null
+        }
+      ],
+      "questionUnderstanding": {
+        "mode": "SEMANTIC_PLUS_RULES",
+        "population": "COMPANY",
+        "primarySubject": "MAS licensing and exemption for managing external investors' portfolios",
+        "requestedOperation": "OTHER",
+        "authorityCandidates": [
+          "MAS"
+        ],
+        "concepts": [
+          "MAS licensing",
+          "MAS exemption"
+        ]
+      },
+      "plannedIssues": [
+        {
+          "id": "issue_9d32f742",
+          "subject": "MAS licensing requirement for managing external investors' portfolios",
+          "domain": "MAS_FUNDS",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "operation": "EXPLAIN_RULE",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+          "population": "COMPANY"
+        },
+        {
+          "id": "issue_ac53c661",
+          "subject": "MAS exemption eligibility for managing external investors' portfolios",
+          "domain": "MAS_FUNDS",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "operation": "CHECK_ELIGIBILITY",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "COMPANY"
+        },
+        {
+          "id": "issue_66b63736",
+          "subject": "facts needed to assess MAS licensing or exemption position",
+          "domain": "MAS_FUNDS",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "operation": "EXPLAIN_RULE",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "COMPANY"
+        }
+      ],
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 4,
+            "latencyMs": 2379.17,
+            "inputTokens": 1722,
+            "outputTokens": 2026,
+            "thinkingTokens": 1719,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 22,
+      "citations": [],
+      "routing": {
+        "intent": "TRANSACTION"
+      },
+      "displayFullAnswer": true,
+      "journals": {
+        "directGroups": 0,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": null,
+      "authority": "MAS",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "acceptanceReason": "Application reported incomplete admitted source evidence and prepared no synthesis request.",
+      "semanticIssueScore": null,
+      "providerCallsSucceeded": 1,
+      "sourceRequestsByHostAndStatus": [
+        {
+          "host": "html.duckduckgo.com",
+          "httpStatus": 200,
+          "count": 1
+        },
+        {
+          "host": "html.duckduckgo.com",
+          "httpStatus": 202,
+          "count": 5
+        },
+        {
+          "host": "r.jina.ai",
+          "httpStatus": 200,
+          "count": 2
+        },
+        {
+          "host": "r.jina.ai",
+          "httpStatus": null,
+          "count": 3
+        },
+        {
+          "host": "www.mas.gov.sg",
+          "httpStatus": 200,
+          "count": 11
+        }
+      ],
+      "answerExcerpt": "### Statutory Compliance & Legal Authority\n\n**Whole-question status:** Evidence is incomplete for one or more material issues.\n\n#### Monetary Authority of Singapore — Financial regulation\n\n**Status:** Evidence incomplete\n\n**MAS licensing requirement for managing external investors' portfolios** (party in scope: Company)\n- **Evidence gap:** Available evidence does not establish complete coverage for this issue; supported official guidance remains separately verifiable.\n- **Evidence gap:** No source evidence was found for this issue.\n- **Evidence gap:** No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** Verified quotations do not support the requested topic iras-authority-query-issue-mas-mas-licensing-requirement-for-managing-external-invest.\n\n**MAS exemption eligibility for managing external investors' portfolios** (party in scope: Company)\n- **Application unresolved:** For MAS exemption eligibility for managing external investors' portfolios, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** Available evidence does not establish complete coverage for this issue; supported official guidance remains separately verifiable.\n- **Evidence gap:** No source evidence was found for this issue.\n- **Evidence gap:** No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** Verified quotations do not support the requested topic iras-authority-query-issue-mas-mas-exemption-eligibility-for-managing-external-invest.\n\n**facts needed to assess MAS licensing or exemption position** (party in scope: Company)\n- **Application unresolved:** For facts needed to assess MAS licensing or exemption position, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** Available evidence does not establish complete coverage for this issue; supported official guidance remains separately verifiable.\n- **Evidence gap:** No source evidence was found for this issue.\n- **Evidence gap:** No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** Verified quotations do not support the requested topic iras-authority-query-issue-mas-facts-needed-to-assess-mas-licensing-or-exemption-posi.\n- **Evidence gap:** MAS licensing requirement for managing external investors' portfolios: Available evidence does not establish complete coverage for this issue; supported official guidance remains separately verifiable.\n- **Evidence gap:** MAS licensing requirement for managing external investors' portfolios: No source evidence was found for this issue.\n- **Evidence gap:** MAS licensing requirement for managing external investors' portfolios: No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** MAS licensing requirement for managing external investors' portfolios",
+      "withheldClaimIds": null,
+      "generationContractPassedInApp": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    },
+    {
+      "id": "3a",
+      "question": "Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "encodedContentTokens": 1620,
+          "framingTokens": 128,
+          "inputEstimate": 1748,
+          "completionHeadroom": 2100,
+          "reservedTokens": 3848,
+          "limit": 8000
+        }
+      ],
+      "caseStop": {
+        "type": "provider_http_error",
+        "stage": "question_understanding",
+        "httpStatus": 400,
+        "providerErrorCode": "json_validate_failed"
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": "PROVIDER_FAILURE",
+      "providerStatus": "FAILED",
+      "advisoryFailureStatus": null,
+      "totalMs": 2681.18,
+      "firstVisibleMs": 2676.5,
+      "timeouts": 0,
+      "appLlmUsage": [],
+      "questionUnderstanding": {
+        "mode": "DETERMINISTIC_FALLBACK",
+        "population": "UNKNOWN",
+        "primarySubject": "",
+        "requestedOperation": "OTHER",
+        "authorityCandidates": [],
+        "concepts": []
+      },
+      "plannedIssues": null,
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 5,
+            "latencyMs": 2535.07,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 0,
+      "citations": [],
+      "routing": {
+        "intent": "STATUTORY_ADVISORY",
+        "domain": "IRAS_TAX"
+      },
+      "displayFullAnswer": null,
+      "journals": {
+        "directGroups": 0,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": "repeated_provider_or_contract_failures",
+      "authority": "IRAS",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "semanticIssueScore": null,
+      "providerCallsSucceeded": 0,
+      "sourceRequestsByHostAndStatus": [],
+      "answerExcerpt": "This evidence review covers the IRAS component. Other authority requirements have not been verified by this tax evidence check.\n\nThe provider could not complete the answer. The available source evidence is shown below.\n\nThe available verified evidence does not cover the full tax question. I cannot establish the tax treatment from it.\n\nInformation still needed to complete the question:\n- Vehicle registration classification (S-plate passenger car vs commercial goods vehicle)\n- Vehicle registration/use details and whether a specific motor-car exception applies\n- Vehicle ownership or hire/lease arrangement\n- Currency is not specified\n- Settlement/payment timing is unspecified\n- Transaction amount is unspecified\n- Transaction currency is unspecified\n\nAdmitted source evidence and reviewed summaries:\n\n> Where in any prescribed accounting period the value of exempt supplies made by a taxable person does not exceed an average of $40,000 per month and 5% of the total value of all supplies made by him in that period, all input tax incurred by him in that period shall be treated as attributable to taxable supplies.\n\nGST (General) Regulations — validated local evidence; public URL not independently verified; recorded scope 1994-04-01 to open-ended.\n\nRegulations 26 and 27 generally disallow input tax on specified expenses, subject to the scope limits and exceptions in the regulations and IRAS guidance. Business purpose alone does not make a blocked claim recoverable.\n\nReviewed local editorial summary (nonverbatim; GST (General) Regulations); [related IRAS guidance page](<https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax>).\n\nThis evidence states the recorded rules; it does not by itself confirm that every condition is met in this case.",
+      "withheldClaimIds": null,
+      "generationContractPassedInApp": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    }
+  ],
+  "aud01": {
+    "readiness": "INSUFFICIENT_LIVE_EVIDENCE",
+    "synthesisDispatches": 0,
+    "claimVerificationDispatches": 0,
+    "ordinaryPassageClassification": "A selected claim has one or more cited passages, and none has a documentContextRef. This revision adds that reference together with needsSemanticSupport=true.",
+    "ordinaryStatutoryClaimsVerified": null,
+    "ordinaryRawUnsupportedVerdicts": null,
+    "ordinaryEffectiveSupportRejections": null,
+    "stageMeasurements": [
+      {
+        "caseId": "3b",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      },
+      {
+        "caseId": "3c",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      },
+      {
+        "caseId": "3d",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      },
+      {
+        "caseId": "3e",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      },
+      {
+        "caseId": "3a",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      }
+    ],
+    "wholeVerifierCallSavings": {
+      "eligibleObservedCalls": null,
+      "inputPlusOutputTokens": null,
+      "providerLatencyMs": null
+    },
+    "singleRequestWindow": {
+      "localLimitTokens": 8000,
+      "blockedRequests": [
+        {
+          "caseId": "3c",
+          "type": "estimated_single_request_window_exceeded",
+          "stage": "grounded_synthesis",
+          "encodedContentTokens": 7364,
+          "framingTokens": 128,
+          "inputEstimate": 7492,
+          "completionHeadroom": 1700,
+          "reservedTokens": 9192,
+          "limit": 8000,
+          "excessTokens": 1192,
+          "providerDispatched": false
+        },
+        {
+          "caseId": "3d",
+          "type": "estimated_single_request_window_exceeded",
+          "stage": "grounded_synthesis",
+          "encodedContentTokens": 6310,
+          "framingTokens": 128,
+          "inputEstimate": 6438,
+          "completionHeadroom": 1700,
+          "reservedTokens": 8138,
+          "limit": 8000,
+          "excessTokens": 138,
+          "providerDispatched": false
+        }
+      ]
+    },
+    "rollingCooldownBlockedRequests": [],
+    "acceptedStrictVerifierResponses": 0
+  }
+}
