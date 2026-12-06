@@ -1,0 +1,460 @@
+{
+  "testedCommit": "c2adb63e11bed01be8af5e2da5321bd013e00b76",
+  "fixPullRequest": 41,
+  "testDateSingapore": "06/12/2026",
+  "provider": "groq",
+  "groqModel": "openai/gpt-oss-20b",
+  "geminiConfigured": false,
+  "openRouterConfigured": false,
+  "readOnlyWorktreeClean": true,
+  "startedAt": "2026-12-06T12:22:50.180Z",
+  "runnerSha256": "9e603ff7d676c0ba173b2428bb2b49b2487e15be2ff3ffa978b51631e97dc3c6",
+  "providerAttemptCap": 24,
+  "providerAttemptsUsed": 1,
+  "requiredMinimumSpacingMs": 5100,
+  "observedMinimumSpacingMs": null,
+  "localGroqTokenWindowLimit": 8000,
+  "rollingWindowMs": 60100,
+  "interCaseCooldownMs": 65000,
+  "estimation": "ceil(system and user UTF-8 bytes divided by 3.5) plus 128 framing tokens and stage-specific completion headroom",
+  "order": [
+    "3b",
+    "3c",
+    "3d",
+    "3e",
+    "3a"
+  ],
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "3b",
+      "stage": "question_understanding",
+      "inputEstimate": 2394,
+      "completionHeadroom": 2100,
+      "reservedTokens": 4494,
+      "limit": 8000,
+      "spacingFromPreviousMs": null,
+      "insideRequestWaitMs": 11.39,
+      "rollingWindowTokens": 3678,
+      "providerHttpMs": 2398.01,
+      "httpStatus": 200,
+      "providerErrorCode": null,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1716,
+        "outputTokens": 1834,
+        "thinkingTokens": 1616,
+        "cachedInputTokens": null
+      },
+      "providerReportedTpmLimit": 8000
+    }
+  ],
+  "stopped": {
+    "type": "estimated_single_request_window_exceeded",
+    "caseId": "3b",
+    "stage": "grounded_synthesis",
+    "inputEstimate": 5616,
+    "completionHeadroom": 2500,
+    "reservedTokens": 8116,
+    "limit": 8000,
+    "providerDispatched": false,
+    "excessTokens": 116
+  },
+  "finishedAt": "2026-12-06T12:23:13.409Z",
+  "schemaVersion": 1,
+  "batchStatus": "STOPPED_BEFORE_CPF_SYNTHESIS_DISPATCH",
+  "offlineValidation": {
+    "node": "22.23.5",
+    "affectedSynthesisSuites": "PASS",
+    "lint": "PASS",
+    "build": "PASS",
+    "smoke": "PASS"
+  },
+  "case1a": {
+    "status": "PREVIOUS_LIVE_PASS",
+    "testedCommit": "cd1fd465e198caab5161ab279297ab0e45589bb9",
+    "repeated": false
+  },
+  "liveSourceTransport": "Headless application retrieval through the Cloud network proxy.",
+  "tokenFieldNotes": "Groq output includes thinking. Null means unreported or unmeasured. Provider HTTP stage latency includes response body receipt and excludes pacing. A blocked preparation is not a provider HTTP attempt.",
+  "cases": [
+    {
+      "id": "3b",
+      "question": "We are hiring a Singapore citizen employee on a contract of service. Who is responsible for paying CPF contributions, and what employee and pay details should payroll collect before calculating them? Do not calculate a contribution or create a journal.",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "preparedStages": [
+        {
+          "stage": "question_understanding",
+          "inputEstimate": 2394,
+          "completionHeadroom": 2100,
+          "reservedTokens": 4494,
+          "limit": 8000
+        },
+        {
+          "stage": "grounded_synthesis",
+          "inputEstimate": 5616,
+          "completionHeadroom": 2500,
+          "reservedTokens": 8116,
+          "limit": 8000
+        }
+      ],
+      "semanticV2": {
+        "schemaVersion": 2,
+        "rawIssues": [
+          {
+            "subject": "CPF contribution responsibility",
+            "domain": "CPF_PAYROLL",
+            "governingAuthorities": [
+              "CPF"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "EMPLOYER"
+          },
+          {
+            "subject": "CPF contribution calculation details required",
+            "domain": "CPF_PAYROLL",
+            "governingAuthorities": [
+              "CPF"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "population": "EMPLOYEE"
+          }
+        ],
+        "validatesAsReturned": true,
+        "validatedIssues": [
+          {
+            "subject": "CPF contribution responsibility",
+            "domain": "CPF_PAYROLL",
+            "governingAuthorities": [
+              "CPF"
+            ],
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYER"
+          },
+          {
+            "subject": "CPF contribution calculation details required",
+            "domain": "CPF_PAYROLL",
+            "governingAuthorities": [
+              "CPF"
+            ],
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYEE"
+          }
+        ]
+      },
+      "synthesisPacket": {
+        "requestedIssues": [
+          {
+            "id": "issue_1415182d",
+            "subject": "CPF contribution responsibility",
+            "domain": "CPF_PAYROLL",
+            "operation": "DETERMINE_TREATMENT",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYER"
+          },
+          {
+            "id": "issue_92bcf660",
+            "subject": "CPF contribution calculation details required",
+            "domain": "CPF_PAYROLL",
+            "operation": "EXPLAIN_RULE",
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "population": "EMPLOYEE"
+          }
+        ],
+        "encoding": "FACTORED_BINDINGS",
+        "passageCount": 23,
+        "bindingCount": 2,
+        "passagesByIssueAndSource": [
+          {
+            "issueId": "issue_1415182d",
+            "authority": "CPF",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-cpf-cpf-contribution-responsibility_fb75063e2c36",
+            "count": 22
+          },
+          {
+            "issueId": "issue_92bcf660",
+            "authority": "CPF",
+            "sourceRecordId": "LIVE_TOPIC_cpf_contribution_rates_7ab21a34bd83",
+            "count": 1
+          }
+        ]
+      },
+      "calls": 1,
+      "providerAttempts": 1,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "providerStatus": null,
+      "advisoryFailureStatus": "OTHER",
+      "totalMs": 23188.88,
+      "firstVisibleMs": 23166.22,
+      "timeouts": 0,
+      "appLlmUsage": [
+        {
+          "stage": "question_understanding",
+          "provider": "groq",
+          "inputTokens": 1716,
+          "outputTokens": 1834,
+          "thinkingTokens": 1616,
+          "cachedInputTokens": null
+        }
+      ],
+      "questionUnderstanding": {
+        "mode": "SEMANTIC_PLUS_RULES",
+        "population": "UNKNOWN",
+        "primarySubject": "CPF contribution responsibility and payroll data collection",
+        "requestedOperation": "OTHER",
+        "authorityCandidates": [
+          "CPF"
+        ],
+        "concepts": [
+          "CPF contributions",
+          "payroll data collection"
+        ]
+      },
+      "plannedIssues": [
+        {
+          "id": "issue_1415182d",
+          "subject": "CPF contribution responsibility",
+          "domain": "CPF_PAYROLL",
+          "governingAuthorities": [
+            "CPF"
+          ],
+          "operation": "DETERMINE_TREATMENT",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "EMPLOYER"
+        },
+        {
+          "id": "issue_92bcf660",
+          "subject": "CPF contribution calculation details required",
+          "domain": "CPF_PAYROLL",
+          "governingAuthorities": [
+            "CPF"
+          ],
+          "operation": "EXPLAIN_RULE",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "population": "EMPLOYEE"
+        }
+      ],
+      "groundedSemanticIssues": null,
+      "clarificationKeys": [],
+      "perStage": {
+        "question_understanding": [
+          {
+            "attempt": 1,
+            "latencyMs": 2398.01,
+            "inputTokens": 1716,
+            "outputTokens": 1834,
+            "thinkingTokens": 1616,
+            "cachedInputTokens": null
+          }
+        ],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "sourceRequestCount": 27,
+      "citations": [
+        {
+          "title": "CPF Contribution Rate Table from 1 January 2026",
+          "url": "https://www.cpf.gov.sg/content/dam/web/employer/employer-obligations/documents/CPFcontributionratesfrom1Jan2026.pdf"
+        }
+      ],
+      "routing": {
+        "intent": "TRANSACTION"
+      },
+      "displayFullAnswer": true,
+      "journals": {
+        "directGroups": 0,
+        "projectedGroups": 0,
+        "committedGroups": 0
+      },
+      "synthesisVerification": null,
+      "stopReason": "estimated_single_request_window_exceeded",
+      "authority": "CPF",
+      "acceptanceGrade": "INCONCLUSIVE",
+      "semanticIssueScore": {
+        "method": "Manual one-to-one match of requested subject and governing authority to validated V2 issues.",
+        "expectedIssues": [
+          "Who is responsible for paying CPF contributions",
+          "What employee and pay details payroll should collect"
+        ],
+        "matches": [
+          {
+            "expectedIndex": 0,
+            "validatedIssueIndex": 0
+          },
+          {
+            "expectedIndex": 1,
+            "validatedIssueIndex": 1
+          }
+        ],
+        "matched": 2,
+        "expected": 2,
+        "predicted": 2,
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "providerCallsSucceeded": 1,
+      "sourceRequestsByHostAndStatus": [
+        {
+          "host": "html.duckduckgo.com",
+          "httpStatus": 200,
+          "count": 2
+        },
+        {
+          "host": "www.cpf.gov.sg",
+          "httpStatus": 200,
+          "count": 23
+        },
+        {
+          "host": "www.cpf.gov.sg",
+          "httpStatus": 301,
+          "count": 1
+        },
+        {
+          "host": "www.cpf.gov.sg",
+          "httpStatus": 302,
+          "count": 1
+        }
+      ],
+      "answerExcerpt": "### Statutory Compliance & Legal Authority\n\n**Whole-question status:** Evidence is incomplete for one or more material issues.\n\n#### CPF Board — CPF contributions\n\n**Status:** Evidence incomplete\n\n**CPF contribution responsibility** (party in scope: Employer)\n- **Application unresolved:** For CPF contribution responsibility, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** Verified quotations do not support the requested topic cpf_contribution_rates.\n- **Evidence gap:** Verified quotations do not support the requested topic iras-authority-query-issue-cpf-cpf-contribution-responsibility.\n\n**CPF contribution calculation details required** (party in scope: Employee)\n- **Application unresolved:** For CPF contribution calculation details required, case-specific treatment or calculation has not been verified. The relevant facts and statutory conditions still need to be established.\n- **Evidence gap:** CPF contribution responsibility: No complete source quotation passed claim verification for this issue.\n- **Evidence gap:** CPF contribution responsibility: Verified quotations do not support the requested topic cpf_contribution_rates.\n- **Evidence gap:** CPF contribution responsibility: Verified quotations do not support the requested topic iras-authority-query-issue-cpf-cpf-contribution-responsibility.",
+      "withheldClaimIds": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "verifierShareOfSynthesisPlusVerification": null,
+      "ordinaryVerifierClaims": null
+    },
+    {
+      "id": "3c",
+      "authority": "MOM",
+      "question": "Our employee is covered by the Employment Act and the overtime provisions. Do ordinary salary and overtime have the same payment deadline after the salary period ends? Explain the practical payroll steps and cite the relevant official guidance. No journal is required.",
+      "acceptanceGrade": "NOT_RUN",
+      "providerAttempts": 0,
+      "calls": 0,
+      "answerPath": null,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": [],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "semanticIssueScore": null,
+      "synthesisVerification": null,
+      "withheldClaimIds": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "stopReason": "batch stopped during 3b"
+    },
+    {
+      "id": "3d",
+      "authority": "ACRA",
+      "question": "Our Singapore private company has one director. Can that sole director also act as company secretary, and what should we do when appointing a secretary? Please cite the official requirements. No accounting entry is requested.",
+      "acceptanceGrade": "NOT_RUN",
+      "providerAttempts": 0,
+      "calls": 0,
+      "answerPath": null,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": [],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "semanticIssueScore": null,
+      "synthesisVerification": null,
+      "withheldClaimIds": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "stopReason": "batch stopped during 3b"
+    },
+    {
+      "id": "3e",
+      "authority": "MAS",
+      "question": "We plan to start managing external investors' portfolios from Singapore. What should we establish about MAS licensing or exemptions before starting, and what facts would you need to assess our position? Do not assume we qualify for an exemption. I only need advisory guidance.",
+      "acceptanceGrade": "NOT_RUN",
+      "providerAttempts": 0,
+      "calls": 0,
+      "answerPath": null,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": [],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "semanticIssueScore": null,
+      "synthesisVerification": null,
+      "withheldClaimIds": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "stopReason": "batch stopped during 3b"
+    },
+    {
+      "id": "3a",
+      "authority": "IRAS",
+      "question": "Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.",
+      "acceptanceGrade": "NOT_RUN",
+      "providerAttempts": 0,
+      "calls": 0,
+      "answerPath": null,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": [],
+        "transaction_understanding": [],
+        "accounting_response": [],
+        "grounded_synthesis": [],
+        "claim_verification": []
+      },
+      "semanticIssueScore": null,
+      "synthesisVerification": null,
+      "withheldClaimIds": null,
+      "verifierTokensRelativeToSynthesis": null,
+      "stopReason": "batch stopped during 3b"
+    }
+  ],
+  "aud01": {
+    "readiness": "INSUFFICIENT_LIVE_EVIDENCE",
+    "synthesisDispatches": 0,
+    "claimVerificationDispatches": 0,
+    "ordinaryPassageClassification": "A selected claim has one or more cited passages, and none has a documentContextRef. This revision adds that reference together with needsSemanticSupport=true.",
+    "ordinaryStatutoryClaimsVerified": null,
+    "ordinaryRawUnsupportedVerdicts": null,
+    "ordinaryEffectiveSupportRejections": null,
+    "stageMeasurements": [
+      {
+        "caseId": "3b",
+        "synthesisTokens": null,
+        "verificationTokens": null,
+        "verificationToSynthesisTokenRatio": null,
+        "verificationShareOfCombinedTokens": null,
+        "verificationProviderLatencyMs": null
+      }
+    ],
+    "wholeVerifierCallSavings": {
+      "eligibleObservedCalls": null,
+      "inputPlusOutputTokens": null,
+      "providerLatencyMs": null
+    },
+    "singleRequestWindow": {
+      "localLimitTokens": 8000,
+      "blockedRequest": {
+        "type": "estimated_single_request_window_exceeded",
+        "caseId": "3b",
+        "stage": "grounded_synthesis",
+        "inputEstimate": 5616,
+        "completionHeadroom": 2500,
+        "reservedTokens": 8116,
+        "limit": 8000,
+        "providerDispatched": false,
+        "excessTokens": 116
+      }
+    }
+  }
+}
