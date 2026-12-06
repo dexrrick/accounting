@@ -933,7 +933,9 @@ const supportedRule = quote;
       { claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE' },
       { claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE' }
     ] },
-    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'MAYBE' }] }
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'MAYBE' }] },
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED|UNSUPPORTED', claimType: 'RULE' }] },
+    { verdicts: [{ claimId: deceptiveLimitation.id, support: 'SUPPORTED', claimType: 'RULE|CONDITIONAL_APPLICATION|DEFINITIVE_APPLICATION' }] }
   ];
   for (const malformed of malformedVerdicts) {
     const scripted = scriptedCall(() => ({ claims: [exactRule, deceptiveLimitation] }), () => malformed);
@@ -951,6 +953,17 @@ const supportedRule = quote;
   assert.ok(result);
   assert.ok(!result.messageText.includes(deceptiveLimitation.text), 'support-check provider failures withhold selected claims');
   assert.ok(result.messageText.includes(supportedRule));
+
+  const [generation, verification] = failedReview.calls;
+  const claimExample = JSON.parse(generation.system.match(/\{"claims":.*\}/)[0]).claims[0];
+  const verdictExample = JSON.parse(verification.system.match(/\{"verdicts":.*\}/)[0]).verdicts[0];
+  assert.equal(claimExample.kind, 'RULE', 'the generation example uses one concrete kind');
+  assert.equal(verdictExample.support, 'SUPPORTED', 'the support example uses one concrete support verdict');
+  assert.equal(verdictExample.claimType, 'RULE', 'the support example uses one concrete claim type');
+  for (const { system } of [generation, verification]) {
+    assert.doesNotMatch(system, /"(?:kind|support|claimType)"\s*:\s*"[A-Z_]+\|/,
+      'prompt JSON examples contain no pipe-separated enum values');
+  }
 }
 
 {
@@ -1732,6 +1745,13 @@ const supportedRule = quote;
   await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: malformed.call }), error =>
     /response contract/.test(error.message) && !/verdicts/.test(error.message) &&
     classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
+
+  const pipeKind = scriptedCall(() => ({ claims: [
+    claim('copied-pipe-enum', supportedRule, ['passage-1'], { kind: 'RULE|APPLICATION|ACCOUNTING|LIMITATION' })
+  ] }));
+  await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: pipeKind.call }), error =>
+    /response contract/.test(error.message) && classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
+  assert.equal(pipeKind.calls.length, 1, 'a pipe-separated claim kind is rejected before support verification');
 
   const failures = [
     { error: new Error('401 unauthorized; secret credential and provider body must not leak'), category: 'AUTH_OR_PERMISSION' },
