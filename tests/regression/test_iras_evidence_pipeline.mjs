@@ -50,6 +50,32 @@ const context2024 = {
 const localRate2024Fallback = renderIrasEvidenceResponse({}, context2024, dated2024Case.question, null, 'SFRS_I', 'LOCAL');
 assert.ok(localRate2024Fallback.claimVerification.accepted.some(claim => claim.recordId === rate2024.id && claim.text === rate2024.sourceText),
   'The exact short 9% local rate source remains selectable and verifiable in source-only fallback.');
+
+{
+  let pointerChecks = 0;
+  const pointer = {
+    ...rate2024,
+    id: 'local-quality-reuse-pointer',
+    get recordRole() {
+      pointerChecks++;
+      return 'SOURCE_MAP_POINTER';
+    }
+  };
+  const localRecords = [rate2024, pointer];
+  const grounded = await buildGroundedReasoningContext(dated2024Case.question, null, {
+    async retrieveSources() { return localRecords; },
+    getSourceById(id) { return localRecords.find(record => record.id === id); }
+  }, undefined, { localOnly: true, referenceDate: '2026-10-08' });
+  assert.equal(grounded.sourceMapFallbackTrace.path, 'NOT_NEEDED');
+  assert.equal(pointerChecks, 1, 'The unchanged local record set passes the evidence quality gate once.');
+  assert.ok(grounded.evidenceQuality.eligibleRecords.includes(rate2024));
+  assert.deepEqual(grounded.evidenceQuality.rejectedRecords.find(rejection => rejection.recordId === pointer.id), {
+    recordId: pointer.id,
+    code: 'SOURCE_MAP_POINTER_NOT_EVIDENCE',
+    reason: 'Source-map pointers are routing metadata, not answer evidence.'
+  });
+}
+
 assert.ok(usesIrasEvidencePolicy({...classification,authorities:['IRAS','MAS'],domains:['IRAS_CORPORATE_TAX','MAS_FUNDS']},'Can this fund claim a Singapore income tax exemption?'));
 assert.ok(usesIrasEvidencePolicy({...classification,authorities:['ACRA'],domains:['ACRA_COMPANIES']},'Can we claim GST on this expense?'),'Explicit tax question fails closed even when classification is incomplete');
 assert.equal(usesIrasEvidencePolicy({...classification,authorities:['MOM'],domains:['MOM_EMPLOYMENT']},'What is annual leave entitlement?'),false);
@@ -979,6 +1005,33 @@ try {
     'Rendering complete evidence for one child does not change whole-question completeness.');
   assert.equal(issueLocalMixedResponse.scenarioState.irasEvidencePresentation.status, 'INSUFFICIENT',
     'Whole-question presentation remains insufficient while the relief and motor-car siblings are uncovered.');
+
+  let eligibilityChecks = 0;
+  const applicationRecord = {
+    ...residencyRecord,
+    get sourceType() {
+      eligibilityChecks++;
+      return 'APPLICATION_RULE';
+    }
+  };
+  const rejectedIssueLocalContext = {
+    ...issueLocalMixedContext,
+    evidenceQuality: { ...mixedThreeQuality, eligibleRecords: [applicationRecord] }
+  };
+  const localRejection = renderIrasEvidenceResponse({}, rejectedIssueLocalContext, mixedThreeQuery, null, 'SFRS_I', 'LOCAL');
+  const checksForOneVerification = eligibilityChecks;
+  assert.ok(checksForOneVerification > 0);
+  assert.deepEqual(localRejection.claimVerification.accepted, []);
+  assert.ok(localRejection.claimVerification.rejected.length > 0);
+  assert.ok(localRejection.claimVerification.rejected.every(claim => claim.reason === 'APPLICATION_SOURCE_NOT_ALLOWED'));
+  eligibilityChecks = 0;
+  const providerRejection = renderIrasEvidenceResponse({}, rejectedIssueLocalContext, mixedThreeQuery, null, 'SFRS_I', 'PROVIDER');
+  assert.equal(eligibilityChecks, checksForOneVerification, 'The identical issue-local fallback reuses the first verification.');
+  assert.equal(providerRejection.answerPath, 'PROVIDER_CLAIMS_REJECTED');
+  assert.deepEqual(providerRejection.claimVerification, {
+    accepted: [],
+    rejected: [...localRejection.claimVerification.rejected, ...localRejection.claimVerification.rejected]
+  }, 'Provider and fallback rejection diagnostics keep their original order and multiplicity.');
 
   const unparsedMixedUnderstanding = makeExplainRuleUnderstanding(mixedThreeQuery, [residencyIssue, reliefIssue]);
   const unparsedMixedResponse = renderIrasEvidenceResponse({

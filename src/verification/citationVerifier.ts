@@ -1,6 +1,7 @@
 import type { StandardCitation, StatutoryAuthority } from '../types/accounting';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
-import { defaultSourceRetriever, isAnswerGroundingEligibleSource, type ISourceRetriever } from '../retrieval/sourceRetriever';
+import { isAnswerGroundingEligibleSource, type ISourceRetriever } from '../retrieval/sourceRetriever';
+import { defaultAdvancedSourceRetriever } from '../retrieval/advancedSourceRetriever';
 import { SourceFreshnessManager } from '../standards/sourceFreshnessManager';
 import { hasVerifiedSourceUrlProvenance, isApprovedSingaporeSourceUrl } from '../standards/approvedSourceRegistry';
 import { defaultSourceVersioningManager, SourceVersioningManager } from '../standards/sourceVersioning';
@@ -43,7 +44,7 @@ export class CitationVerifier {
   private versioningManager: SourceVersioningManager;
 
   constructor(
-    retriever: ISourceRetriever = defaultSourceRetriever,
+    retriever: ISourceRetriever = defaultAdvancedSourceRetriever,
     referenceDate?: string,
     versioningManager?: SourceVersioningManager
   ) {

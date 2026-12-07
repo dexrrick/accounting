@@ -18,7 +18,7 @@ import {
   verifyEvidenceClaims
 } from '../verification/claimEvidenceVerifier';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
-import { evaluateIrasApplications } from '../engine/irasApplicationEvaluator';
+import { evaluateIrasApplications } from './irasApplicationEvaluator';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { createIrasEvidencePresentation } from '../utils/irasEvidencePresentation';
 import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
@@ -980,26 +980,22 @@ export function renderIrasEvidenceResponse(
       }
     }
   }
-  const issueLocalSourceClaims = validatedIssueLocalGeneralExplainRule
+  const inputClaims = validatedIssueLocalGeneralExplainRule
     ? selectEvidenceOnlyQuotes(context, query, issueLocalTopics, true, true)
-    : [];
-  const inputClaims = mode === 'LOCAL' || mode === 'BLOCKED' || mode === 'PROVIDER_FAILURE' || mode === 'PROVIDER_NO_CLAIMS'
-    ? selectEvidenceOnlyQuotes(context, query, validatedIssueLocalGeneralExplainRule ? issueLocalTopics : context.classification.topicIds,
-      true, validatedIssueLocalGeneralExplainRule)
-    : validatedIssueLocalGeneralExplainRule ? issueLocalSourceClaims
+    : mode !== 'PROVIDER'
+      ? selectEvidenceOnlyQuotes(context, query)
       : validatedGeneralExplainRule ? providerGeneralClaims : parsed.taxClaims;
-  let verification = verifyEvidenceClaims(inputClaims, quality.eligibleRecords, {
+  const verificationOptions = {
     ...verifierScope, missingFacts: context.missingFacts, targetDate: quality.targetDate
-  });
+  };
+  let verification = verifyEvidenceClaims(inputClaims, quality.eligibleRecords, verificationOptions);
   let answerPath = mode === 'LOCAL' || validatedIssueLocalGeneralExplainRule ? 'VALIDATED_LOCAL'
     : mode === 'PROVIDER' ? 'VERIFIED_PROVIDER_QUOTES' : mode;
   if (mode === 'PROVIDER' && verification.accepted.length === 0) {
-    const sourceOnlyClaims = selectEvidenceOnlyQuotes(context, query,
-      validatedIssueLocalGeneralExplainRule ? issueLocalTopics : context.classification.topicIds,
-      true, validatedIssueLocalGeneralExplainRule);
-    const sourceOnlyVerification = verifyEvidenceClaims(sourceOnlyClaims, quality.eligibleRecords, {
-      ...verifierScope, missingFacts: context.missingFacts, targetDate: quality.targetDate
-    });
+    // A validated issue-local request already used this exact source-only selection.
+    const sourceOnlyVerification = validatedIssueLocalGeneralExplainRule ? verification : verifyEvidenceClaims(
+      selectEvidenceOnlyQuotes(context, query, context.classification.topicIds), quality.eligibleRecords, verificationOptions
+    );
     verification = {
       accepted: sourceOnlyVerification.accepted,
       // Keep the provider rejection visible for diagnostics even when an
@@ -1039,9 +1035,7 @@ export function renderIrasEvidenceResponse(
     if (missingCoveredTopics.length > 0) {
       const supplementalClaims = selectEvidenceOnlyQuotes(context, query, missingCoveredTopics, false,
         validatedIssueLocalGeneralExplainRule);
-      const supplementalVerification = verifyEvidenceClaims(supplementalClaims, quality.eligibleRecords, {
-        ...verifierScope, missingFacts: context.missingFacts, targetDate: quality.targetDate
-      });
+      const supplementalVerification = verifyEvidenceClaims(supplementalClaims, quality.eligibleRecords, verificationOptions);
       const acceptedKeys = new Set(verification.accepted.map(claim => `${claim.recordId}\n${claim.text.trim().toLowerCase()}`));
       verification = {
         accepted: [

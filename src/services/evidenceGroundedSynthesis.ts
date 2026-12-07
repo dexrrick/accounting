@@ -14,7 +14,7 @@ import { isCurrentRequestCompletenessContext } from './requestCompleteness';
 import { verifyEvidenceClaims, type VerifiedEvidenceClaim } from '../verification/claimEvidenceVerifier';
 import { completeVisibleEvidenceListSpan, normalizeEvidenceText, splitEvidenceTextBlocks, visibleEvidenceListSpan } from '../utils/evidenceTextBoundaries';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
-import type { IrasApplicationConclusion } from '../engine/irasApplicationEvaluator';
+import type { IrasApplicationConclusion } from './irasApplicationEvaluator';
 import { validateJournalGroups } from '../verification/journalIntegrity';
 import { renderIrasEvidenceResponse } from './irasEvidencePolicy';
 import { executeStructuredLlmCall } from './aiTransport';

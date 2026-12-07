@@ -13,7 +13,7 @@ import {
 } from '../../src/retrieval/acraMomKnowledge20261027b.ts';
 import { hasPracticalExpansionContradiction, practicalExpansionPointers, supportPracticalExpansionRule } from '../../src/retrieval/practicalStatutoryExpansion.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
-import { identifyAcraAnnualReturnCompanyFacts } from '../../src/engine/acraAnnualReturnApplication.ts';
+import { identifyAcraAnnualReturnCompanyFacts } from '../../src/services/acraAnnualReturnApplication.ts';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import { reconcileQuestionUnderstanding } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { loadStatutoryKnowledgeSources } from '../../scripts/load_statutory_knowledge_sources.mjs';

@@ -8,7 +8,7 @@ import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion } f
 import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261027b';
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
-import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from '../engine/acraAnnualReturnApplication';
+import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from './acraAnnualReturnApplication';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
 import type { LlmUsageCallback } from './aiUsage';

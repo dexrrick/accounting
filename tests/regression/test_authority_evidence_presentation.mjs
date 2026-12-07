@@ -17,7 +17,7 @@ import { InputHandlerPanel } from '../../src/components/InputHandlerPanel.tsx';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { buildAuthorityWorkstreams } from '../../src/services/authorityWorkstreams.ts';
 import { renderAuthorityEvidenceResponseText } from '../../src/services/authorityEvidenceResponse.ts';
-import { applyAcraAnnualReturnDeadline, identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from '../../src/engine/acraAnnualReturnApplication.ts';
+import { applyAcraAnnualReturnDeadline, identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from '../../src/services/acraAnnualReturnApplication.ts';
 import { createRequestCompletenessContext, ensureRequestCompletenessContext } from '../../src/services/requestCompleteness.ts';
 import { getRequestedQuestionConcepts, reconcileQuestionUnderstanding } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { defaultQueryTopicResolver, isBoundedAcraAnnualReturnMissingFactsQuestion } from '../../src/retrieval/queryTopicResolver.ts';

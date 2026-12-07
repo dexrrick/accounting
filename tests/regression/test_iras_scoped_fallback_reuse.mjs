@@ -103,6 +103,12 @@ try {
     'Sufficient mapped IRAS evidence does not reach IRAS official-domain search.');
   assert.ok(result.records.some(record => record.tags.includes('iras-individual-cpf-relief')),
     'The mapped CPF relief page is reused as an eligible record.');
+  const registeredDecisions = result.trace.coverageDecisions.filter(decision => decision.scope === 'REGISTERED');
+  assert.equal(registeredDecisions.length, 2,
+    'The mapped and sitemap checkpoints share their coverage assessments with the corresponding routing decisions.');
+  assert.ok(registeredDecisions.every(decision =>
+    decision.eligibleRecordIds.some(id => id.startsWith('LIVE_TOPIC_iras-individual-cpf-relief_'))),
+  'Checkpoint reuse retains the live CPF admission and its source record.');
   assert.equal(fetchRequests.some(url => /\/srs-contributions-and-tax-relief(?:\?|$)/i.test(url)), false,
     'The complete mapped CPF page does not trigger an unrelated SRS page fetch.');
   assert.equal(result.trace.attempts.some(attempt => /\/srs-contributions-and-tax-relief(?:\?|$)/i.test(attempt.candidateUrl || '')), false,

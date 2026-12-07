@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { ShieldCheck, ExternalLink, Scale, FileText, Calendar, AlertTriangle, Building, Landmark, Info } from 'lucide-react';
 import { getAuthorityBadgeInfo, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { defaultCitationVerifier } from '../verification/citationVerifier';
-import { defaultSourceRetriever } from '../retrieval/sourceRetriever';
+import { defaultAdvancedSourceRetriever } from '../retrieval/advancedSourceRetriever';
 import { sameVerifiedDocumentBinding } from '../standards/sharedDocumentAdmission';
 import { SOURCE_REGISTRY_CHANGE_EVENT } from '../retrieval/sourceRegistryEvents';
 import { formatSingaporeDate } from '../utils/dateUtils';
@@ -452,7 +452,7 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
                 return uniqueCitations.map((cite, cIdx) => {
                   const badge = getAuthorityBadgeInfo(cite.authority);
                   const boundRecord = cite.sourceBinding
-                    ? defaultSourceRetriever.getSourceById(cite.sourceBinding.recordId)
+                    ? defaultAdvancedSourceRetriever.getSourceById(cite.sourceBinding.recordId)
                     : undefined;
                   const citationVerification = defaultCitationVerifier.verifyCitation(
                     cite,

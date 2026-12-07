@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { evaluateIrasApplications } from '../../src/engine/irasApplicationEvaluator.ts';
+import { evaluateIrasApplications } from '../../src/services/irasApplicationEvaluator.ts';
 import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import { renderIrasEvidenceResponse } from '../../src/services/irasEvidencePolicy.ts';

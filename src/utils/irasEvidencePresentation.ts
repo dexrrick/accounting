@@ -10,7 +10,7 @@ import type { QuestionClassificationResult } from '../classification/questionCla
 import type { EvidenceQualityAssessment } from '../retrieval/evidenceQualityGate';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import type { VerifiedEvidenceClaim } from '../verification/claimEvidenceVerifier';
-import type { IrasApplicationConclusion } from '../engine/irasApplicationEvaluator';
+import type { IrasApplicationConclusion } from '../services/irasApplicationEvaluator';
 import { getSafeOfficialUrl } from './statutoryLinkResolver';
 
 export interface IrasEvidencePresentationInput {

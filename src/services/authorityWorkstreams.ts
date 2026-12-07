@@ -27,7 +27,7 @@ import {
   applyAcraAnnualReturnDeadline,
   identifyAcraAnnualReturnCompanyFacts,
   isAcraAnnualReturnApplicationQuestion
-} from '../engine/acraAnnualReturnApplication';
+} from './acraAnnualReturnApplication';
 import { getCoverageTopicsByIds, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
 import { completeVisibleEvidenceListSpan, splitEvidenceTextBlocks } from '../utils/evidenceTextBoundaries';
 import { defaultSourceVersioningManager, type SourceVersioningManager } from '../standards/sourceVersioning';

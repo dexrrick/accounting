@@ -22,7 +22,8 @@ import { getRequestTimeoutMs, throwIfRequestAborted } from './requestDeadline';
 import { defaultCitationVerifier } from '../verification/citationVerifier';
 import { appendStatutorySourceFooter, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { formatSingaporeDate } from '../utils/dateUtils';
-import { assembleDeterministicResponse, guardUnconditionalMealInputTaxClaim, hasUnresolvedMealInputTaxEligibility } from '../engine/responseAssembler';
+import { assembleDeterministicResponse } from '../engine/responseAssembler';
+import { createMealInputTaxGuard } from './mealInputTaxGuard';
 import { extractAccountingContext } from './conversationAccountingState';
 import { hasVerifiedSourceUrlProvenance, isApprovedSingaporeSourceUrl } from '../standards/approvedSourceRegistry';
 import {
@@ -2509,17 +2510,12 @@ export async function resolveMappedOfficialSourceFallback(
     return assessment;
   };
   const unresolvedRegisteredTopics = (): MappedCoverageTopic[] => {
+    if (topicsRequiringFallback.length === 0) return [];
     const uncovered = new Set(registeredCoverageAssessment().uncoveredTopicIds);
     return topicsRequiringFallback.filter(topic => topic.domainId.startsWith('IRAS_')
       ? uncovered.has(topic.id)
       : !hasAdequateCoverage([topic]));
   };
-  const registeredCoverageAdequate = (): boolean => topicsRequiringFallback.length === 0 ||
-    unresolvedRegisteredTopics().length === 0;
-  const provisionalCoverageAdequate = (): boolean => provisionalTopics.length === 0 ||
-    provisionalTopics.every(topic => topicCovered(topic));
-  const allRequiredCoverageAdequate = (): boolean => registeredCoverageAdequate() && provisionalCoverageAdequate();
-
   // Stage 1: try every applicable reviewed map before beginning any discovery.
   for (const { topic, applicablePointers, historicalStatutoryQuery } of topicWork) {
     mappedStageAttempted ||= applicablePointers.length > 0;
@@ -2570,10 +2566,9 @@ export async function resolveMappedOfficialSourceFallback(
       }
     }
   }
-  const mappedCoverageAdequate = topicsRequiringFallback.length > 0 && registeredCoverageAdequate();
+  const unresolvedAfterMapped = unresolvedRegisteredTopics();
+  const mappedCoverageAdequate = topicsRequiringFallback.length > 0 && unresolvedAfterMapped.length === 0;
 
-  const sitemapTopics = (): MappedCoverageTopic[] =>
-    !registeredCoverageAdequate() ? unresolvedRegisteredTopics() : [];
   const discoverSitemapForTopic = async (topic: MappedCoverageTopic, isAuthorityQuery: boolean): Promise<void> => {
     throwIfRequestAborted(options.signal);
     const work = topicWork.find(item => item.topic.id === topic.id);
@@ -2684,7 +2679,7 @@ export async function resolveMappedOfficialSourceFallback(
 
   // Stage 2: discover from official indexes for each topic that remains
   // uncovered after the complete mapped-source pass.
-  for (const topic of sitemapTopics()) await discoverSitemapForTopic(topic, false);
+  for (const topic of unresolvedAfterMapped) await discoverSitemapForTopic(topic, false);
   throwIfRequestAborted(options.signal);
 
   // Keep the validated issue-local discovery scope independent of registered
@@ -2769,7 +2764,11 @@ export async function resolveMappedOfficialSourceFallback(
   for (const topic of provisionalTopics.filter(candidate => !topicCovered(candidate))) {
     await discoverSitemapForTopic(topic, true);
   }
-  const sitemapCoverageAdequate = allRequiredCoverageAdequate();
+  const unresolvedAfterSitemap = [
+    ...unresolvedRegisteredTopics(),
+    ...provisionalTopics.filter(topic => !topicCovered(topic))
+  ];
+  const sitemapCoverageAdequate = unresolvedAfterSitemap.length === 0;
 
   const discoverOnlineForTopic = async (topic: MappedCoverageTopic, isAuthorityQuery: boolean): Promise<void> => {
     throwIfRequestAborted(options.signal);
@@ -2866,15 +2865,9 @@ export async function resolveMappedOfficialSourceFallback(
 
   // Stage 3 is reached only after all applicable sitemap candidates have been
   // attempted and at least one required scope remains uncovered.
-  if (!allRequiredCoverageAdequate()) {
-    const unresolved = [
-      ...(!registeredCoverageAdequate() ? unresolvedRegisteredTopics() : []),
-      ...provisionalTopics.filter(topic => !topicCovered(topic))
-    ];
-    for (const topic of unresolved) {
-      throwIfRequestAborted(options.signal);
-      await discoverOnlineForTopic(topic, topic.id.startsWith('iras-authority-query-'));
-    }
+  for (const topic of unresolvedAfterSitemap) {
+    throwIfRequestAborted(options.signal);
+    await discoverOnlineForTopic(topic, topic.id.startsWith('iras-authority-query-'));
   }
   throwIfRequestAborted(options.signal);
 
@@ -2884,7 +2877,8 @@ export async function resolveMappedOfficialSourceFallback(
     : anyMappedAttempt
       ? 'MAPPED_SOURCE_REJECTED'
       : 'NO_VERIFIED_MAP';
-  const finalCoverageAdequate = allRequiredCoverageAdequate();
+  const finalCoverageAdequate = sitemapCoverageAdequate ||
+    (unresolvedRegisteredTopics().length === 0 && provisionalTopics.every(topicCovered));
   const stages: NonNullable<SourceMapFallbackTrace['stages']> = [
     { stage: 'LOCAL_VERIFIED', status: options.localEvidenceAdequate ? 'SUFFICIENT' : 'EXHAUSTED', reason: options.localEvidenceAdequate ? 'Reviewed local evidence covered the routed request; live discovery was not needed.' : 'Local retrieval was insufficient for at least one routed topic.' },
     { stage: 'MAPPED_SOURCE', status: mappedCoverageAdequate ? 'SUFFICIENT' : mappedStageAttempted ? 'EXHAUSTED' : 'SKIPPED', reason: mappedStageAttempted ? 'Every applicable reviewed source-map pointer was attempted before discovery; adequacy was checked against each routed topic.' : 'No applicable reviewed source-map pointer was available.' },
@@ -3184,14 +3178,16 @@ export async function buildGroundedReasoningContext(
     ...getExplicitlyLinkedGstRateRecords(userInput, localRetrieved, retriever)
   ];
   const initiallyMatchedCoverage = getCoverageTopicsByIds(evidenceTopicIds) as MappedCoverageTopic[];
-  const localQuality = irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
-    query: userInput, topicIds: evidenceTopicIds, records: contextualLocalRetrieved,
+  const qualityScope = {
+    query: userInput, topicIds: evidenceTopicIds,
     missingFacts: classification.missingFacts,
-    provisionalTopics: authorityDiscoveryContexts,
     requestedConcepts,
     ...scopedEvidenceRuleInput,
-    authorities: ['IRAS'],
+    authorities: ['IRAS' as const],
     referenceDate: retrievalOptions.referenceDate || TargetDateResolver.CURRENT_SYSTEM_DATE
+  };
+  const localQuality = irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
+    ...qualityScope, records: contextualLocalRetrieved, provisionalTopics: authorityDiscoveryContexts
   }), classification.missingFacts) : undefined;
   const localRetrievedIds = new Set(contextualLocalRetrieved.map(record => record.id));
   const locallyUncoveredConcepts = new Set(localQuality?.uncoveredConcepts || []);
@@ -3236,15 +3232,15 @@ export async function buildGroundedReasoningContext(
   });
   throwIfRequestAborted(retrievalOptions.signal);
   const allRetrieved = [...contextualLocalRetrieved, ...mappedFallback.records];
-  const evidenceQuality = irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
-    query: userInput, topicIds: evidenceTopicIds, records: allRetrieved,
-    missingFacts: classification.missingFacts, sourceMapFallbackTrace: mappedFallback.trace,
-    provisionalTopics: mappedFallback.provisionalTopics.length ? mappedFallback.provisionalTopics : authorityDiscoveryContexts,
-    requestedConcepts,
-    ...scopedEvidenceRuleInput,
-    authorities: ['IRAS'],
-    referenceDate: retrievalOptions.referenceDate || TargetDateResolver.CURRENT_SYSTEM_DATE
-  }), classification.missingFacts) : undefined;
+  // The no-work path has no new records, scopes or live admission proof.
+  // Reassess after attempted retrieval, including when it finds no records.
+  const evidenceQuality = mappedFallback.trace.path === 'NOT_NEEDED' &&
+      mappedFallback.records.length === 0 && mappedFallback.provisionalTopics.length === 0
+    ? localQuality
+    : irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
+      ...qualityScope, records: allRetrieved, sourceMapFallbackTrace: mappedFallback.trace,
+      provisionalTopics: mappedFallback.provisionalTopics.length ? mappedFallback.provisionalTopics : authorityDiscoveryContexts
+    }), classification.missingFacts) : undefined;
   const retrieved = evidenceQuality ? evidenceQuality.eligibleRecords : allRetrieved;
 
   // 3. Four-Tier Evidence Sorting based explicitly on evidenceTier
@@ -3789,19 +3785,9 @@ export function postProcessAIResponse(
     : (deterministicScenario?.transactionTitle || currentScenario?.transactionTitle || 'Accounting Transaction');
 
   // Verify and normalize statutory advisories
+  const mealInputTaxGuard = createMealInputTaxGuard(userInput, groundedContext, groundedContext.missingFacts);
   const statutoryAdvisory = (parsed.statutoryAdvisory || deterministicScenario?.statutoryAdvisory || currentScenario?.statutoryAdvisory || []).map((adv: any) => ({
-    ...adv,
-    ...(typeof adv.summary === 'string' ? {
-      summary: guardUnconditionalMealInputTaxClaim(adv.summary, userInput, groundedContext, groundedContext.missingFacts)
-    } : {}),
-    ...(Array.isArray(adv.keyRules) ? {
-      keyRules: adv.keyRules.map((rule: string) =>
-        guardUnconditionalMealInputTaxClaim(rule, userInput, groundedContext, groundedContext.missingFacts)
-      )
-    } : {}),
-    ...(hasUnresolvedMealInputTaxEligibility(userInput, groundedContext.missingFacts) && typeof adv.isGstClaimable === 'boolean'
-      ? { isGstClaimable: undefined }
-      : {}),
+    ...mealInputTaxGuard.advisory(adv),
     officialUrl: getSafeOfficialUrl(adv.officialUrl, adv.statuteOrAct, adv.sectionOrSchedule, adv.authority, retrievedEvidenceScope) || undefined
   }));
 
@@ -3840,12 +3826,7 @@ export function postProcessAIResponse(
     }
   }
 
-  uncertaintyDisclaimer = guardUnconditionalMealInputTaxClaim(
-    uncertaintyDisclaimer,
-    userInput,
-    groundedContext,
-    groundedContext.missingFacts
-  );
+  uncertaintyDisclaimer = mealInputTaxGuard.text(uncertaintyDisclaimer);
 
   // Ensure assumptions are explicit and separated from missing facts
   const assumptions: ExplicitAssumption[] = [
@@ -3864,15 +3845,9 @@ export function postProcessAIResponse(
     transactionTitle: finalTitle,
     functionalCurrency: parsed.functionalCurrency || deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency || 'SGD',
     transactionCurrency: parsed.transactionCurrency || deterministicScenario?.transactionCurrency || currentScenario?.transactionCurrency || 'SGD',
-    accountingTreatmentSummary: typeof selectedAccountingTreatmentSummary === 'string'
-      ? guardUnconditionalMealInputTaxClaim(selectedAccountingTreatmentSummary, userInput, groundedContext, groundedContext.missingFacts)
-      : selectedAccountingTreatmentSummary,
-    singaporeTaxTreatmentSummary: typeof selectedSingaporeTaxTreatmentSummary === 'string'
-      ? guardUnconditionalMealInputTaxClaim(selectedSingaporeTaxTreatmentSummary, userInput, groundedContext, groundedContext.missingFacts)
-      : selectedSingaporeTaxTreatmentSummary,
-    regulatoryMandatesSummary: typeof selectedRegulatoryMandatesSummary === 'string'
-      ? guardUnconditionalMealInputTaxClaim(selectedRegulatoryMandatesSummary, userInput, groundedContext, groundedContext.missingFacts)
-      : selectedRegulatoryMandatesSummary,
+    accountingTreatmentSummary: mealInputTaxGuard.optionalText(selectedAccountingTreatmentSummary),
+    singaporeTaxTreatmentSummary: mealInputTaxGuard.optionalText(selectedSingaporeTaxTreatmentSummary),
+    regulatoryMandatesSummary: mealInputTaxGuard.optionalText(selectedRegulatoryMandatesSummary),
     effectiveDateOrTiming: parsed.effectiveDateOrTiming || deterministicScenario?.effectiveDateOrTiming || currentScenario?.effectiveDateOrTiming,
     uncertaintyDisclaimer: uncertaintyDisclaimer || undefined,
     authorityStatus: computedAuthorityStatus,
@@ -3897,7 +3872,7 @@ export function postProcessAIResponse(
 
   return {
     messageText: appendStatutorySourceFooter(
-      guardUnconditionalMealInputTaxClaim(parsed.messageText || '', userInput, groundedContext, groundedContext.missingFacts),
+      mealInputTaxGuard.text(parsed.messageText || ''),
       scenarioState,
       retrievedEvidenceScope
     ),
