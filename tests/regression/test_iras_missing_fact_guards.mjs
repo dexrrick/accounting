@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
+import { assembleDeterministicResponse } from '../../src/engine/responseAssembler.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
+import { postProcessAIResponse } from '../../src/services/groundingContextBuilder.ts';
 import {
   guardUnconditionalMealInputTaxClaim,
   hasUnresolvedMealInputTaxEligibility
-} from '../../src/engine/responseAssembler.ts';
+} from '../../src/services/mealInputTaxGuard.ts';
 import { convertToAdvisory, SINGAPORE_STATUTORY_REPOSITORY } from '../../src/standards/singaporeStatutesKnowledge.ts';
 
 const taxExpense = classifyQuestion('Can we deduct this company expense for income tax?');
@@ -63,6 +65,63 @@ const unrelatedFactMealResponse = guardUnconditionalMealInputTaxClaim(
 );
 assert.equal(unrelatedFactMealResponse, unsupportedMealClaim,
   'A missing corporate-tax fact alone must not trigger the meal GST prose guard.');
+
+const missingMealInvoice = 'Supporting tax invoice for the GST claim';
+const mealContext = {
+  ...emptyGroundedEvidence,
+  classification: { ...classifyQuestion(mixedMealQuestion), intent: 'HYBRID' },
+  assumptions: [],
+  missingFacts: [missingMealInvoice],
+  currentInformationRequired: false
+};
+const conditionalMealRule = 'Input GST on the meal is claimable only if the ordinary input-tax conditions are met.';
+const mealAdvisory = {
+  authority: 'IRAS',
+  statuteOrAct: 'GST Act 1993',
+  sectionOrSchedule: 'Section 19',
+  topic: 'Customer meals',
+  summary: unsupportedMealClaim,
+  keyRules: [unsupportedMealClaim, conditionalMealRule],
+  officialUrl: '',
+  isGstClaimable: true
+};
+const mealFixture = {
+  scenarioType: 'UNIVERSAL',
+  rawQuery: mixedMealQuestion,
+  regulatoryMandatesSummary: unsupportedMealClaim
+};
+const compactMeal = assembleDeterministicResponse({
+  messageText: mixedMealResponse,
+  treatment: unsupportedMealClaim,
+  singaporeTaxImpact: unsupportedMealClaim,
+  uncertaintyDisclaimer: unsupportedMealClaim,
+  statutoryAdvisory: [mealAdvisory],
+  missingFacts: [missingMealInvoice]
+}, mixedMealQuestion, null, { ...mealContext, missingFacts: [] }, mealFixture, 'SFRS_I');
+const legacyMeal = postProcessAIResponse({
+  messageText: mixedMealResponse,
+  accountingTreatmentSummary: unsupportedMealClaim,
+  singaporeTaxTreatmentSummary: unsupportedMealClaim,
+  regulatoryMandatesSummary: unsupportedMealClaim,
+  statutoryAdvisory: [{ ...mealAdvisory, isGstClaimable: false }]
+}, null, mixedMealQuestion, mealContext);
+
+for (const response of [compactMeal, legacyMeal]) {
+  const state = response.scenarioState;
+  const advice = state.statutoryAdvisory[0];
+  for (const text of [response.messageText, state.accountingTreatmentSummary,
+    state.singaporeTaxTreatmentSummary, state.regulatoryMandatesSummary, advice.summary, advice.keyRules[0]]) {
+    assert.match(text, /Do not assume input GST.*always claimable/i);
+    assert.ok(text.includes(missingMealInvoice));
+    assert.ok(!text.includes(unsupportedMealClaim));
+  }
+  assert.ok(response.messageText.includes('Record Dr Meals Expense SGD 200 and Cr Cash SGD 200'));
+  assert.equal(advice.keyRules[1], conditionalMealRule);
+  assert.equal(advice.isGstClaimable, undefined);
+  assert.ok(state.uncertaintyDisclaimer.includes(missingMealInvoice));
+}
+assert.match(compactMeal.scenarioState.uncertaintyDisclaimer, /Do not assume input GST.*always claimable/i);
+assert.ok(!compactMeal.scenarioState.uncertaintyDisclaimer.includes(unsupportedMealClaim));
 
 const managementFee = classifyQuestion('Must we pay withholding tax on a management fee to an overseas company?');
 assert.ok(managementFee.domains.includes('IRAS_CORPORATE_TAX'));

@@ -25,7 +25,7 @@ import { SourceVersioningManager, computeSha256Bytes } from '../../src/standards
 import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
 import { verifySharedDocumentAdmission } from '../../src/standards/sharedDocumentAdmission.ts';
 import { findRecordEligibilityRejection, verifyEvidenceClaims } from '../../src/verification/claimEvidenceVerifier.ts';
-import { applyAcraAnnualReturnDeadline } from '../../src/engine/acraAnnualReturnApplication.ts';
+import { applyAcraAnnualReturnDeadline } from '../../src/services/acraAnnualReturnApplication.ts';
 import { AuthorityCompliancePanel } from '../../src/components/AuthorityCompliancePanel.tsx';
 import { ManualAcraActiveVersionReceipt } from '../../src/components/ManualAcraReviewPanel.tsx';
 import { createAuthorityEvidencePresentation } from '../../src/utils/authorityEvidencePresentation.ts';

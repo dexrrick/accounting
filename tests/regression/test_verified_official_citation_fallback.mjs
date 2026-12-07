@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { ControlledWebRetriever } from '../../src/retrieval/controlledWebRetriever.ts';
 import { SourceCache } from '../../src/retrieval/sourceCache.ts';
 import { defaultSourceRetriever } from '../../src/retrieval/sourceRetriever.ts';
+import { defaultAdvancedSourceRetriever } from '../../src/retrieval/advancedSourceRetriever.ts';
 import { resolveMappedOfficialSourceFallback } from '../../src/services/groundingContextBuilder.ts';
 import { CitationVerifier, defaultCitationVerifier } from '../../src/verification/citationVerifier.ts';
 import { buildSsoUrl, getSafeOfficialUrl, sanitizeStatutoryLinks } from '../../src/utils/statutoryLinkResolver.ts';
@@ -247,12 +248,30 @@ async function run() {
   const ifrs9Record = defaultSourceRetriever.findSourcesByStandardOrAct('SFRS(I) 9')
     .find(record => record.officialSourceUrl === ifrs9Url);
   assert.ok(ifrs9Record, 'The verified local SFRS(I) 9 source remains in the source registry');
-  assert.equal(defaultCitationVerifier.verifyCitation({
+  const ifrs9Citation = {
     standard: ifrs9Record.standardOrActCode,
     paragraph: ifrs9Record.paragraphOrSection,
     authority: ifrs9Record.authority,
     officialSourceUrl: ifrs9Url
-  }).isValid, true, 'The exact explicitly grandfathered SFRS(I) 9 URL remains usable');
+  };
+  const admissionOptions = { targetDate: '2026-10-01', referenceDate: '2026-11-30' };
+  const originalFind = defaultAdvancedSourceRetriever.findSourcesByStandardOrAct;
+  const advancedLookups = [];
+  try {
+    defaultAdvancedSourceRetriever.findSourcesByStandardOrAct = function (...args) {
+      advancedLookups.push(args);
+      return originalFind.apply(this, args);
+    };
+    const verified = defaultCitationVerifier.verifyCitation(ifrs9Citation, ifrs9Record.authority, [ifrs9Record], admissionOptions);
+    assert.equal(verified.isValid, true, 'The exact explicitly grandfathered SFRS(I) 9 URL remains usable');
+    assert.equal(verified.matchedRecord.id, ifrs9Record.id);
+    assert.equal(verified.structuralVerificationOnly, true);
+    assert.deepEqual(advancedLookups, [[ifrs9Citation.standard, undefined, {
+      ...admissionOptions, expectedAuthority: ifrs9Record.authority
+    }]], 'Default verification looks up the source through the advanced retriever with the requested date and authority');
+  } finally {
+    defaultAdvancedSourceRetriever.findSourcesByStandardOrAct = originalFind;
+  }
 
   // Mapped retrieval uses an explicit pointer, fetches its topic, and keeps evidence CANDIDATE-only.
   const mappedRetriever = new ControlledWebRetriever(undefined, new SourceCache());

@@ -91,7 +91,7 @@ import { buildAdvisoryConversation, classifyAdvisoryFailure, generateAiFirstAdvi
   isHighRiskStatutoryClaim } from './aiFirstAdvisory';
 import { hasCompleteGroundedSynthesisResponseEvidence, tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
-import type { IrasApplicationConclusion } from '../engine/irasApplicationEvaluator';
+import type { IrasApplicationConclusion } from './irasApplicationEvaluator';
 import { defaultQueryTopicResolver } from '../retrieval/queryTopicResolver';
 
 export interface GeminiResponse {

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ExternalLink, ShieldCheck } from 'lucide-react';
 import type { AuthorityEvidencePresentation, AuthorityPresentedClaim, AuthorityPresentedWorkstream } from '../utils/authorityEvidencePresentation';
 import { hasCompleteRequestRepresentation } from '../utils/authorityEvidencePresentation';
-import { defaultSourceRetriever } from '../retrieval/sourceRetriever';
+import { defaultAdvancedSourceRetriever } from '../retrieval/advancedSourceRetriever';
 import type { ISourceRetriever } from '../retrieval/sourceRetriever';
 import { sameVerifiedDocumentBinding, verifySharedDocumentAdmission } from '../standards/sharedDocumentAdmission';
 import { SOURCE_REGISTRY_CHANGE_EVENT } from '../retrieval/sourceRegistryEvents';
@@ -51,7 +51,7 @@ function bindingStatus(claim: AuthorityPresentedClaim, sourceRetriever: ISourceR
 }
 
 export const AuthorityCompliancePanel: React.FC<AuthorityCompliancePanelProps> = ({
-  presentation, sourceRetriever = defaultSourceRetriever
+  presentation, sourceRetriever = defaultAdvancedSourceRetriever
 }) => {
   const [, setRegistryRevision] = useState(0);
   useEffect(() => {
