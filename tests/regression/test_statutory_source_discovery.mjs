@@ -1347,8 +1347,8 @@ assert.ok(semanticMasTargets.some(topicId => topicId.startsWith('iras-authority-
 assert.ok(unvalidatedMasTargets.includes('mas-cms-licence'), 'Missing semantic context retains existing mapped source fallback.');
 assert.equal(unvalidatedMasTargets.some(topicId => topicId.startsWith('iras-authority-query-issue-mas-')), false,
   'Missing semantic context cannot create or attach the transient issue target.');
-// The captured salary/overtime comparison admits Paying salary under its
-// validated transient topic and carries exact quotations into the workstream.
+// The captured salary/overtime comparison maps to salary payment and carries
+// both exact deadline quotations into the workstream.
 const capturedMomSample = capturedSeedSamples.find(sample => sample.authority === 'MOM');
 const capturedMomUnderstanding = oracleUnderstandingFor([capturedMomSample]);
 const capturedMomReconciliation = reconcileQuestionUnderstanding(capturedMomSample.query,
@@ -1378,8 +1378,10 @@ assert.ok(capturedMomOrdinaryDeadline && capturedMomOvertimeDeadline &&
   capturedMomAdmittedSource.sourceText.includes(capturedMomOrdinaryDeadline.quote) &&
   capturedMomAdmittedSource.sourceText.includes(capturedMomOvertimeDeadline.quote),
   'Exact ordinary-salary and overtime deadline quotes reach the workstream bound to the admitted Paying salary source.');
-assert.equal(capturedMomIssue.evidenceStatus, 'INSUFFICIENT',
-  'The admitted salary page does not by itself satisfy the separately registered mom_overtime topic.');
+assert.deepEqual(capturedMomReconciliation.issuePlan.issues.map(issue => [issue.status, issue.mappedTopicIds]),
+  [['MAPPED', ['mom-salary-payment']]], 'the payment deadline comparison owns only the salary-payment topic');
+assert.equal(capturedMomIssue.evidenceStatus, 'VERIFIED',
+  'Paying salary supports both deadlines within the mapped salary-payment issue.');
 
 // New MOM salary explanations run through the same semantic reconciliation,
 // official discovery, page fetch, source admission, exact-quote verification,

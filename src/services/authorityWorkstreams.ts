@@ -23,6 +23,7 @@ import type {
   PlannedAuthorityWorkstream
 } from '../types/authorityEvidence';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
+import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from '../standards/masReviewedFundManagementGuidance';
 import {
   applyAcraAnnualReturnDeadline,
   identifyAcraAnnualReturnCompanyFacts,
@@ -44,7 +45,7 @@ import {
 import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
 import { supportBoundedStatutoryAdvisory } from '../retrieval/statutoryAdvisorySupport';
 import { supportMasCmsDefinition, supportMasCmsRule } from '../retrieval/masCmsRuleSupport';
-import { isCpfMasPracticalRuleComponentQuote } from '../retrieval/cpfMasPracticalRules';
+import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDuty } from '../retrieval/cpfMasPracticalRules';
 import { supportIrasAcraPracticalRuleSource } from '../retrieval/irasAcraPracticalRules';
 import { isIrasCpfQualitativeRateFactorRequest, selectIrasCpfCoverageQuotes, supportIrasCpfCoverageRule } from '../retrieval/irasCpfCoverageRules';
 import { selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule } from '../retrieval/momAcraMasCoverageRules';
@@ -1608,7 +1609,8 @@ function practicalRuleIssueTextSupport(
   query: string,
   issue: ReconciledSemanticQuestionIssue,
   topic: SingaporeCoverageTopic,
-  concept?: RequestedQuestionConcept
+  concept?: RequestedQuestionConcept,
+  record?: AuthoritativeSourceRecord
 ): boolean | undefined {
   const coverageRequest = {
     authority: topic.authorities[0] || '', topicId: topic.id,
@@ -1648,13 +1650,14 @@ function practicalRuleIssueTextSupport(
       : topicAuthority === 'CPF'
         ? issue.population === 'EMPLOYER' || issue.population === 'EMPLOYEE' && cpfEmployeeRuleProof &&
           ['EXPLAIN_RULE', 'CALCULATE'].includes(issue.operation)
-        : issue.population === expectedPopulation;
+        : issue.population === expectedPopulation ||
+          topic.id === 'mas-fund-management-exemptions' && issue.population === 'FUND';
     const scopeMatches = issue.status === 'MAPPED' && topicAuthority &&
       issue.domain === expectedDomain[topicAuthority] && issue.governingAuthorities.length === 1 &&
       issue.governingAuthorities[0] === topicAuthority && issue.mappedTopicIds.includes(topic.id) &&
       allowedOperations.includes(issue.operation) &&
       populationMatches;
-    if (!scopeMatches || coverageSupport !== true) return false;
+    if (!scopeMatches) return false;
     // This receives only concepts already uniquely assigned to this issue by requestedConceptsForIssue.
     if (concept && (concept.role === 'CONTEXT_ONLY' ||
         !concept.topicIds.includes(topic.id) && concept.topicIds.length > 0 ||
@@ -1662,6 +1665,15 @@ function practicalRuleIssueTextSupport(
         concept.semanticPopulation !== undefined && concept.semanticPopulation !== issue.population ||
         concept.semanticAuthorities !== undefined &&
           (concept.semanticAuthorities.length !== 1 || concept.semanticAuthorities[0] !== topicAuthority))) return false;
+    const licensingConcept = concept && [concept.label, ...concept.terms].some(term =>
+      /\blicen[cs](?:e|ing)\b/i.test(term) && !/\bexempt\w*\b/i.test(term));
+    // The joint fund-management issue can cite the ordinary licence duty
+    // separately from the complete, qualified class-exemption passage.
+    if (record?.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id && record.provenance === 'LOCAL_STATIC' &&
+        topic.id === 'mas-fund-management-exemptions' && issue.operation === 'EXPLAIN_RULE' &&
+        /\blicen[cs](?:e|ing)\s+(?:and|or)\s+exemptions?\b/i.test(issue.subject) &&
+        supportsMasFundManagementLicenceDuty(text)) return !concept || Boolean(licensingConcept);
+    if (coverageSupport !== true) return false;
     if (concept) {
       const conceptRequest = { ...coverageRequest, subject: [concept.label, ...concept.terms].join(' ') };
       const conceptSupport = supportPracticalExpansionRule(conceptRequest) ?? supportIrasCpfCoverageRule(conceptRequest) ??
@@ -2369,7 +2381,7 @@ function issueClaimCoverage(
       ));
       const momSalarySupport = momSalaryPaymentIssueSupport(claim.quote, issue, authority, originalQuery);
       const practicalRuleSupport = record && issueTopicBound
-        ? practicalRuleIssueTextSupport(claim.quote, originalQuery, issue, topic)
+        ? practicalRuleIssueTextSupport(claim.quote, originalQuery, issue, topic, undefined, record)
         : undefined;
       const supportsTopic = practicalRuleSupport !== undefined
         ? practicalRuleSupport
@@ -2397,7 +2409,7 @@ function issueClaimCoverage(
           if (!issueTopicBoundToRecord(record, topic, originalQuery, issue.subject)) continue;
           const expansionText = completeExpansionClaimText(claim, claims, record, topic, originalQuery, issue.subject);
           if (expansionText) return practicalRuleIssueTextSupport(expansionText, originalQuery, issue, topic, concept) === true;
-          const practicalRuleConceptSupport = practicalRuleIssueTextSupport(claim.quote, originalQuery, issue, topic, concept);
+          const practicalRuleConceptSupport = practicalRuleIssueTextSupport(claim.quote, originalQuery, issue, topic, concept, record);
           if (practicalRuleConceptSupport !== undefined) return practicalRuleConceptSupport;
         }
       }
@@ -2831,6 +2843,18 @@ async function evaluateIssue(
         isCpfMasPracticalRuleComponentQuote({ authority: 'MAS', topicId: 'mas-lfmc',
           subject: issue.subject, query, sourceText: record.sourceText }, claim.quote)) return true;
     if (!passesBoundedStatutoryAdvisorySupport(claim.quote, plan.authority, issue, evidenceTopics, query)) return false;
+    // The motor-car definition list qualifies the purchase restriction but
+    // does not independently establish a recovery rule. Keep this complete,
+    // already verified local quotation available to the synthesis verifier.
+    if (plan.authority === 'IRAS' && issue.domain === 'IRAS_GST' && issue.population === 'COMPANY' &&
+        claim.supportKind === 'EXACT_SOURCE_QUOTE' && record.id === 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS' &&
+        record.provenance === 'LOCAL_STATIC' && evidenceTopics.some(topic =>
+          topic.id === 'iras-gst-motor-vehicles' && topicBoundToRecord(record, topic))) {
+      const blocks = splitEvidenceTextBlocks(claim.quote);
+      const listIndex = blocks.findIndex(block => /^A “motor car” is defined as a motor car\b/i.test(block));
+      const list = completeVisibleEvidenceListSpan(blocks, listIndex);
+      if (list?.itemCount === 8 && list.quote === claim.quote) return true;
+    }
     if (acraAnnualReturnDutyScope && !isExactAcraAnnualReturnDutyParagraph(record.sourceText, claim.quote)) return false;
     if (requireAcraDeadlineEvidence && (!supportsAcraAnnualReturnDeadlineEvidence(record.sourceText) ||
         !supportsAcraAnnualReturnDeadlineTable(claim.quote))) return false;
@@ -2840,7 +2864,7 @@ async function evaluateIssue(
     if (tableOwnsDeadlineIssue) return true;
     const practicalRuleSupport = evidenceTopics
       .filter(topic => topicBoundToRecord(record, topic))
-      .map(topic => practicalRuleIssueTextSupport(claim.quote, query, issue, topic))
+      .map(topic => practicalRuleIssueTextSupport(claim.quote, query, issue, topic, undefined, record))
       .find(support => support !== undefined);
     if (practicalRuleSupport !== undefined) return practicalRuleSupport;
     const momSalarySupport = momSalaryPaymentIssueSupport(claim.quote, issue, plan.authority, query);

@@ -136,6 +136,13 @@ function hasMasGeneralLicenceRule(text: string): boolean {
   return /\bif\s+your\s+company\b[^.!?]{0,140}\b(?:conduct|undertake)\s+fund\s+management\s+activities?\b[^.!?]{0,140}\bregulated\s+under\b[^.!?]{0,70}\bsecurities\s+and\s+futures\s+act\s+2001\b[^.!?]{0,180}\bmust\s+apply\s+to\s+be\s+a?\s*licensed\s+fund\s+management\s+company\b[^.!?]{0,100}\bcapital\s+markets\s+services\s+(?:\(cms\)\s+)?licen[cs]e\b/.test(text);
 }
 
+/** Recognizes the complete, positively stated MAS fund management licence duty. */
+export function supportsMasFundManagementLicenceDuty(text: string): boolean {
+  return splitStatements(visibleText(text)).some(statement =>
+    hasMasGeneralLicenceRule(statement) &&
+    !/\b(?:does not have to|need not|not required|must not|never|unless)\b/i.test(statement));
+}
+
 function hasMasClassExemptionQualification(text: string): boolean {
   return /\bif\s+your\s+company\b[^.!?]{0,100}\b(?:able|eligible)\s+to\s+operate\b[^.!?]{0,90}\bexisting\s+class\s+exemption\b[^.!?]{0,130}\bdoes\s+not\s+require\s+(?:a\s+)?licen[cs]e\b/.test(text);
 }

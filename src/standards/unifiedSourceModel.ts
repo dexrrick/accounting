@@ -9,6 +9,8 @@ import {
 import { defaultSourceVersioningManager } from './sourceVersioning';
 import { hasVerifiedSourceUrlProvenance, isAskGovSingaporeUrl } from './approvedSourceRegistry';
 import { IRAS_SOURCE_MAP_DEFINITIONS, SINGAPORE_COVERAGE_REGISTRY } from './coverageRegistry';
+import { IRAS_REVIEWED_GST_GUIDANCE } from './irasReviewedGstGuidance';
+import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from './masReviewedFundManagementGuidance';
 
 export type SourceStatus = 'VERIFIED' | 'NEEDS_REVIEW' | 'HISTORICAL';
 
@@ -320,6 +322,16 @@ export function buildUnifiedSourceRegistry(
     }
     record.freshnessStatus = defaultSourceFreshnessManager.evaluateSourceFreshness(record, referenceDate);
     UNIFIED_SOURCE_REGISTRY[key] = record;
+  }
+
+  for (const guidance of [...IRAS_REVIEWED_GST_GUIDANCE, MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE]) {
+    const provisionHash = defaultSourceVersioningManager.computeSourceHash(guidance);
+    UNIFIED_SOURCE_REGISTRY[guidance.id] = {
+      ...guidance,
+      contentHash: provisionHash,
+      provisionHash,
+      freshnessStatus: defaultSourceFreshnessManager.evaluateSourceFreshness(guidance, referenceDate)
+    };
   }
 
   // 2. Ingest Financial Reporting Standards from ACRA / ASC repository

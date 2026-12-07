@@ -939,6 +939,10 @@ const targetedStatutoryParaphrasePatterns: Record<string, string[]> = {
   'mas-regulatory-reporting': [
     String.raw`(?=[\s\S]*\b(?:mas|lfmc|licensed fund manager)\b)(?=[\s\S]*\b(?:investment )?funds?\b)(?=[\s\S]*\breturns?\b)(?=[\s\S]*\b(?:compliance )?toolkit\b)`
   ],
+  'mas-fund-management-exemptions': [
+    String.raw`\bfund management licen[cs](?:e|ing)\s+(?:and|or)\s+exemptions?\b`,
+    String.raw`(?=[\s\S]*\bmanag(?:e|es|ing)\b[^.!?;]{0,90}\bportfolios?\b)(?=[\s\S]*\bmas\s+licen[cs](?:e|ing)\s+(?:and|or)\s+exemptions?\b)`
+  ],
   'acra-annual-return-officer-particulars': [
     String.raw`(?=[\s\S]*\bannual[- ]return\b)(?=[\s\S]*\b(?:october\s+2026|20\s+october\s+2026)\b)(?=[\s\S]*\b(?:ceo|chief executive)\b)(?=[\s\S]*\b(?:actually\s+performs?|performs?\s+(?:the\s+)?role)\b)`,
     String.raw`(?=[\s\S]*\breturn\b)(?=[\s\S]*\bfiled\s+(?:on\s+)?19\s+october\s+2026\b)(?=[\s\S]*\b(?:officer.confirmation|annual.return change)\b)(?=[\s\S]*\b20\s+october\s+2026\b)`

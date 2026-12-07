@@ -10,6 +10,7 @@ import { acraOfficerCommencementScope } from './statutoryCommencementScope';
 import { TargetDateResolver, defaultTargetDateResolver } from './targetDateResolver';
 import { parseCompanyFyeCompanyType, parseCompanyFyeDate } from './companyFyeDate';
 import { selectAcraSmallCompanyAuditFactsQuotes, supportsAcraSmallCompanyAuditFacts } from './momAcraMasCoverageRules';
+import { removeNegatedJournalDirectives } from '../utils/journalRequestIntent';
 
 export interface AcraMomKnowledgeRuleRequest {
   authority: string;
@@ -25,6 +26,7 @@ export type AcraAuditExemptionContextRequest = Pick<AcraMomKnowledgeRuleRequest,
 
 /** Identifies ordinary salary-period deadline questions without creating a Part IV or final-salary issue. */
 export function isMomSalaryPeriodPaymentQuestion(query: string): boolean {
+  query = removeNegatedJournalDirectives(query);
   return /\b(?:ordinary salary|(?:regular|monthly|basic) salary|salary and overtime|overtime and salary)\b/i.test(query)
     && /\b(?:ordinary salary|salary)\b/i.test(query)
     && /\bovertime\b/i.test(query)

@@ -107,7 +107,8 @@ function recognizedRule(input: Pick<CoverageRuleRequest, 'authority' | 'topicId'
 
   if (input.authority === 'MAS' && input.topicId === 'mas-fund-management-exemptions'
     && /\b(?:class\s+exemptions?|exempt(?:ions?|ed)?|without (?:an? )?(?:mas )?licen[cs]e)\b/i.test(query)
-    && /\b(?:fund|manager|management|related corporation|related family)\b/i.test(query)
+    && (/\b(?:fund|manager|management|related corporation|related family)\b/i.test(query)
+      || /\bmanag(?:e|es|ing)\b[^.!?;]{0,90}\bportfolios?\b/i.test(query))
     && /\b(?:exempt|licen[cs]e|fund)\b/i.test(subject)) {
     return 'MAS_CLASS_EXEMPTION';
   }

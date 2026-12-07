@@ -595,6 +595,8 @@ function selectEvidenceOnlyQuotes(
   const queryTerms = new Set(normalizedFallbackTerms(query)
     .filter(term => term.length >= 4 && !FALLBACK_QUOTE_STOPWORDS.has(term)));
   const requestedConcepts = requestedRuleConcepts(context, query, Boolean(localIntent));
+  const motorCarExceptionsRequested = requestedConcepts.some(concept => concept.id === 'gst_motor_car_input_tax_exceptions') &&
+    selectedTopicIds.some(topicId => ['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topicId));
   const bonusTimingRequested = selectedTopicIds.includes('iras-employee-bonus-timing');
   const records = context.evidenceQuality?.eligibleRecords || [];
   const selected: Array<{ text: string; quote: string; recordId: string; kind: 'RULE'; score: number; recordOrder: number; paragraphOrder: number; sourceUrl: string; topicIds: string[]; requestedSupportConceptIds: string[]; requestedSupportTopicIds: string[] }> = [];
@@ -745,8 +747,7 @@ function selectEvidenceOnlyQuotes(
         }
       }
     }
-    if (hasValidatedRuleIntent && selectedTopicIds.some(topicId => ['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topicId)) &&
-        requestedConcepts.some(concept => concept.id === 'gst_motor_car_input_tax_exceptions')) {
+    if (motorCarExceptionsRequested) {
       for (const exceptionQuote of completeGstMotorCarExceptionPassages(record)) {
         candidates.push({ text: exceptionQuote, quote: exceptionQuote, recordId: record.id, kind: 'RULE', score: 120,
           recordOrder, paragraphOrder: sourceBlocks.findIndex(block => block === exceptionQuote),
@@ -765,8 +766,8 @@ function selectEvidenceOnlyQuotes(
   // topic association, then fill a small remaining budget by relevance. Keep
   // per-source and total bounds so fallback cannot turn into a page dump.
   const maximumQuotes = localIntent ? Math.min(8, Math.max(5, selectedTopicIds.length + 2))
-    : bonusTimingRequested ? 9 : Math.min(8, Math.max(5, selectedTopicIds.length + 2));
-  const maximumPerSource = localIntent ? 3 : bonusTimingRequested ? 6 : 3;
+    : bonusTimingRequested ? 9 : Math.min(8, Math.max(motorCarExceptionsRequested ? 6 : 5, selectedTopicIds.length + 2));
+  const maximumPerSource = localIntent ? 3 : bonusTimingRequested ? 6 : motorCarExceptionsRequested ? 4 : 3;
   const chosen: typeof selected = [];
   const sourceCounts = new Map<string, number>();
   const addCandidate = (candidate: typeof selected[number]): void => {
