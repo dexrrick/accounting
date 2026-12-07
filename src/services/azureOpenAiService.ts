@@ -266,7 +266,7 @@ export async function callStandardOpenAI(
     messages,
     temperature: 0.1,
     response_format: { type: 'json_object' },
-    ...getOpenAICompatibleRouting(id)
+    ...getOpenAICompatibleRouting(id, model)
   };
 
   // 45-second AbortController timeout to guarantee reliable completion of complex statutory reasoning

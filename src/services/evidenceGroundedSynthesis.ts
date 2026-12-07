@@ -128,6 +128,7 @@ interface EvidencePassage {
   /** Same-record context is sent once in support verification, never as positive evidence. */
   documentContextRef?: string;
   documentContextText?: string;
+  documentContextSourceRecordId?: string;
 }
 
 interface TrustedOutput {
@@ -375,8 +376,7 @@ function admittedDocumentContextForRecord(
 function buildAdmittedDocumentPassages(
   issue: AuthorityIssueEvidence,
   targetDate: string | undefined,
-  startingIndex: number,
-  seen: Set<string>
+  startingIndex: number
 ): EvidencePassage[] {
   const admittedTargetDate = issue.admittedDocumentTargetDate;
   if (!admittedTargetDate || (targetDate && targetDate !== admittedTargetDate)) return [];
@@ -393,11 +393,11 @@ function buildAdmittedDocumentPassages(
     });
     const documentContextRef = JSON.stringify([issue.issueId, record.id, admittedTargetDate]);
     for (const claim of verified.accepted) {
-      const key = JSON.stringify([issue.issueId, claim.recordId, claim.quote]);
-      if (seen.has(key)) continue;
-      seen.add(key);
       const passage = passageFromClaim(claim, record, issue, admittedTargetDate, startingIndex + passages.length + 1);
-      if (passage) passages.push({ ...passage, needsSemanticSupport: true, documentContextRef, documentContextText: completeContext.sourceText });
+      if (passage) passages.push({
+        ...passage, needsSemanticSupport: true, documentContextRef,
+        documentContextText: completeContext.sourceText, documentContextSourceRecordId: record.id
+      });
     }
   }
   return passages;
@@ -409,7 +409,6 @@ function buildWorkstreamPassages(
   targetDate: string | undefined
 ): { verifiedPassages: EvidencePassage[]; admittedDocumentPassages: EvidencePassage[] } {
   const passages: EvidencePassage[] = [];
-  const seen = new Set<string>();
   for (const workstream of workstreams.workstreams) {
     for (const issue of workstream.issues) {
       const records = recordMap(issue.sources);
@@ -417,9 +416,6 @@ function buildWorkstreamPassages(
         const claim = asVerifiedClaim(claimValue);
         const record = claim ? records.get(claim.recordId) : undefined;
         if (!claim || !record) continue;
-        const key = JSON.stringify([issue.issueId, claim.recordId, claim.quote]);
-        if (seen.has(key)) continue;
-        seen.add(key);
         const passage = passageFromClaim(claim, record, issue, claim.sourceAdmissionOptions?.targetDate, passages.length + 1);
         if (passage) passages.push(passage);
       }
@@ -431,10 +427,10 @@ function buildWorkstreamPassages(
   for (const workstream of workstreams.workstreams) {
     for (const issue of workstream.issues) {
       if (!issueMatchesCurrentWorkstreamPlan(workstreams, currentQuery, workstream.authority, issue)) continue;
-      documentPassages.push(...buildAdmittedDocumentPassages(issue, targetDate, passages.length + documentPassages.length, seen));
+      documentPassages.push(...buildAdmittedDocumentPassages(issue, targetDate, passages.length + documentPassages.length));
     }
   }
-  return { verifiedPassages: passages, admittedDocumentPassages: documentPassages };
+  return { verifiedPassages: mergePassages(passages), admittedDocumentPassages: mergePassages(documentPassages) };
 }
 
 function buildClaimVerificationPassages(
@@ -503,15 +499,22 @@ function sourceDomainForIssue(domain: string | undefined): string | undefined {
 }
 
 function mergePassages(...groups: EvidencePassage[][]): EvidencePassage[] {
-  const merged: EvidencePassage[] = [];
-  const seen = new Set<string>();
+  const merged = new Map<string, EvidencePassage>();
   for (const passage of groups.flat()) {
-    const key = JSON.stringify([passage.issueId, passage.sourceRecordId, passage.verifiedQuote, passage.targetDate]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push({ ...passage, id: `passage-${merged.length + 1}` });
+    const source = passage.canonicalUrl && passage.documentHash
+      ? [passage.canonicalUrl, passage.documentHash]
+      : [passage.sourceRecordId];
+    const key = JSON.stringify([passage.issueId, source, passage.verifiedQuote, passage.targetDate]);
+    const retained = merged.get(key);
+    if (!retained) {
+      merged.set(key, { ...passage, id: `passage-${merged.size + 1}` });
+    } else if (!retained.documentContextRef && passage.documentContextRef) {
+      retained.documentContextRef = passage.documentContextRef;
+      retained.documentContextText = passage.documentContextText;
+      retained.documentContextSourceRecordId = passage.documentContextSourceRecordId;
+    }
   }
-  return merged;
+  return [...merged.values()];
 }
 
 function buildEvidenceQualityOnlyClaims(input: GroundedSynthesisInput): {
@@ -1939,7 +1942,8 @@ async function verifySelectedClaimSupport(
     for (const passage of citedPassages) {
       if (!passage.documentContextRef || passage.documentContextText === undefined) continue;
       documentContexts.set(passage.documentContextRef, {
-        ref: passage.documentContextRef, issueId: passage.issueId, sourceRecordId: passage.sourceRecordId,
+        ref: passage.documentContextRef, issueId: passage.issueId,
+        sourceRecordId: passage.documentContextSourceRecordId || passage.sourceRecordId,
         ...(passage.targetDate ? { targetDate: passage.targetDate } : {}),
         fullSameDocumentContext: passage.documentContextText
       });

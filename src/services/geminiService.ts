@@ -1187,7 +1187,7 @@ async function processAccountingQueryCore(
         scenarioState: {
           ...response.scenarioState,
           directGroups: [],
-          committedDirectGroups: undefined,
+          committedDirectGroups: [],
           projectedGroups: undefined,
           actualEvents: undefined,
           accountingEvents: undefined,
@@ -1931,10 +1931,16 @@ async function processAccountingQueryCore(
     onConversationScope?.(relevantChatHistory);
   }
   const explicitIrasEvidenceRequest = usesIrasEvidencePolicy(classification, userInput);
-  suppressJournalForStatutoryOptOut = explicitIrasEvidenceRequest && outputPreference?.journal === false;
   semanticAccountingJournalRequest = !hasImages && !explicitIrasEvidenceRequest &&
     hasExclusiveAccountingJournalScope(questionUnderstanding, classification, reconciledQuestionUnderstanding.issuePlan);
   if (semanticAccountingJournalRequest) journalRequested = true;
+  const hasStatutoryScope = classification.regulatoryAnalysisRequired || classification.taxAnalysisRequired;
+  suppressJournalForStatutoryOptOut = (explicitIrasEvidenceRequest && outputPreference?.journal === false) ||
+    (hasConfiguredProvider(providerOrApiKey) && !hasImages && hasStatutoryScope &&
+      !journalRequested && !isBasicBookkeepingTransaction &&
+      (outputPreference?.journal === false ||
+        (classification.intent === 'STATUTORY_ADVISORY' && !classification.accountingAnalysisRequired &&
+          !classification.journalEntryRequired && !isPayrollSalaryAmendment && !isFactualClarificationReply)));
   if (suppressJournalForStatutoryOptOut) journalRequested = false;
   const unsupportedAccountingRuleExplanationRuntimeEnabled = shouldUseUnmappedAccountingRuleExplanationRuntime({
     issuePlan: reconciledQuestionUnderstanding.issuePlan,
@@ -2232,10 +2238,11 @@ async function processAccountingQueryCore(
   deterministicScenario = suppressJournalForStatutoryOptOut ? {
     scenarioType: 'SINGAPORE_STATUTORY_ADVISORY',
     rawQuery: userInput,
-    transactionTitle: 'IRAS evidence review',
+    transactionTitle: explicitIrasEvidenceRequest ? 'IRAS evidence review' : 'Singapore statutory evidence review',
     functionalCurrency: activeScenario?.functionalCurrency ?? 'SGD',
     transactionCurrency: activeScenario?.transactionCurrency ?? 'SGD',
     directGroups: [],
+    committedDirectGroups: [],
     isComplete: false,
     missingFields: []
   } : await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal);
@@ -2934,6 +2941,13 @@ export function renderStructuredOfflineResponse(
   // 3. SINGAPORE STATUTORY & REGULATORY ADVISORY (IRAS / ACRA / CPF / MOM / MAS)
   if (parsed.scenarioType === 'SINGAPORE_STATUTORY_ADVISORY') {
     const adv = parsed.statutoryAdvisory?.[0];
+    const scenarioState = { ...parsed, directGroups: [], committedDirectGroups: [] };
+    if (!adv) {
+      return {
+        messageText: finalizeMessage('Verified statutory guidance is unavailable for this question.', scenarioState),
+        scenarioState
+      };
+    }
     const authority = adv?.authority || 'IRAS / ACRA';
     const rawTitle = parsed.transactionTitle || adv?.topic || 'Statutory Compliance Directive';
     const cleanTitle = rawTitle.replace(/^(?:Statutory\s*Directives?:\s*)+/i, '');
@@ -2976,8 +2990,8 @@ export function renderStructuredOfflineResponse(
       `* Review the **Statutory Citations & "Why"** tab for full legal references and citations.`;
 
     return {
-      messageText: finalizeMessage(replyText, parsed),
-      scenarioState: parsed
+      messageText: finalizeMessage(replyText, scenarioState),
+      scenarioState
     };
   }
 

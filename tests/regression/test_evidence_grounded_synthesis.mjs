@@ -2725,6 +2725,48 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   assert.deepEqual(compactResult.officialAnswerLinks, baseline.officialAnswerLinks);
   assert.deepEqual(packetFrom(scripted.calls[groqCallIndex + 1].prompt), packetFrom(scripted.calls[baselineCallIndex + 1].prompt),
     'the verifier receives the same claims, owned passages and complete supporting context after compaction');
+
+  const [firstIssue, ...otherIssues] = fullCpfIssues;
+  const aliasTopic = 'iras-authority-query-issue-cpf-cpf-contribution-payment-responsibility';
+  const alias = { ...fullCpfSource, id: 'LIVE_TOPIC_' + aliasTopic + '_same_document', tags: [aliasTopic] };
+  const aliasedIssue = {
+    ...firstIssue,
+    admittedDocumentSources: [...firstIssue.admittedDocumentSources, alias],
+    admittedDocumentContexts: [
+      ...firstIssue.admittedDocumentContexts,
+      { ...firstIssue.admittedDocumentContexts[0], recordId: alias.id }
+    ],
+    admissionDiagnostics: {
+      ...firstIssue.admissionDiagnostics,
+      candidates: [
+        ...firstIssue.admissionDiagnostics.candidates,
+        {
+          ...firstIssue.admissionDiagnostics.candidates[0],
+          recordId: alias.id,
+          topics: [{ ...firstIssue.admissionDiagnostics.candidates[0].topics[0], topicId: aliasTopic }]
+        }
+      ]
+    }
+  };
+  const aliasCallIndex = scripted.calls.length;
+  const aliasResult = await tryGenerateGroundedSynthesis({
+    ...fullCpfInput,
+    provider: { ...provider, activeProvider: 'groq', freeProviderKeys: { groq: 'test-key-for-mocked-synthesis' } },
+    workstreams: {
+      ...fullCpfInput.workstreams,
+      workstreams: fullCpfInput.workstreams.workstreams.map(stream => ({
+        ...stream, issues: [aliasedIssue, ...otherIssues], sources: [...stream.sources, alias]
+      }))
+    }
+  }, { call: scripted.call });
+  const aliasPacket = packetFrom(scripted.calls[aliasCallIndex].prompt);
+  assert.deepEqual(aliasPacket.evidencePassages, compactPacket.evidencePassages,
+    'same-document aliases add no duplicate passages and lose no unique passage in either issue');
+  assert.deepEqual(aliasPacket.evidenceBindings, compactPacket.evidenceBindings,
+    'the second synthetic source ID adds no duplicate binding');
+  assert.deepEqual(packetFrom(scripted.calls[aliasCallIndex + 1].prompt), packetFrom(scripted.calls[groqCallIndex + 1].prompt),
+    'the retained record keeps its provenance and complete document context for verification');
+  assert.deepEqual(aliasResult.officialAnswerLinks, compactResult.officialAnswerLinks);
 }
 
 console.log('PASS: evidence-grounded synthesis admission, deterministic guards, scoped gaps, and provider diagnostics');
