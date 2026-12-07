@@ -306,6 +306,7 @@ async function executeStructuredLlmCallOnce(
     throw new Error(`AI request exceeds the ${MAX_STRUCTURED_LLM_INPUT_CHARS.toLocaleString()} character safety limit.`);
   }
   const timeoutMs = options.timeoutMs ?? 45000;
+  const startedAt = performance.now();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   const onExternalAbort = () => controller.abort();
@@ -388,7 +389,7 @@ async function executeStructuredLlmCallOnce(
           }
           : { type: 'json_object' };
 
-        const res = await fetch(url, {
+        const request = {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -402,19 +403,30 @@ async function executeStructuredLlmCallOnce(
             ],
             response_format: responseFormat,
             temperature: options.temperature ?? 0.1,
-            ...getOpenAICompatibleRouting(compatible.id)
+            ...getOpenAICompatibleRouting(compatible.id, model)
           }),
           ...(compatible.id !== 'openai' && { redirect: 'error' as const }),
           signal: controller.signal
-        });
+        };
 
-        if (!res.ok) {
-          throw toSafeProviderError(compatible.label, res.status);
+        let res = await fetch(url, request);
+        let retried = false;
+        if (compatible.id === 'groq' && res.status === 400 && !controller.signal.aborted) {
+          const body = await res.json().catch(() => undefined);
+          if (body?.error?.code === 'json_validate_failed' && !controller.signal.aborted &&
+              performance.now() - startedAt < timeoutMs) {
+            res = await fetch(url, request).catch(() => { throw toSafeProviderError(compatible.label, 400); });
+            retried = true;
+          }
         }
-        const data = await res.json();
+        if (!res.ok) throw toSafeProviderError(compatible.label, res.status);
+        const data = retried ? await res.json().catch(() => undefined) : await res.json();
         if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage(compatible.id, data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
-        if (typeof text !== 'string' || !text.trim()) throw new Error(`Empty response from ${compatible.label}`);
+        if (typeof text !== 'string' || !text.trim()) {
+          if (retried) throw toSafeProviderError(compatible.label, 400);
+          throw new Error(`Empty response from ${compatible.label}`);
+        }
         return text;
       }
     }
@@ -426,9 +438,12 @@ async function executeStructuredLlmCallOnce(
   }
 }
 
-export function getOpenAICompatibleRouting(provider: ProviderSettings['activeProvider']) {
+export function getOpenAICompatibleRouting(provider: ProviderSettings['activeProvider'], model: string) {
   if (provider === 'openrouter') {
     return { provider: { max_price: { prompt: 0, completion: 0, request: 0 }, require_parameters: true } };
+  }
+  if (provider === 'groq' && model.startsWith('openai/gpt-oss-')) {
+    return { reasoning_effort: 'low' as const };
   }
 }
 

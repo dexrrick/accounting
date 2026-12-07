@@ -17,7 +17,9 @@ import {
   interpretSemanticQuestion,
   validateSemanticQuestionInterpretation
 } from '../../src/services/semanticQuestionUnderstanding.ts';
-import { executeStructuredLlmCall } from '../../src/services/aiTransport.ts';
+import { executeStructuredLlmCall, getOpenAICompatibleRouting } from '../../src/services/aiTransport.ts';
+import { callStandardOpenAI } from '../../src/services/azureOpenAiService.ts';
+import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import { diagnoseSemanticContract } from '../evaluation/singapore/semantic-contract-diagnosis.mjs';
 
 const issue = {
@@ -329,6 +331,77 @@ try {
     jsonMode: false, responseJsonSchema: schema, openAiStrictSchemaName: 'semantic_question_v2'
   });
   assert.equal(Object.hasOwn(requests.at(-1).body, 'response_format'), false);
+
+  const groq = { ...openai, activeProvider: 'groq', freeProviderKeys: { groq: 'synthetic-groq-provider-key' } };
+  const groqModel = 'openai/gpt-oss-20b';
+  const openaiWithSameModel = { ...openai, openai: { ...openai.openai, model: groqModel } };
+  const custom = { ...openaiWithSameModel, openai: { ...openaiWithSameModel.openai, baseUrl: 'https://custom.example/v1' } };
+  for (const provider of [
+    groq, openaiWithSameModel, custom,
+    { ...azure, azure: { ...azure.azure, deploymentName: groqModel } },
+    { ...openai, activeProvider: 'openrouter', freeProviderKeys: { openrouter: 'synthetic-openrouter-provider-key' } }
+  ]) {
+    await executeStructuredLlmCall('prompt', 'system', provider);
+    const request = requests.at(-1).body;
+    if (provider === groq) {
+      assert.equal(request.model, groqModel);
+      assert.equal(request.reasoning_effort, 'low');
+    } else {
+      assert.equal(Object.hasOwn(request, 'reasoning_effort'), false, provider.activeProvider);
+    }
+  }
+  assert.equal(getOpenAICompatibleRouting('groq', 'llama-3.3-70b-versatile'), undefined);
+  assert.equal(getOpenAICompatibleRouting('openrouter', groqModel).reasoning_effort, undefined);
+  await callStandardOpenAI(query, null, 'SFRS_I', openai.openai, [], {
+    classification: classifyQuestion(query),
+    primaryEvidence: [], officialGuidance: [], curatedSummaries: [], applicationRules: [],
+    userFacts: [], missingFacts: [], assumptions: []
+  }, null, undefined, undefined, groq);
+  assert.equal(requests.at(-1).body.reasoning_effort, 'low', 'the accounting response uses the shared Groq routing');
+
+  const sensitive = 'upstream-echo-of-private-input';
+  const errorResponse = (status, code) => Response.json({
+    error: { code, message: sensitive, failed_generation: sensitive }
+  }, { status });
+  let attempts = 0;
+  globalThis.fetch = async () => ++attempts === 1
+    ? errorResponse(400, 'json_validate_failed')
+    : Response.json({ choices: [{ message: { content: providerText } }] });
+  assert.equal(await executeStructuredLlmCall('prompt', 'system', groq), providerText);
+  assert.equal(attempts, 2);
+
+  for (const [status, code, expectedAttempts, provider] of [
+    [400, 'json_validate_failed', 2, groq],
+    [400, 'invalid_request_error', 1, groq],
+    [401, 'json_validate_failed', 1, groq],
+    [403, 'json_validate_failed', 1, groq],
+    [429, 'json_validate_failed', 1, groq],
+    [400, 'json_validate_failed', 1, openai]
+  ]) {
+    attempts = 0;
+    globalThis.fetch = async () => {
+      attempts++;
+      return errorResponse(status, code);
+    };
+    await assert.rejects(executeStructuredLlmCall('prompt', 'system', provider), error => {
+      assert.match(error.message, new RegExp(`HTTP ${status}\\.`));
+      assert.ok(!error.message.includes(sensitive));
+      return true;
+    });
+    assert.equal(attempts, expectedAttempts, `${provider.activeProvider} HTTP ${status} ${code}`);
+  }
+
+  const abort = new AbortController();
+  for (const options of [{ signal: abort.signal }, { timeoutMs: 0 }]) {
+    attempts = 0;
+    globalThis.fetch = async () => {
+      attempts++;
+      if (options.signal) abort.abort();
+      return errorResponse(400, 'json_validate_failed');
+    };
+    await assert.rejects(executeStructuredLlmCall('prompt', 'system', groq, options), /HTTP 400/);
+    assert.equal(attempts, 1, 'cancelled or expired requests do not retry');
+  }
 } finally {
   globalThis.fetch = previousFetch;
 }

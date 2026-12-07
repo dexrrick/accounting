@@ -349,6 +349,7 @@ const providerRequests = [];
 const freeProviderEndpoints = new Set(Object.values(FREE_PROVIDER_OPTIONS).map(option => `${option.baseUrl}/chat/completions`));
 const providerDestinations = [];
 const unsupportedRentClaim = 'The company can claim GST input tax on this rent.';
+const cpfEmployerQuestion = 'We are hiring a Singapore citizen employee on a contract of service. Who is responsible for paying CPF contributions, and what employee and pay details should payroll collect before calculating them? Do not calculate a contribution or create a journal.';
 let rentResponse = 'standard';
 let scriptedRent;
 globalThis.fetch = async (input, init) => {
@@ -359,6 +360,9 @@ globalThis.fetch = async (input, init) => {
   const prompt = request.messages?.at(-1)?.content || '';
   providerRequests.push(prompt);
   providerDestinations.push(url);
+  if (url.startsWith(FREE_PROVIDER_OPTIONS.groq.baseUrl) && prompt.includes(cpfEmployerQuestion)) {
+    return Response.json({ error: { code: 'json_validate_failed' } }, { status: 400 });
+  }
   const isResolvedRentReply = rentResponse === 'resolved';
   const testCase = isResolvedRentReply ? novelProposalCases[0] :
     [...cases, ...novelProposalCases].reverse().find(candidate => prompt.includes(candidate.question));
@@ -1031,6 +1035,19 @@ try {
     prompt.includes('Analyze the following commercial query and extract structured economic facts:')).length, 1,
   'a failed statutory interpretation still runs transaction understanding');
   scriptedRent = undefined;
+
+  let cpfFallbackContext;
+  const cpfFallback = await processAccountingQuery(
+    cpfEmployerQuestion, null, 'SFRS_I', groq, undefined, [], { journal: false, statutory: false },
+    { onGroundedContext: context => { cpfFallbackContext = context; } }
+  );
+  assert.equal(cpfFallbackContext.questionUnderstanding.mode, 'DETERMINISTIC_FALLBACK');
+  assert.equal(cpfFallbackContext.classification.intent, 'STATUTORY_ADVISORY');
+  assert.equal(cpfFallback.providerStatus, 'FAILED');
+  assert.deepEqual(cpfFallback.scenarioState.directGroups, []);
+  assert.deepEqual(cpfFallback.scenarioState.committedDirectGroups, []);
+  assert.equal(cpfFallback.deterministicJournalScenario, undefined);
+  assert.doesNotMatch(cpfFallback.messageText, /journal entr|double.entry|\|\s*debit\s*\|/i);
 
   const statutoryQuestion = 'Does this Singapore business need to register for GST based on its current taxable turnover?';
   const statutoryResponse = await processAccountingQuery(
