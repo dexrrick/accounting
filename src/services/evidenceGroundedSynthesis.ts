@@ -41,7 +41,8 @@ const GEMINI_SYNTHESIS_RESPONSE_SCHEMA = {
   properties: {
     claims: {
       type: 'array',
-      maxItems: MAX_CLAIMS,
+      // Gemini's structured-output compiler can reject maxItems on arrays of objects.
+      // validateBundle enforces MAX_CLAIMS deterministically.
       items: {
         type: 'object',
         additionalProperties: false,

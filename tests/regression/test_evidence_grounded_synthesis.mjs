@@ -1755,6 +1755,14 @@ const supportedRule = quote;
     assert.equal(invalidKind.calls.length, 1, 'an invalid claim kind is rejected before support verification');
   }
 
+  const oversized = scriptedCall(() => ({
+    claims: Array.from({ length: 33 }, (_, index) => claim(`rule-${index + 1}`, supportedRule))
+  }));
+  await assert.rejects(tryGenerateGroundedSynthesis(makeInput({ provider: 'mock-direct-gemini-token' }), {
+    call: oversized.call
+  }), /response exceeded the claim limit/);
+  assert.equal(oversized.calls.length, 1, 'more than 32 claims are rejected before support verification');
+
   const failures = [
     { error: new Error('401 unauthorized; secret credential and provider body must not leak'), category: 'AUTH_OR_PERMISSION' },
     { error: new Error('429 rate limit; secret credential and provider body must not leak'), category: 'RATE_LIMIT' },
@@ -1782,6 +1790,7 @@ const supportedRule = quote;
     assert.equal(result.verification.providerCalls, 1);
     const schema = scripted.calls[0].options.responseJsonSchema;
     if (typeof activeProvider === 'string' || activeProvider.activeProvider === 'gemini') {
+      assert.equal(schema.properties.claims.maxItems, undefined);
       assert.deepEqual(schema.properties.claims.items.properties.kind, {
         type: 'string', enum: ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION']
       });
