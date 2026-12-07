@@ -72,6 +72,7 @@ import {
   isShortSemanticFollowUp,
   projectQuestionUnderstandingDiagnostics,
   reconcileQuestionUnderstanding,
+  validateSemanticQuestionInterpretation,
   type SemanticQuestionIssue,
   type SemanticQuestionUnderstanding
 } from './semanticQuestionUnderstanding';
@@ -1068,6 +1069,40 @@ function hasExclusiveAccountingJournalScope(
     interpretation.contextualAuthorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority));
 }
 
+/** Keep a journal-selected payment statement on the accounting path when the model adds an unrequested tax outcome. */
+function scopeSelectedPaymentJournal(
+  query: string,
+  understanding: SemanticQuestionUnderstanding,
+  classification: QuestionClassificationResult
+): SemanticQuestionUnderstanding {
+  const interpretation = understanding.interpretation;
+  if (understanding.assessmentStatus !== 'PASSED' || interpretation?.issues?.length !== 2 ||
+      classification.authorities.length || classification.taxAnalysisRequired || classification.regulatoryAnalysisRequired ||
+      /[?]|[.!]\s+\S|\b(?:and|or|deduct\w*|writ(?:e|ing)\b.+\boff|claim\w*)\b/i.test(query) ||
+      getSemanticQueryClauses(query).length !== 1) return understanding;
+
+  const journalIssue = interpretation.issues.find(issue => issue.domain === 'ACCOUNTING' &&
+    issue.operation === 'PREPARE_JOURNAL' && issue.contextualAuthorities.length === 0);
+  const taxIssue = interpretation.issues.find(issue => issue.domain === 'IRAS_INCOME_TAX' &&
+    issue.operation === 'CHECK_ELIGIBILITY' && issue.governingAuthorities.includes('IRAS'));
+  if (!journalIssue || !taxIssue || !hasAffirmativeCompletedSettlement(query)) return understanding;
+  const amounts = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(query, true);
+  if (amounts.length !== 1 || !amounts[0].rail) return understanding;
+
+  const scoped = validateSemanticQuestionInterpretation({
+    ...interpretation,
+    domain: journalIssue.domain,
+    population: journalIssue.population,
+    authorityCandidates: journalIssue.governingAuthorities,
+    contextualAuthorities: [],
+    primarySubject: journalIssue.subject,
+    concepts: [{ concept: journalIssue.subject, role: 'PRIMARY' }],
+    requestedOperation: journalIssue.operation,
+    issues: [journalIssue]
+  }, query);
+  return scoped ? { ...understanding, interpretation: scoped } : understanding;
+}
+
 function contextualIrasIssueMatchesWorkstreams(
   context: GroundedReasoningContext,
   workstreams: AuthorityWorkstreamsResult | undefined,
@@ -1859,10 +1894,15 @@ async function processAccountingQueryCore(
   const semanticConversation = relevantChatHistory.length
     ? buildAdvisoryConversation(relevantChatHistory, userInput)
     : undefined;
-  const rawQuestionUnderstanding = await interpretSemanticQuestion(
-    userInput, providerOrApiKey, undefined, semanticConversation, signal, profiler.usageObserver('question_understanding')
+  const providerQuestionUnderstanding = await interpretSemanticQuestion(
+    userInput, providerOrApiKey, undefined, semanticConversation, signal, profiler.usageObserver('question_understanding'),
+    outputJournalRequested
   );
   throwIfRequestAborted(signal);
+  const rawQuestionUnderstanding = outputJournalRequested && outputPreference?.statutory === false && !hasImages &&
+    !activeScenario && !semanticConversation?.turns.length && !semanticConversation?.extractiveSummary
+    ? scopeSelectedPaymentJournal(userInput, providerQuestionUnderstanding, deterministicClassification)
+    : providerQuestionUnderstanding;
   if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
     profiler.recordGeminiCall({ durationMs: performance.now() - questionUnderstandingStarted });
   }
