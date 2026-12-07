@@ -385,7 +385,8 @@ try {
   assert.deepEqual(limitedStages, ['question_understanding', 'grounded_synthesis']);
   assert.equal(limited.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
   assert.deepEqual(new Set(limited.claimVerification.accepted.map(claim => claim.recordId)),
-    new Set(limited.evidenceQuality.eligibleRecords.map(record => record.id)));
+    new Set(['IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS', 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS']),
+    'fallback preserves the detailed reviewed motor-car guidance and its qualified excerpts');
   assert.deepEqual(limited.scenarioState.directGroups, []);
   const completedPaymentQuery = 'Our GST-registered company paid SGD 120,000 for a private motor car by bank transfer. Can we claim input GST? I only need advice, not a journal.';
   limitedStages.length = 0;

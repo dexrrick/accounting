@@ -691,6 +691,11 @@ function resolveIssueTopicIds(
   const bindRecognizedCpfDueDateTopic = hasBoundedCpfDueDateIssue(
     query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
   );
+  const bindMomSalaryPeriodDeadlines = domain === 'MOM_EMPLOYMENT' &&
+    ['EMPLOYEE', 'EMPLOYER'].includes(population) && operation === 'EXPLAIN_RULE' &&
+    governingAuthorities.length === 1 && governingAuthorities[0] === 'MOM' &&
+    independentlyRecognizedTopicIds.has('mom-salary-payment') &&
+    isMomSalaryPeriodPaymentQuestion(query) && isMomSalaryPeriodPaymentQuestion(subject);
   const generalCpfFamily = domain === 'CPF_PAYROLL' && population === 'EMPLOYER' && issueCount === 1 &&
     governingAuthorities.length === 1 && governingAuthorities[0] === 'CPF' &&
     ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY'].includes(operation) &&
@@ -726,6 +731,7 @@ function resolveIssueTopicIds(
   const boundTopicIds = [
     ...(bindRecognizedGstFilingTopic ? ['iras-gst-filing-deadlines'] : []),
     ...(bindRecognizedMasClassExemptionTopic ? ['mas-fund-management-exemptions'] : []),
+    ...(bindMomSalaryPeriodDeadlines ? ['mom-salary-payment'] : []),
     ...(bindRecognizedCpfDueDateTopic ? ['cpf-contribution-due-dates'] : []),
     ...(bindRecognizedGstTopic ? ['iras-gst-input-tax'] : []),
     ...(bindGstCategoryComparison ? ['iras-gst-zero-rating', 'iras-gst-exempt-supplies'] : [])
@@ -745,6 +751,7 @@ function resolveIssueTopicIds(
     !(topic.id === 'iras-gst-filing-deadlines' && hasBoundedGstFilingSubject(subject) && !bindRecognizedGstFilingTopic) &&
     !(topic.id === 'mas-fund-management-exemptions' && hasBoundedMasClassExemptionSubject(subject) && !bindRecognizedMasClassExemptionTopic) &&
     !(contextualizeCpfRates && topic.id === 'cpf_contribution_rates') &&
+    !(bindMomSalaryPeriodDeadlines && ['mom_overtime', 'mom-part-iv-overtime'].includes(topic.id)) &&
     !(reportingRegimeContext && ['mas-lfmc', 'mas-vcfm'].includes(topic.id)) &&
     !(contextualizeMasVcfm && topic.id === 'mas-vcfm'));
   const childParents = new Set(routingChildTopicIds.flatMap(getRoutingParentIdsForChild));
@@ -757,6 +764,8 @@ function resolveIssueTopicIds(
       ...(officerConfirmationOnly && independentlyRecognizedTopicIds.has('acra_annual-returns') ? ['acra_annual-returns'] : []),
       ...(contextualizeCpfRates && independentlyRecognizedTopicIds.has('cpf_contribution_rates') ? ['cpf_contribution_rates'] : []),
       ...(contextualizeMasLfmc ? ['mas-lfmc'] : []),
+      ...(bindMomSalaryPeriodDeadlines
+        ? ['mom_overtime', 'mom-part-iv-overtime'].filter(id => independentlyRecognizedTopicIds.has(id)) : []),
       ...(contextualizeMasVcfm ? ['mas-vcfm'] : []),
       ...(reportingRegimeContext ? ['mas-lfmc', 'mas-vcfm'].filter(id => independentlyRecognizedTopicIds.has(id)) : [])
     ]
@@ -2387,20 +2396,22 @@ function semanticMotorCarExceptionBelongsToIssue(
     /\bexceptions?\b/i.test(localQuery));
 }
 
+const MOTOR_CAR_INPUT_TAX_RECOVERY_CLAUSE = /^(?:can|could|may|should|do)\s+(?:we|i|the company)\s+(?:claim|recover)\s+(?:the\s+)?input\s+(?:tax|gst)$/i;
+
 function queryExplicitlyRequestsMotorCarInputTaxExceptions(query: string): boolean {
-  const clauses = queryClauses(query);
-  const vehicleRestrictionClauses = clauses.filter(clause =>
-    /\b(?:passenger\s+)?motor\s+cars?\b/i.test(clause) &&
-    /\b(?:gst|goods\s+and\s+services\s+tax|input\s+tax|input\s+gst|restriction|blocked|claim|recover)\b/i.test(clause));
-  if (vehicleRestrictionClauses.length === 0) return false;
-  if (vehicleRestrictionClauses.some(clause => /\bexceptions?\b/i.test(clause))) return true;
-  return vehicleRestrictionClauses.some(baseClause => {
-    const baseIndex = clauses.indexOf(baseClause);
-    const nextClause = clauses[baseIndex + 1];
-    if (!nextClause || !/\bexceptions?\b/i.test(nextClause)) return false;
-    const baseEnd = query.indexOf(baseClause) + baseClause.length;
-    const nextStart = query.indexOf(nextClause, baseEnd);
-    const bridge = query.slice(baseEnd, nextStart < 0 ? baseEnd : nextStart);
+  const clauses = queryClauseSpans(query);
+  return clauses.some((clause, index) => {
+    if (!/\b(?:passenger\s+)?motor\s+cars?\b/i.test(clause.text) ||
+        !/\b(?:gst|goods\s+and\s+services\s+tax|input\s+tax|input\s+gst|restriction|blocked|claim|recover)\b/i.test(clause.text)) return false;
+    if (/\bexceptions?\b/i.test(clause.text)) return true;
+    const next = clauses[index + 1];
+    if (!next) return false;
+    // A vehicle can be introduced in the fact sentence before a recovery
+    // question. An unqualified recovery question still refers to that vehicle.
+    const base = MOTOR_CAR_INPUT_TAX_RECOVERY_CLAUSE.test(next.text) ? next : clause;
+    const followOn = clauses[index + (base === next ? 2 : 1)];
+    if (!followOn || !/\bexceptions?\b/i.test(followOn.text)) return false;
+    const bridge = query.slice(base.end, followOn.start);
     return /\band\b/i.test(bridge) && !/\b(?:separately|also|however|whereas|independently)\b/i.test(bridge);
   });
 }
@@ -2456,7 +2467,7 @@ function canonicalRequestedConcepts(query: string, semantic?: SemanticQuestionIn
     }
   }
   const blockedPassengerCarInputTaxQuestion =
-    /\b(?:passenger\s+(?:motor\s+)?car|s-plate)\b/i.test(text) &&
+    /\b(?:(?:private|passenger)\s+(?:motor\s+)?car|s-plate)\b/i.test(text) &&
     /\b(?:gst|goods\s+and\s+services\s+tax|input\s+tax|input\s+gst)\b/i.test(text) &&
     /\b(?:claim\w*|recover\w*|blocked|restriction|exception\w*)\b/i.test(text);
   if (blockedPassengerCarInputTaxQuestion) {
@@ -2673,6 +2684,10 @@ function canonicalRequestedConcepts(query: string, semantic?: SemanticQuestionIn
           ['company_tax_residency_incorporation']) &&
         /\bincorporat(?:ion|ed)\b/.test(normalized) && /\b(?:alone|place|sufficient|enough|resident|residen(?:ce|cy))\b/.test(normalized) &&
         semanticCompanyResidencyIncorporationAliasIsCovered(label, query, semantic) ||
+      hasCanonical('gst_blocked_motor_car_input_tax') &&
+        semantic?.issues?.length === 1 && isIrasGstPassengerMotorCarInputTaxIssue(semantic.issues[0]) &&
+        /^(?:private motor car|input (?:gst|tax) (?:claim|recovery))$/.test(normalized) &&
+        queryClauses(query).some(clause => MOTOR_CAR_INPUT_TAX_RECOVERY_CLAUSE.test(clause)) ||
       hasCanonical('gst_blocked_motor_car_input_tax') &&
         semanticLabelMatchesCanonicalFamilyVocabulary(label, concepts,
           SCOPED_CANONICAL_ALIAS_FAMILIES[0].ids, SCOPED_CANONICAL_ALIAS_FAMILIES[0].recognizedAliases) &&
@@ -3994,13 +4009,15 @@ function reconcileSemanticIssuePlan(
         routedIssue.governingAuthorities, inventoryIds, semanticIssues.length, priorUserTopicIds
       );
       const mappedTopicIds = mapping.mappedTopicIds;
+      const asksFundManagementCaseFacts = semanticIssues.length === 1 && mappedTopicIds.includes('mas-fund-management-exemptions') &&
+        /\b(?:what|which)\s+facts\b[^.!?;]{0,90}\b(?:assess|determine|establish|check)\b/i.test(query);
       const reconciledIssue = {
         ...routedIssue,
         mappedTopicIds,
         evidenceRequirement: deriveEvidenceRequirement(
           routedIssue.domain,
           routedIssue.operation,
-          deriveRequestedIssueSpecificity(query, routedIssue, true)
+          asksFundManagementCaseFacts || deriveRequestedIssueSpecificity(query, routedIssue, true)
         )
       };
       const unresolvedReason: ReconciledSemanticQuestionIssue['unresolvedReason'] = mappedTopicIds.length > 0

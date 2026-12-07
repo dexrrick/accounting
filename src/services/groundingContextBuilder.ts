@@ -3128,11 +3128,6 @@ export async function buildGroundedReasoningContext(
   // The governed response covers IRAS evidence only. Keep mixed-domain
   // classification for the answer, but rank local candidates inside the IRAS
   // topic/authority scope before the retriever applies its result limit.
-  const evidenceTopicIds = getCoverageTopicsByIds(retrievalOptions.evidenceScope?.topicIds || retrievalHints.topicIds || [])
-    .filter(topic => topicMatchesEvidenceScope(topic, retrievalOptions.evidenceScope))
-    .filter(topic => !topic.routingOnly).map(topic => topic.id);
-  const irasTopicIds = getCoverageTopicsByIds(evidenceTopicIds)
-    .filter(topic => topic.domainId.startsWith('IRAS_')).map(topic => topic.id);
   // Keep a transient full-query scope beside any registered routing topics.
   // The registry is a routing aid: a lexical topic hit can cover one concept
   // while the rest of the user's IRAS question still needs discovery.
@@ -3155,6 +3150,17 @@ export async function buildGroundedReasoningContext(
   };
   const requestedConcepts = retrievalOptions.evidenceScope?.requestedConcepts ||
     semanticIrasContext?.requestedConcepts || getRequestedQuestionConcepts(userInput, questionUnderstanding);
+  // A single motor-car recovery issue routes to the specific restriction and
+  // exceptions. The generic input-tax match inside that issue is contextual.
+  const motorCarOnlyRecovery = !retrievalOptions.evidenceScope && semanticIrasContext?.domainId === 'IRAS_GST' &&
+    questionUnderstanding.interpretation?.issues?.length === 1 &&
+    requestedConcepts.some(concept => concept.id === 'gst_blocked_motor_car_input_tax') &&
+    requestedConcepts.every(concept => ['gst_blocked_motor_car_input_tax', 'gst_motor_car_input_tax_exceptions'].includes(concept.id));
+  const evidenceTopics = getCoverageTopicsByIds(retrievalOptions.evidenceScope?.topicIds || retrievalHints.topicIds || [])
+    .filter(topic => topicMatchesEvidenceScope(topic, retrievalOptions.evidenceScope) && !topic.routingOnly &&
+      (!motorCarOnlyRecovery || topic.id !== 'iras-gst-input-tax'));
+  const evidenceTopicIds = evidenceTopics.map(topic => topic.id);
+  const irasTopicIds = evidenceTopics.filter(topic => topic.domainId.startsWith('IRAS_')).map(topic => topic.id);
   const semanticDiscoveryQuery = retrievalOptions.semanticDiscoveryQuery || (retrievalOptions.evidenceScope
     ? [userInput, retrievalOptions.evidenceScope.context.primarySubject, ...retrievalOptions.evidenceScope.context.concepts,
       ...requestedConcepts.map(concept => concept.label)].filter(Boolean).join(' ')
@@ -3177,7 +3183,7 @@ export async function buildGroundedReasoningContext(
     ...localRetrieved,
     ...getExplicitlyLinkedGstRateRecords(userInput, localRetrieved, retriever)
   ];
-  const initiallyMatchedCoverage = getCoverageTopicsByIds(evidenceTopicIds) as MappedCoverageTopic[];
+  const initiallyMatchedCoverage = evidenceTopics as MappedCoverageTopic[];
   const qualityScope = {
     query: userInput, topicIds: evidenceTopicIds,
     missingFacts: classification.missingFacts,

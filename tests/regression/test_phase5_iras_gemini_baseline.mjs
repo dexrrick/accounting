@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { cleanHtmlText } from '../../src/retrieval/sourceAdapters.ts';
+
+// Registries read the Singapore date at startup. Replay the reviewed
+// sources as of the baseline date without extending their audit windows.
+const SystemDate = globalThis.Date;
+globalThis.Date = class extends SystemDate {
+  constructor(...args) {
+    super(...(args.length ? args : ['2026-12-07T08:00:00Z']));
+  }
+};
+const { processAccountingQuery } = await import('../../src/services/geminiService.ts');
+const { validateSemanticQuestionInterpretation } = await import('../../src/services/semanticQuestionUnderstanding.ts');
+
+const model = 'gemini-3.5-flash-lite';
+const query = "Our GST-registered Singapore company bought a private motor car for business use. We are not a motor dealer or driving school. Can we recover the input GST, and what restrictions or exceptions should we check? I only need advice, not a journal.";
+const interpretation = {
+  schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: ['IRAS'], contextualAuthorities: [],
+  domain: 'IRAS_GST', population: 'COMPANY', primarySubject: 'input GST recovery on private motor car',
+  concepts: [{ concept: 'private motor car', role: 'PRIMARY' }, { concept: 'input GST recovery', role: 'RELATED' }],
+  requestedOperation: 'CHECK_ELIGIBILITY', factsExplicitlyProvided: [
+    'Our GST-registered Singapore company bought a private motor car for business use.',
+    'We are not a motor dealer or driving school.'
+  ], confidence: 0.98,
+  issues: [{
+    subject: 'input GST recovery eligibility for private motor car', domain: 'IRAS_GST', population: 'COMPANY',
+    governingAuthorities: ['IRAS'], contextualAuthorities: [], operation: 'CHECK_ELIGIBILITY', mappedTopicIds: [],
+    evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.98
+  }]
+};
+assert.ok(validateSemanticQuestionInterpretation(interpretation, query));
+
+const provider = { activeProvider: 'gemini', gemini: { apiKey: 'offline-baseline-test-key' } };
+const providerUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+const originalFetch = globalThis.fetch;
+const stages = [];
+let mockFailure;
+let groundedContext;
+let proposedClaims;
+const motorCarList = readFileSync(new URL('../fixtures/iras-motor-car-qualified-list.txt', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n').trim();
+const reply = value => Response.json({
+  candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] }, finishReason: 'STOP' }],
+  usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 35 }
+});
+
+globalThis.fetch = async (input, init) => {
+  try {
+    const url = typeof input === 'object' && input?.url ? input.url : String(input);
+    assert.equal(url, providerUrl, 'the local IRAS match needs no live retrieval or accounting-response call');
+    const request = JSON.parse(init.body);
+    const system = request.systemInstruction?.parts?.[0]?.text;
+    const prompt = request.contents.at(-1).parts[0].text;
+    if (prompt.includes('Interpret this question:')) {
+      stages.push('question_understanding');
+      return reply(interpretation);
+    }
+    if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+      stages.push('claim_verification');
+      const packet = JSON.parse(prompt);
+      assert.deepEqual(packet.claims.map(item => item.claimId), proposedClaims.map(item => item.id));
+      for (const claim of packet.claims) {
+        assert.ok(claim.citedPassages.length, `claim ${claim.claimId} has independently admitted evidence`);
+        assert.deepEqual(claim.citedPassages.map(passage => passage.id),
+          proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
+      }
+      return reply({ verdicts: packet.claims.map(claim => ({
+        claimId: claim.claimId, support: 'SUPPORTED',
+        claimType: claim.claimId === 'recovery' ? 'CONDITIONAL_APPLICATION' : 'RULE'
+      })) });
+    }
+    assert.ok(system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS'), 'only synthesis follows understanding before verification');
+    stages.push('grounded_synthesis');
+    const itemSchema = request.generationConfig.responseFormat.text.schema.properties.claims.items;
+    assert.ok(itemSchema.required.includes('kind'));
+    assert.deepEqual(itemSchema.properties.kind, {
+      type: 'string', enum: ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION']
+    });
+    const envelope = JSON.parse(prompt);
+    const packet = envelope.packet || envelope;
+    assert.equal(packet.query, query);
+    const passages = packet.evidencePassages;
+    const restriction = passages.find(passage => /disallowed under Regulation 27/.test(passage.completeAdmittedPassage) &&
+      /wholly or partly for business purposes/.test(passage.completeAdmittedPassage));
+    const exclusions = passages.find(passage => passage.completeAdmittedPassage.includes(motorCarList));
+    const thirdParty = passages.find(passage => /from 1 Jan 2023.*is used by a third party/i.test(passage.completeAdmittedPassage));
+    const connected = passages.find(passage => /both of the following conditions/.test(passage.completeAdmittedPassage) &&
+      /not ancillary/.test(passage.completeAdmittedPassage) && /connected person is GST- registered/.test(passage.completeAdmittedPassage));
+    const service = passages.find(passage => /pay-per-trip.*chauffeured/.test(passage.completeAdmittedPassage));
+    assert.ok(restriction && exclusions && thirdParty && connected && service,
+      'the complete motor-car rule, definition, and qualified exception passages reached synthesis');
+    assert.ok(passages.every(passage => /^IRAS_GST_MOTOR_CAR_/.test(passage.sourceRecordId)),
+      'the synthesis packet uses the reviewed motor-car excerpts');
+    const rule = (id, text, passages) => ({
+      id, kind: 'RULE', text, supportIds: passages.map(passage => passage.id), factRefs: []
+    });
+    proposedClaims = [
+      rule('restriction', 'Regulation 27 generally blocks input GST on the purchase and running expenses of a motor car used by the company or its employees, even when the car is used wholly for business. Check whether the vehicle is excluded under Regulation 25(1).', [restriction, exclusions]),
+      {
+        id: 'recovery', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
+        text: 'If your company or its employees use the car and it falls within the Regulation 25(1) definition with no applicable exclusion, the GST on this purchase is blocked even though you bought it for business use.'
+      },
+      rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
+    ];
+    return reply({ claims: proposedClaims });
+  } catch (error) {
+    mockFailure = error;
+    throw error;
+  }
+};
+
+try {
+  const result = await processAccountingQuery(query, null, 'SFRS_I', provider, undefined, [],
+    { journal: false, statutory: true }, { onGroundedContext: value => { groundedContext = value; } });
+  if (mockFailure) throw mockFailure;
+  assert.deepEqual(stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
+  assert.equal(groundedContext.sourceMapFallbackTrace.path, 'NOT_NEEDED');
+  assert.deepEqual(groundedContext.evidenceQuality.uncoveredTopicIds, []);
+  assert.deepEqual(groundedContext.evidenceQuality.uncoveredConcepts, []);
+  const reviewed = groundedContext.evidenceQuality.eligibleRecords.filter(record => /^IRAS_GST_MOTOR_CAR_/.test(record.id));
+  assert.equal(reviewed.length, 2);
+  assert.ok(reviewed.every(record => record.sourceStatus === 'VERIFIED' && record.provenance === 'LOCAL_STATIC' &&
+    record.evidenceTier === 'OFFICIAL_GUIDANCE' && record.isVerbatimText));
+  const nativeCapture = readFileSync(new URL('../fixtures/statutoryKnowledge20261027b/iras-mas-input-tax-native.html', import.meta.url));
+  const native = reviewed.find(record => record.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS');
+  const normalizeHtmlTable = text => text.replace(/\s+/g, ' ').replace(/\s+\|\s+/g, ' ').trim();
+  assert.equal(native.documentHash, createHash('sha256').update(nativeCapture).digest('hex'));
+  assert.ok(normalizeHtmlTable(cleanHtmlText(nativeCapture.toString())).includes(normalizeHtmlTable(native.sourceText)),
+    'the complete motor-car accordion matches a contiguous passage in the retained native capture');
+  const detailedCapture = JSON.parse(readFileSync(new URL(
+    '../../artifacts/advisory-quality-review-20261110/answers/iras-private-car.json', import.meta.url
+  ), 'utf8')).authorityWorkstreams.workstreams.find(stream => stream.authority === 'IRAS').sources[0];
+  const detailed = reviewed.find(record => record.id === 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS');
+  assert.equal(detailed.documentHash, detailedCapture.documentHash);
+  assert.ok(detailedCapture.sourceText.includes(detailed.sourceText),
+    'the restriction and complete definition list match a contiguous passage in the retained Motor Vehicles capture');
+  assert.equal(result.answerPath, 'AI_GROUNDED_SYNTHESIS');
+  assert.match(result.messageText, /Regulation 27 generally blocks input GST/);
+  assert.match(result.messageText, /the GST on this purchase is blocked even though you bought it for business use/);
+  assert.match(result.messageText, /extent of recovery of the motor-car expenses/);
+  assert.ok(result.scenarioState.officialAnswerLinks.some(link => /\/Motor-Vehicles-Expenses$/.test(link.url)));
+  assert.equal(result.scenarioState.directGroups.length, 0);
+  assert.equal(result.scenarioState.committedDirectGroups?.length ?? 0, 0);
+  assert.equal(result.scenarioState.projectedGroups?.length ?? 0, 0);
+} finally {
+  globalThis.fetch = originalFetch;
+  globalThis.Date = SystemDate;
+}
+console.log('Phase 5 IRAS offline Gemini baseline passed');

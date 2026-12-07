@@ -1746,12 +1746,22 @@ const supportedRule = quote;
     /response contract/.test(error.message) && !/verdicts/.test(error.message) &&
     classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
 
-  const pipeKind = scriptedCall(() => ({ claims: [
-    claim('copied-pipe-enum', supportedRule, ['passage-1'], { kind: 'RULE|APPLICATION|ACCOUNTING|LIMITATION' })
-  ] }));
-  await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: pipeKind.call }), error =>
-    /response contract/.test(error.message) && classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
-  assert.equal(pipeKind.calls.length, 1, 'a pipe-separated claim kind is rejected before support verification');
+  for (const kind of [undefined, ['RULE'], 'RULE|APPLICATION|ACCOUNTING|LIMITATION']) {
+    const invalidKind = scriptedCall(() => ({ claims: [
+      claim('invalid-kind', supportedRule, ['passage-1'], { kind })
+    ] }));
+    await assert.rejects(tryGenerateGroundedSynthesis(makeInput(), { call: invalidKind.call }), error =>
+      /response contract/.test(error.message) && classifyAdvisoryFailure(error) === 'INVALID_RESPONSE');
+    assert.equal(invalidKind.calls.length, 1, 'an invalid claim kind is rejected before support verification');
+  }
+
+  const oversized = scriptedCall(() => ({
+    claims: Array.from({ length: 33 }, (_, index) => claim(`rule-${index + 1}`, supportedRule))
+  }));
+  await assert.rejects(tryGenerateGroundedSynthesis(makeInput({ provider: 'mock-direct-gemini-token' }), {
+    call: oversized.call
+  }), /response exceeded the claim limit/);
+  assert.equal(oversized.calls.length, 1, 'more than 32 claims are rejected before support verification');
 
   const failures = [
     { error: new Error('401 unauthorized; secret credential and provider body must not leak'), category: 'AUTH_OR_PERMISSION' },
@@ -1769,7 +1779,8 @@ const supportedRule = quote;
   const providerCases = [
     { activeProvider: 'openai', openai: { apiKey: 'mock-openai-token', model: 'gpt-test' }, gemini: {}, azure: {} },
     { activeProvider: 'gemini', openai: {}, gemini: { apiKey: 'mock-gemini-token', model: 'gemini-test' }, azure: {} },
-    { activeProvider: 'azure', openai: {}, gemini: {}, azure: { apiKey: 'mock-azure-token', endpoint: 'https://mock.example', deploymentName: 'azure-test' } }
+    { activeProvider: 'azure', openai: {}, gemini: {}, azure: { apiKey: 'mock-azure-token', endpoint: 'https://mock.example', deploymentName: 'azure-test' } },
+    'mock-direct-gemini-token'
   ];
   for (const activeProvider of providerCases) {
     const scripted = scriptedCall(() => ({ claims: [claim('rule', supportedRule)] }));
@@ -1777,6 +1788,15 @@ const supportedRule = quote;
     assert.ok(result);
     assert.ok(scripted.calls.every(call => call.provider === activeProvider), 'generation uses the active provider settings');
     assert.equal(result.verification.providerCalls, 1);
+    const schema = scripted.calls[0].options.responseJsonSchema;
+    if (typeof activeProvider === 'string' || activeProvider.activeProvider === 'gemini') {
+      assert.equal(schema.properties.claims.maxItems, undefined);
+      assert.deepEqual(schema.properties.claims.items.properties.kind, {
+        type: 'string', enum: ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION']
+      });
+    } else {
+      assert.equal(schema, undefined, 'non-Gemini synthesis keeps its existing request format');
+    }
   }
 }
 

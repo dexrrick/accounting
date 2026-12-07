@@ -966,6 +966,7 @@ try {
       const passage = packet.evidencePassages.find(item => item.issueId === requestedIssue?.id && item.domain === 'IRAS_GST' &&
         item.completeAdmittedPassage.includes('(a)') && item.completeAdmittedPassage.includes('(h)'));
       assert.ok(passage, 'the production packet admits the complete qualified official motor-car list');
+      assert.equal(passage.sourceRecordId, 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS');
       motorCarSupportIssueId = passage.issueId;
       return [{ id: 'captured-motor-car-summary', kind: 'RULE',
         text: 'The motor-car list includes dealer vehicles, financial-institution hire-purchase vehicles, and licensed driving-school vehicles.',
@@ -986,7 +987,7 @@ try {
     'a supported shortened list summary renders the complete list through the production entry point');
   assert.doesNotMatch(motorCarRun.result.messageText, /The motor-car list includes dealer vehicles/);
   assert.deepEqual(motorCarRun.result.scenarioState.directGroups, [], 'the exact IRAS question creates no journal');
-  assert.ok(motorCarRun.officialFetches.includes(motorCarUrl), 'the mocked official IRAS source page was retrieved');
+  assert.ok(!motorCarRun.officialFetches.includes(motorCarUrl), 'the reviewed local list avoids fetching the same official motor-car page');
   assert.deepEqual(motorCarRun.stages.filter(stage => ['existing-pipeline', 'synthesis', 'support-check'].includes(stage)),
     ['existing-pipeline', 'synthesis', 'support-check']);
 

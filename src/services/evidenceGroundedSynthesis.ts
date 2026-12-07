@@ -31,7 +31,34 @@ const GROQ_SYNTHESIS_COMPACTION_THRESHOLD = 4_700;
 const MAX_CLAIMS = 32;
 const MAX_CLAIM_LENGTH = 1_800;
 
-type SynthesisClaimKind = 'RULE' | 'APPLICATION' | 'ACCOUNTING' | 'LIMITATION';
+const SYNTHESIS_CLAIM_KINDS = ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION'] as const;
+type SynthesisClaimKind = typeof SYNTHESIS_CLAIM_KINDS[number];
+
+const GEMINI_SYNTHESIS_RESPONSE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['claims'],
+  properties: {
+    claims: {
+      type: 'array',
+      // Gemini's structured-output compiler can reject maxItems on arrays of objects.
+      // validateBundle enforces MAX_CLAIMS deterministically.
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'kind', 'text', 'supportIds', 'factRefs'],
+        properties: {
+          id: { type: 'string' },
+          kind: { type: 'string', enum: SYNTHESIS_CLAIM_KINDS },
+          text: { type: 'string' },
+          supportIds: { type: 'array', items: { type: 'string' } },
+          factRefs: { type: 'array', items: { type: 'string' } },
+          issueId: { type: 'string' }
+        }
+      }
+    }
+  }
+} as const;
 
 interface GroundedSynthesisInputResponse {
   scenarioState: AccountingScenarioState;
@@ -1469,7 +1496,13 @@ function numericAssertions(text: string, sourceContext = ''): NumericAssertion[]
     const prefixStart = Math.max(previousNumericEnd, delimiter + 1);
     const prefixText = normalized.slice(prefixStart, assertion.start);
     const labelText = numericContextText(prefixText);
-    const localLabels = numericAnchors(labelText).slice(-8);
+    // A list item such as “For overtime work, within 14 days …” states its
+    // qualifier before the comma. Keep it attached to this duration.
+    const durationScope = assertion.unit.startsWith('duration:') && index === 0
+      ? /^(?:[•◦▪*-]\s*)?for\s+([a-z][a-z -]{0,50}),\s*(?:within|by|no later than)\s*$/i
+        .exec(normalized.slice(0, assertion.start))?.[1]
+      : undefined;
+    const localLabels = numericAnchors(durationScope || labelText).slice(-8);
     const previousAssertion = index > 0 ? sorted[index - 1] : undefined;
     const sameNumericContext = previousAssertion !== undefined && delimiter < previousAssertion.end;
     assertion.labelAnchors = localLabels.length ? localLabels :
@@ -1769,9 +1802,9 @@ function validateBundle(
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Evidence-grounded synthesis response contract could not be validated.');
     const raw = item as Record<string, unknown>;
     const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-    const kind = raw.kind;
+    const kind = SYNTHESIS_CLAIM_KINDS.find(candidate => candidate === raw.kind);
     const text = typeof raw.text === 'string' ? raw.text.trim() : '';
-    if (!id || id.length > 64 || seen.has(id) || !['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION'].includes(String(kind))) {
+    if (!id || id.length > 64 || seen.has(id) || !kind) {
       throw new Error('Evidence-grounded synthesis response contract could not be validated.');
     }
     seen.add(id);
@@ -1782,7 +1815,7 @@ function validateBundle(
       ? canonicalizeIssueScopedSupportIds(parsedSupportIds, issueId, packet)
       : parsedSupportIds;
     const claim: SynthesisClaim = {
-      id, kind: kind as SynthesisClaimKind, text,
+      id, kind, text,
       supportIds: supportIds || [], factRefs: factRefs || [],
       ...(issueId ? { issueId } : {})
     };
@@ -1865,6 +1898,7 @@ async function callForJson(
   const call = dependencies.call || executeStructuredLlmCall;
   const onLlmUsage = dependencies.onLlmUsage;
   const usageStage = stage === 'generation' ? 'grounded_synthesis' : 'claim_verification';
+  const geminiGeneration = stage === 'generation' && (typeof provider === 'string' || provider.activeProvider === 'gemini');
   if (estimateAdvisoryTokens(prompt) + estimateAdvisoryTokens(system) > SYNTHESIS_CONTEXT_TOKEN_BUDGET) {
     throw new Error('The complete question and relevant context exceed the advisory context budget.');
   }
@@ -1875,6 +1909,7 @@ async function callForJson(
   try {
     raw = await call(prompt, system, provider, {
       jsonMode: true, temperature: 0.2, model: providerModel(provider), signal: dependencies.signal,
+      ...(geminiGeneration ? { responseJsonSchema: GEMINI_SYNTHESIS_RESPONSE_SCHEMA } : {}),
       ...(onLlmUsage ? { onUsage: usage => onLlmUsage(usageStage, usage) } : {}),
       timeoutMs: dependencies.signal ? getRequestTimeoutMs(dependencies.signal, 45_000) : 45_000
     });
