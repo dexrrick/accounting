@@ -69,14 +69,17 @@ async function runCase({ failUnderstanding = false, failSynthesis = false } = {}
           assert.ok(claim.citedPassages.length, `claim ${claim.claimId} has independently admitted evidence`);
           assert.deepEqual(claim.citedPassages.map(passage => passage.id),
             proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
+          if (claim.claimId === 'c3') assert.ok(claim.citedFacts.some(fact => fact.id === 'fact-current-question'));
         }
         return reply({ verdicts: packet.claims.map(claim => ({
           claimId: claim.claimId, support: 'SUPPORTED',
-          claimType: claim.claimId === 'recovery' ? 'CONDITIONAL_APPLICATION' : 'RULE'
+          claimType: claim.kind === 'APPLICATION' ? 'CONDITIONAL_APPLICATION' : 'RULE'
         })) });
       }
       assert.ok(system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS'), 'only synthesis follows understanding before verification');
       stages.push('grounded_synthesis');
+      assert.match(system, /Cite each provision and figure in supportIds/);
+      assert.match(system, /For each APPLICATION, cite admitted rules in supportIds and relevant user facts .* in factRefs/);
       const itemSchema = request.generationConfig.responseFormat.text.schema.properties.claims.items;
       assert.ok(itemSchema.required.includes('kind'));
       assert.deepEqual(itemSchema.properties.kind, {
@@ -111,6 +114,15 @@ async function runCase({ failUnderstanding = false, failSynthesis = false } = {}
         },
         rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
       ];
+      if (failUnderstanding) {
+        proposedClaims.push(
+          rule('c2', 'The motor car definition caps carriage at 7 passengers exclusive of the driver and its unladen weight at 3,000 kg. The definition excludes vehicles in the listed categories.', [exclusions]),
+          {
+            id: 'c3', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
+            text: 'If your motor car carries more than 7 passengers exclusive of the driver or weighs over 3,000 kilograms unladen, it falls outside the definition in Regulation 25(1). Check the dealer exclusion under Regulation 25(1)(f) and the driving-school exclusion under Regulation 25(1)(h).'
+          }
+        );
+      }
       return reply({ claims: proposedClaims });
     } catch (error) {
       mockFailure = error;
@@ -181,6 +193,14 @@ try {
   assert.equal(recovered.result.providerStatus, 'SUCCEEDED');
   assert.match(recovered.result.messageText, /Regulation 27 generally blocks input GST/);
   assert.match(recovered.result.messageText, /the GST on this purchase is blocked even though you bought it for business use/);
+  assert.ok(recovered.result.messageText.includes(motorCarList),
+    'the shortened list rule renders the full, admitted Regulation 25(1) exclusions');
+  for (const id of ['c2', 'c3']) {
+    const decision = recovered.result.synthesisVerification.claims.find(claim => claim.claimId === id);
+    assert.equal(decision?.outcome, 'ADMITTED');
+    assert.equal(decision?.semanticSupport, 'SUPPORTED');
+    assert.ok(!Object.hasOwn(decision, 'withheldReason'));
+  }
   assert.ok(recovered.result.scenarioState.officialAnswerLinks.some(link => /\/Motor-Vehicles-Expenses$/.test(link.url)));
   assertNoJournalGroups(recovered.result);
 

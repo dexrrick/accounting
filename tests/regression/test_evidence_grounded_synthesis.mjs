@@ -715,6 +715,8 @@ const supportedRule = quote;
   assert.equal(result.verification.providerCalls, 2);
   assert.equal(result.verification.semanticVerificationCalls, 1);
   assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.semanticSupport, 'UNSUPPORTED');
+  assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.withheldReason,
+    'SEMANTIC_VERIFICATION_REJECTED');
 }
 
 {
@@ -969,15 +971,21 @@ const supportedRule = quote;
 {
   const rule = claim('rule-kept', supportedRule);
   const invalidClaim = claim('invalid-support', 'A claim with an invented citation is not admitted.', ['unknown-passage-id']);
-  const scripted = scriptedCall(() => ({ claims: [rule, invalidClaim] }));
+  const missingFact = claim('missing-fact', 'This expense is subject to the input tax restriction.', ['passage-1'], {
+    kind: 'APPLICATION'
+  });
+  const scripted = scriptedCall(() => ({ claims: [rule, invalidClaim, missingFact] }));
   const result = await tryGenerateGroundedSynthesis(makeInput(), { call: scripted.call });
   assert.ok(result);
   assert.match(result.messageText, /Regulations 26 and 27 generally disallow/);
   assert.ok(!result.messageText.includes(invalidClaim.text));
   assert.deepEqual(result.verification.admittedClaimIds, ['rule-kept']);
-  assert.deepEqual(result.verification.withheldClaimIds, ['invalid-support']);
+  assert.deepEqual(result.verification.withheldClaimIds, ['invalid-support', 'missing-fact']);
   assert.equal(result.verification.claims[0]?.outcome, 'ADMITTED');
   assert.equal(result.verification.claims[0]?.admittedPassageIds[0], 'passage-1');
+  assert.ok(!Object.hasOwn(result.verification.claims[0], 'withheldReason'));
+  assert.deepEqual(result.verification.claims.slice(1).map(item => item.withheldReason),
+    ['INVALID_PACKET_ID', 'MISSING_FACT_REF']);
   assert.equal(result.verification.providerCalls, 1, 'a mixed valid/invalid answer uses one generation call');
 }
 
@@ -1979,6 +1987,8 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   for (const claimId of ['part-suffix-mismatch', 'section-suffix-mismatch', 'multi-letter-suffix-mismatch', 'nested-paragraph-mismatch']) {
     assert.ok(result.verification.withheldClaimIds.includes(claimId),
       'a complete provision identifier must not truncate to its parent: ' + claimId);
+    assert.equal(result.verification.claims.find(item => item.claimId === claimId)?.withheldReason,
+      'UNSUPPORTED_NUMERIC_OR_PROVISION');
     assert.ok(!verifiedIds.includes(claimId),
       'provision mismatches are rejected before semantic support verification: ' + claimId);
   }
