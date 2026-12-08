@@ -434,11 +434,12 @@ await reject(
   // Separate the cited provision, the visible list, and the two figures so
   // each number and provision must bind to its own admitted source passage.
   const provision = 'Regulation 25(1) defines a motor car for the input tax restriction.';
+  const restriction = 'Regulation 27 blocks input tax on a private motor car. Regulation 25(1) excludes qualifying vehicles from the motor car definition.';
   const count = 'A motor car carries not more than 7 passengers exclusive of the driver.';
   const weight = 'A motor car has an unladen weight of not more than 3,000 kilograms.';
   const list = '(f) A car supplied to or imported by a taxable motor car dealer for hire or resale.\n\n(h) A registered driving-school car used for paid instruction.';
   const unrelated = 'A footnote refers to the text (z) in a sentence.';
-  const quotes = [provision, count, weight, list, unrelated];
+  const quotes = [provision, restriction, count, weight, list, unrelated];
   const record = { ...records.formCsLite, sourceText: quotes.join('\n\n') };
   const input = makeInput(record, 'What criteria and exclusions apply to the motor car definition?', 'IRAS_GST', 'IRAS', quotes);
   const supported = 'A motor car carries no more than 7 passengers exclusive of the driver and weighs no more than 3,000 kg unladen.';
@@ -462,6 +463,10 @@ await reject(
       });
       return JSON.stringify({ claims: [
         rule('combined-figures', supported, [count, weight]),
+        rule('weight-without-comma', 'A motor car carries not more than 7 passengers (excluding the driver) with unladen weight not exceeding 3,000 kg.', [count, weight]),
+        rule('weight-after-comma', 'Cars carrying up to 7 passengers, with unladen weight up to 3,000 kg, are covered.', [count, weight]),
+        rule('articles-after-regulations', 'Under Regulation 27, a private motor car is blocked, and under Regulation 25(1), an excluded vehicle may qualify.', [restriction]),
+        rule('article-after-conjunction', 'Input tax is blocked under Regulation 27 and a motor car exclusion may apply under Regulation 25(1).', [restriction]),
         rule('supported-subparagraphs', 'Regulation 25(1)(f) and 25(1)(h) set out exclusions for qualifying dealer and driving-school vehicles.', [provision, list]),
         rule('uncited-provision', 'Regulation 25(1) sets out motor car exclusions.', [list]),
         rule('uncited-parent', 'Regulation 25(1)(f) sets out a dealer exclusion.', [list]),
@@ -476,7 +481,10 @@ await reject(
       ] });
     }
   });
-  assert.deepEqual(sentToVerifier, ['combined-figures', 'supported-subparagraphs']);
+  assert.deepEqual(sentToVerifier, [
+    'combined-figures', 'weight-without-comma', 'weight-after-comma',
+    'articles-after-regulations', 'article-after-conjunction', 'supported-subparagraphs'
+  ]);
   assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
   for (const decision of result.verification.claims) {
     if (decision.outcome === 'ADMITTED') assert.ok(!Object.hasOwn(decision, 'withheldReason'));

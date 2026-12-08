@@ -1254,7 +1254,9 @@ const ORDINAL_TOKEN = `(?:\\d+(?:st|nd|rd|th)|${ORDINAL_WORD_PHRASE})`;
 const PROVISION_PREFIX = '(?:sections?|paragraphs?|articles?|forms?|items?|schedules?|parts?(?=\\s+(?:\\d|' + CARDINAL_WORD + '\\b|[ivxlcdm]+\\b)))';
 const PROVISION_NUMBER = '\\d+(?:\\.\\d+)?[a-z]*(?:\\([\\da-z]+\\))*';
 const PROVISION_COMPONENT = '(?:' + PROVISION_NUMBER + '|[ivxlcdm]+|[a-z]+|' + CARDINAL_PHRASE + ')(?![a-z0-9(])';
-const REGULATION_COMPONENT = '(?<![a-z0-9])(?:' + PROVISION_NUMBER + '|' + CARDINAL_PHRASE + '|[ivxlcdm]+)(?![a-z0-9(])';
+const REGULATION_CARDINAL_WORD = `(?:${Object.keys(CARDINAL_VALUES).filter(word => word !== 'a' && word !== 'an').join('|')})`;
+const REGULATION_CARDINAL_PHRASE = `${REGULATION_CARDINAL_WORD}(?:[\\s-]+(?:and[\\s-]+)?${REGULATION_CARDINAL_WORD})*`;
+const REGULATION_COMPONENT = '(?<![a-z0-9])(?:' + PROVISION_NUMBER + '|' + REGULATION_CARDINAL_PHRASE + '|[ivxlcdm]+)(?![a-z0-9(])';
 const provisionContinuation = (component: string) => '(?:\\s*(?:and|&|,)\\s*' + component + ')*';
 // In regulation lists, the connector and the surrounding prose are not provision identifiers.
 const PROVISION_PATTERN = '\\b(?:(regulations?)\\s+(' + PROVISION_COMPONENT + provisionContinuation(REGULATION_COMPONENT) +
@@ -1621,9 +1623,7 @@ function numericAssertionSignature(assertion: NumericAssertion): string {
 }
 
 function numericAssertionContextMatches(claim: NumericAssertion, source: NumericAssertion): boolean {
-  if (claim.vehicleMeasurement || source.vehicleMeasurement) {
-    return claim.vehicleMeasurement === true && source.vehicleMeasurement === true;
-  }
+  if (claim.vehicleMeasurement && source.vehicleMeasurement) return true;
   if (claim.datePrefixContext && source.datePrefixContext) {
     return claim.datePrefixContext.subject.some(anchor => source.datePrefixContext!.subject.includes(anchor)) &&
       claim.datePrefixContext.predicate.some(anchor => source.datePrefixContext!.predicate.includes(anchor));
