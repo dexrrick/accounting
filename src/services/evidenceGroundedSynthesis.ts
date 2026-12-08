@@ -23,11 +23,9 @@ import { getRequestTimeoutMs } from './requestDeadline';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { buildAdvisoryConversation, classifyAdvisoryFailure, estimateAdvisoryTokens, hasConfiguredProvider, normalizeAdvisoryText } from './aiFirstAdvisory';
 import type { AdvisoryConversation } from './aiFirstAdvisory';
+import { getRequestedQuestionConcepts, type RequestedQuestionConcept } from './semanticQuestionUnderstanding';
 
 const SYNTHESIS_CONTEXT_TOKEN_BUDGET = 15_000;
-// Start factoring repeated metadata before the free Groq model's 8,000 TPM
-// window, leaving room for response tokens. The shared context limit still applies.
-const GROQ_SYNTHESIS_COMPACTION_THRESHOLD = 4_700;
 const MAX_CLAIMS = 32;
 const MAX_CLAIM_LENGTH = 1_800;
 
@@ -327,6 +325,8 @@ function passageFromClaim(
 }
 
 const MAX_ADMITTED_DOCUMENT_SOURCE_CHARS = 12_000;
+const MAX_EXTRA_DOCUMENT_PASSAGES_PER_ISSUE = 16;
+const MAX_EXTRA_DOCUMENT_QUOTE_TOKENS_PER_ISSUE = 1_800;
 const NARRATIVE_DOCUMENT_AUTHORITIES = new Set<StatutoryAuthority>(['CPF', 'MOM', 'MAS', 'ACRA', 'IRAS']);
 
 function issueMatchesCurrentWorkstreamPlan(
@@ -417,8 +417,7 @@ function admittedDocumentContextForRecord(
 
 function buildAdmittedDocumentPassages(
   issue: AuthorityIssueEvidence,
-  targetDate: string | undefined,
-  startingIndex: number
+  targetDate: string | undefined
 ): EvidencePassage[] {
   const admittedTargetDate = issue.admittedDocumentTargetDate;
   if (!admittedTargetDate || (targetDate && targetDate !== admittedTargetDate)) return [];
@@ -435,7 +434,7 @@ function buildAdmittedDocumentPassages(
     });
     const documentContextRef = JSON.stringify([issue.issueId, record.id, admittedTargetDate]);
     for (const claim of verified.accepted) {
-      const passage = passageFromClaim(claim, record, issue, admittedTargetDate, startingIndex + passages.length + 1);
+      const passage = passageFromClaim(claim, record, issue, admittedTargetDate, passages.length + 1);
       if (passage) passages.push({
         ...passage, needsSemanticSupport: true, documentContextRef,
         documentContextText: completeContext.sourceText, documentContextSourceRecordId: record.id
@@ -445,10 +444,62 @@ function buildAdmittedDocumentPassages(
   return passages;
 }
 
+function selectExtraDocumentPassages(
+  candidates: EvidencePassage[],
+  verified: EvidencePassage[],
+  issue: AuthorityIssueEvidence,
+  currentQuery: string,
+  concepts: RequestedQuestionConcept[]
+): EvidencePassage[] {
+  const extra = candidates.filter(passage => {
+    const quote = normalizeEvidenceText(passage.verifiedQuote);
+    const duplicate = verified.find(existing =>
+      (existing.sourceRecordId === passage.sourceRecordId ||
+        (passage.canonicalUrl && existing.canonicalUrl === passage.canonicalUrl)) &&
+      normalizeEvidenceText(existing.verifiedQuote) === quote);
+    if (!duplicate) return true;
+    // Retain the same complete context that exact duplicates inherited during merging.
+    if (!duplicate.documentContextRef && duplicate.targetDate === passage.targetDate &&
+        duplicate.documentHash === passage.documentHash) {
+      duplicate.documentContextRef = passage.documentContextRef;
+      duplicate.documentContextText = passage.documentContextText;
+      duplicate.documentContextSourceRecordId = passage.documentContextSourceRecordId;
+    }
+    return false;
+  });
+  if (extra.length <= MAX_EXTRA_DOCUMENT_PASSAGES_PER_ISSUE &&
+      extra.reduce((total, passage) => total + estimateAdvisoryTokens(passage.verifiedQuote), 0) <=
+        MAX_EXTRA_DOCUMENT_QUOTE_TOKENS_PER_ISSUE) return extra;
+  const terms = (text: string) => new Set((normalizeEvidenceText(text).toLowerCase().match(/[a-z0-9]{4,}/g) || [])
+    .map(word => word.replace(/(?<=\w{4})(?:ing|ed|s)$/, '')));
+  const queryTerms = terms(currentQuery);
+  const issueTerms = terms([issue.subject, ...concepts.filter(concept => !concept.semanticDomain || concept.semanticDomain === issue.domain).map(concept => concept.label)].join(' '));
+  const ranked = extra.map(passage => {
+    const quoteTerms = terms(passage.verifiedQuote);
+    let score = 0;
+    for (const term of quoteTerms) {
+      if (queryTerms.has(term)) score += 1;
+      if (issueTerms.has(term)) score += 2;
+    }
+    return { passage, score };
+  }).sort((a, b) => b.score - a.score);
+  const retained = new Set<EvidencePassage>();
+  let remainingTokens = MAX_EXTRA_DOCUMENT_QUOTE_TOKENS_PER_ISSUE;
+  for (const { passage } of ranked) {
+    if (retained.size === MAX_EXTRA_DOCUMENT_PASSAGES_PER_ISSUE) break;
+    const tokens = estimateAdvisoryTokens(passage.verifiedQuote);
+    if (tokens > remainingTokens) continue;
+    remainingTokens -= tokens;
+    retained.add(passage);
+  }
+  return extra.filter(passage => retained.has(passage));
+}
+
 function buildWorkstreamPassages(
   workstreams: AuthorityWorkstreamsResult,
   currentQuery: string,
-  targetDate: string | undefined
+  targetDate: string | undefined,
+  understanding: GroundedReasoningContext['questionUnderstanding'] | undefined
 ): { verifiedPassages: EvidencePassage[]; admittedDocumentPassages: EvidencePassage[] } {
   const passages: EvidencePassage[] = [];
   for (const workstream of workstreams.workstreams) {
@@ -464,15 +515,23 @@ function buildWorkstreamPassages(
     }
   }
 
+  const verifiedPassages = mergePassages(passages);
   // Keep every legacy verified passage (and its ID/order) ahead of new document excerpts.
   const documentPassages: EvidencePassage[] = [];
+  let concepts: RequestedQuestionConcept[] | undefined;
   for (const workstream of workstreams.workstreams) {
     for (const issue of workstream.issues) {
-      if (!issueMatchesCurrentWorkstreamPlan(workstreams, currentQuery, workstream.authority, issue)) continue;
-      documentPassages.push(...buildAdmittedDocumentPassages(issue, targetDate, passages.length + documentPassages.length));
+      if (!issue.admittedDocumentSources?.length ||
+          !issueMatchesCurrentWorkstreamPlan(workstreams, currentQuery, workstream.authority, issue)) continue;
+      const candidates = mergePassages(buildAdmittedDocumentPassages(issue, targetDate));
+      if (!candidates.length) continue;
+      concepts ??= getRequestedQuestionConcepts(currentQuery, understanding);
+      documentPassages.push(...selectExtraDocumentPassages(
+        candidates, verifiedPassages.filter(passage => passage.issueId === issue.issueId), issue, currentQuery, concepts
+      ));
     }
   }
-  return { verifiedPassages: mergePassages(passages), admittedDocumentPassages: mergePassages(documentPassages) };
+  return { verifiedPassages, admittedDocumentPassages: documentPassages };
 }
 
 function buildClaimVerificationPassages(
@@ -918,7 +977,7 @@ function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConver
 } {
   const targetDate = input.response.evidenceQuality?.targetDate || input.context?.evidenceQuality?.targetDate;
   const workstreamPassages = input.workstreams
-    ? buildWorkstreamPassages(input.workstreams, input.query, targetDate)
+    ? buildWorkstreamPassages(input.workstreams, input.query, targetDate, input.context?.questionUnderstanding)
     : { verifiedPassages: [], admittedDocumentPassages: [] };
   const issueList = requestedIssues(input);
   const { derived, claimPassages } = buildResponseClaimEvidence(input, issueList);
@@ -1070,9 +1129,13 @@ function makePacketForPrompt(
       id: passage.id, issueId: passage.issueId, subject: passage.subject, authority: passage.authority,
       domain: passage.domain, operation: passage.operation, population: passage.population,
       sourceRecordId: passage.sourceRecordId, sourceTitle: passage.sourceTitle, publisher: passage.publisher,
-      instrument: passage.instrument, section: passage.section, effectiveDate: passage.effectiveDate,
-      validFrom: passage.validFrom, validTo: passage.validTo, targetDate: passage.targetDate,
-      supportKind: passage.supportKind, applicationStatus: passage.applicationStatus,
+      instrument: passage.instrument, section: passage.section,
+      ...(passage.effectiveDate !== undefined ? { effectiveDate: passage.effectiveDate } : {}),
+      ...(passage.validFrom !== undefined ? { validFrom: passage.validFrom } : {}),
+      ...(passage.validTo !== undefined ? { validTo: passage.validTo } : {}),
+      ...(passage.targetDate !== undefined ? { targetDate: passage.targetDate } : {}),
+      supportKind: passage.supportKind,
+      ...(passage.applicationStatus !== undefined ? { applicationStatus: passage.applicationStatus } : {}),
       completeAdmittedPassage: passage.verifiedQuote
     })),
     issueApplicationStatuses: (input.workstreams?.workstreams || []).flatMap(workstream => workstream.issues.map(issue => ({
@@ -1093,9 +1156,6 @@ function makePacketForPrompt(
   const full = JSON.stringify(fullPacket);
   const generationSystemTokens = estimateAdvisoryTokens(generationSystem);
   const fullTokens = estimateAdvisoryTokens(full) + generationSystemTokens;
-  const compactionThreshold = typeof input.provider === 'object' && input.provider.activeProvider === 'groq'
-    ? GROQ_SYNTHESIS_COMPACTION_THRESHOLD : SYNTHESIS_CONTEXT_TOKEN_BUDGET;
-  if (fullTokens <= compactionThreshold) return full;
 
   const bindingRefs = new Map<string, string>();
   const evidenceBindings: Array<Record<string, unknown>> = [];

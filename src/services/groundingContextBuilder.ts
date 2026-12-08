@@ -81,6 +81,7 @@ import {
   getRequestedQuestionConcepts,
   getSemanticIrasDiscoveryContext,
   interpretSemanticQuestion,
+  isMotorCarOnlyInputTaxRequest,
   isShortSemanticFollowUp,
   reconcileQuestionUnderstanding,
   type ReconciledSemanticQuestionIssue,
@@ -2935,7 +2936,7 @@ export function extractUserFacts(
   const q = query.trim();
 
   // Currencies and amounts
-  const amountMatches = q.match(/(?:sgd|\$|usd|eur|gbp)?\s*[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million|billion)?\b/gi);
+  const amountMatches = q.match(/(?:sgd|\$|usd|eur|gbp)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|m|thousand|million|billion)?\b/gi);
   if (amountMatches && amountMatches.length > 0) {
     facts.push(`Numerical quantities stated: ${amountMatches.map(m => m.trim()).join(', ')}`);
   }
@@ -3150,12 +3151,9 @@ export async function buildGroundedReasoningContext(
   };
   const requestedConcepts = retrievalOptions.evidenceScope?.requestedConcepts ||
     semanticIrasContext?.requestedConcepts || getRequestedQuestionConcepts(userInput, questionUnderstanding);
-  // A single motor-car recovery issue routes to the specific restriction and
-  // exceptions. The generic input-tax match inside that issue is contextual.
+  // In a motor-car-only request, the general input-tax hit is contextual.
   const motorCarOnlyRecovery = !retrievalOptions.evidenceScope && semanticIrasContext?.domainId === 'IRAS_GST' &&
-    questionUnderstanding.interpretation?.issues?.length === 1 &&
-    requestedConcepts.some(concept => concept.id === 'gst_blocked_motor_car_input_tax') &&
-    requestedConcepts.every(concept => ['gst_blocked_motor_car_input_tax', 'gst_motor_car_input_tax_exceptions'].includes(concept.id));
+    isMotorCarOnlyInputTaxRequest(userInput, questionUnderstanding.interpretation, requestedConcepts);
   const evidenceTopics = getCoverageTopicsByIds(retrievalOptions.evidenceScope?.topicIds || retrievalHints.topicIds || [])
     .filter(topic => topicMatchesEvidenceScope(topic, retrievalOptions.evidenceScope) && !topic.routingOnly &&
       (!motorCarOnlyRecovery || topic.id !== 'iras-gst-input-tax'));

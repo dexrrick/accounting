@@ -1,6 +1,7 @@
 import type { QuestionClassificationResult } from '../classification/questionClassifier';
 import {
   isConservativeUnmappedAccountingRuleExplanationIntent,
+  isMotorCarOnlyInputTaxRequest,
   type SemanticAuthority,
   type SemanticIssueReconciliation,
   type SemanticQuestionOperation,
@@ -221,6 +222,12 @@ export function shouldUseAuthorityEvidenceRuntime(input: {
   // accounting journal gap. This route cannot turn the whole request into a
   // standalone statutory answer or claim that a journal has been prepared.
   if (hasMomRulesAndUnresolvedAccountingJournal(issuePlan, classification)) return true;
+
+  // The reviewed motor-car guidance covers the restriction and exceptions
+  // together, even when V2 splits them into multiple issue descriptions.
+  if (input.explicitIrasEvidenceRequest && input.rawQuery && classification.intent === 'STATUTORY_ADVISORY' &&
+      !classification.accountingAnalysisRequired && !classification.journalEntryRequired && !classification.calculationRequired &&
+      isMotorCarOnlyInputTaxRequest(input.rawQuery, input.questionUnderstanding?.interpretation)) return false;
 
   // A validated same-request semantic child with a known governor and canonical
   // domain may use official discovery while its issue remains unresolved.

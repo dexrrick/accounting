@@ -1939,8 +1939,50 @@ function semanticIssueForCanonicalAlias(
 function isIrasGstPassengerMotorCarInputTaxIssue(issue: SemanticQuestionIssue): boolean {
   return issue.domain === 'IRAS_GST' && issue.population === 'COMPANY' &&
     issue.governingAuthorities.length === 1 && issue.governingAuthorities[0] === 'IRAS' &&
-    /\b(?:(?:passenger\s+)?motor\s+car|passenger\s+car)\b/i.test(issue.subject) &&
-    /\b(?:input\s+tax|input\s+gst|blocked|restriction)\b/i.test(issue.subject);
+    ['CHECK_ELIGIBILITY', 'EXPLAIN_RULE', 'DETERMINE_TREATMENT'].includes(issue.operation) &&
+    /\b(?:motor[ -]+cars?|(?:private|passenger)[ -]+cars?|s[ -]+plate)\b/i.test(issue.subject) &&
+    /\b(?:gst|input[ -]+tax|blocked|claim\w*|recover\w*|eligib\w*|restrictions?|exceptions?|exclusions?)\b/i.test(issue.subject);
+}
+
+/** The restriction and its exceptions are one reviewed evidence scope. */
+export function isMotorCarOnlyInputTaxRequest(
+  query: string,
+  semantic: SemanticQuestionInterpretation | undefined,
+  requestedConcepts?: RequestedQuestionConcept[]
+): boolean {
+  if (semantic?.domain !== 'IRAS_GST' || !semantic.issues?.length ||
+      !semantic.issues.every(issue => isIrasGstPassengerMotorCarInputTaxIssue(issue) &&
+        semanticIssueIsCompatibleWithRoot(issue, query, semantic))) return false;
+  const concepts = requestedConcepts ?? canonicalRequestedConcepts(query, semantic);
+  return concepts.some(concept => concept.id === 'gst_blocked_motor_car_input_tax') &&
+    concepts.every(concept => SCOPED_CANONICAL_ALIAS_FAMILIES[0].ids.includes(concept.id)) &&
+    defaultQueryTopicResolver.decomposeQuery(query).topics.every(topic => !topic.domainId.startsWith('IRAS_') ||
+      ['iras-gst-input-tax', 'iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id));
+}
+
+// A split restriction/exception can share the same query clause. When all
+// validated issues concern the motor-car rule, a unique clause owner is unnecessary.
+const MOTOR_CAR_CONCEPT_ANCHORS = new Set([
+  'iras', 'gst', 'goods', 'service', 'input', 'tax', 'motor', 'car', 'passenger', 'private', 'plate',
+  'block', 'blocked', 'disallow', 'disallowed', 'restriction', 'restrict', 'restricted',
+  'claim', 'claiming', 'claimable', 'recovery', 'recover', 'recoverable', 'eligibility', 'eligible',
+  'exception', 'exclusion', 'excluded', 'definition', 'condition', 'qualifying',
+  'business', 'use', 'purchase', 'expense', 'running', 'dealer', 'driving', 'school', 'regulation'
+]);
+
+function semanticMotorCarOnlyAliasIsCovered(
+  label: string,
+  query: string,
+  semantic: SemanticQuestionInterpretation | undefined,
+  hasExceptionConcept: boolean
+): boolean {
+  if (!semantic?.issues?.length || !semantic.issues.every(issue =>
+    isIrasGstPassengerMotorCarInputTaxIssue(issue) && semanticIssueIsCompatibleWithRoot(issue, query, semantic))) return false;
+  const normalized = normalizeSemanticAnchorText(label);
+  if (/\b(?:exception|exclusion|definition|qualifying)\w*\b/.test(normalized) && !hasExceptionConcept) return false;
+  if (/\d/.test(normalized) && !/^regulation (?:27|25(?: 1(?: [a-h])?)?)$/.test(normalized)) return false;
+  const anchors = semanticConceptAnchors(label);
+  return anchors.length > 0 && anchors.every(anchor => MOTOR_CAR_CONCEPT_ANCHORS.has(anchor));
 }
 
 function semanticGstMotorCarAliasIsCovered(
@@ -2685,9 +2727,7 @@ function canonicalRequestedConcepts(query: string, semantic?: SemanticQuestionIn
         /\bincorporat(?:ion|ed)\b/.test(normalized) && /\b(?:alone|place|sufficient|enough|resident|residen(?:ce|cy))\b/.test(normalized) &&
         semanticCompanyResidencyIncorporationAliasIsCovered(label, query, semantic) ||
       hasCanonical('gst_blocked_motor_car_input_tax') &&
-        semantic?.issues?.length === 1 && isIrasGstPassengerMotorCarInputTaxIssue(semantic.issues[0]) &&
-        /^(?:private motor car|input (?:gst|tax) (?:claim|recovery))$/.test(normalized) &&
-        queryClauses(query).some(clause => MOTOR_CAR_INPUT_TAX_RECOVERY_CLAUSE.test(clause)) ||
+        semanticMotorCarOnlyAliasIsCovered(label, query, semantic, hasCanonical('gst_motor_car_input_tax_exceptions')) ||
       hasCanonical('gst_blocked_motor_car_input_tax') &&
         semanticLabelMatchesCanonicalFamilyVocabulary(label, concepts,
           SCOPED_CANONICAL_ALIAS_FAMILIES[0].ids, SCOPED_CANONICAL_ALIAS_FAMILIES[0].recognizedAliases) &&

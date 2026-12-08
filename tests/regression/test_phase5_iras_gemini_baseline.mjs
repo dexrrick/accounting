@@ -42,24 +42,55 @@ const reply = value => Response.json({
   usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 35 }
 });
 
+// Replay the split issues and varied concept wording reported for Groq case 3a.
+const splitInterpretation = {
+  ...interpretation,
+  concepts: [
+    { concept: 'input GST recovery eligibility', role: 'PRIMARY' },
+    { concept: 'private motor car purchase', role: 'RELATED' },
+    { concept: 'restrictions and exceptions', role: 'RELATED' },
+    { concept: 'GST restrictions', role: 'RELATED' },
+    { concept: 'business use', role: 'RELATED' },
+    { concept: 'motor dealer', role: 'RELATED' },
+    { concept: 'driving school', role: 'RELATED' }
+  ],
+  issues: [
+    { ...interpretation.issues[0], subject: 'Input GST claim eligibility for a private motor car' },
+    { ...interpretation.issues[0], subject: 'Private motor car input-tax restrictions and exceptions', operation: 'EXPLAIN_RULE',
+      evidenceRequirement: 'AUTHORITATIVE_SOURCE' }
+  ]
+};
+
 const unavailable = () => new Response(null, { status: 503 });
 
-async function runCase({ failUnderstanding = false, failSynthesis = false } = {}) {
+async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false } = {}) {
   const stages = [];
   let mockFailure;
   let groundedContext;
   let proposedClaims;
+  let workstreams;
+  const externalFetches = [];
 
   globalThis.fetch = async (input, init) => {
     try {
       const url = typeof input === 'object' && input?.url ? input.url : String(input);
-      assert.equal(url, providerUrl, 'the local IRAS match needs no live retrieval or accounting-response call');
+      if (!url.startsWith(providerUrl.split(':generateContent')[0])) {
+        externalFetches.push(url);
+        assert.ok(expectDiscovery, `Unexpected external fetch ${url}`);
+        return new Response(null, { status: 404 });
+      }
+      if (url.includes(':streamGenerateContent')) {
+        stages.push('accounting_response');
+        assert.ok(expectDiscovery, 'the local IRAS match needs no accounting-response call');
+        return unavailable();
+      }
+      assert.equal(url, providerUrl);
       const request = JSON.parse(init.body);
       const system = request.systemInstruction?.parts?.[0]?.text;
       const prompt = request.contents.at(-1).parts[0].text;
       if (prompt.includes('Interpret this question:')) {
         stages.push('question_understanding');
-        return failUnderstanding ? unavailable() : reply(interpretation);
+        return failUnderstanding ? unavailable() : reply(meaning);
       }
       if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
         stages.push('claim_verification');
@@ -87,11 +118,16 @@ async function runCase({ failUnderstanding = false, failSynthesis = false } = {}
       });
       const envelope = JSON.parse(prompt);
       const packet = envelope.packet || envelope;
-      assert.equal(packet.query, query);
-      const passages = packet.evidencePassages;
+      assert.equal(packet.query, testQuery);
+      if (expectDiscovery) return unavailable();
+      assert.ok(!packet.facts.some(fact => /^Numerical quantities stated: [ ,]*$/.test(fact.text)));
+      const passages = packet.evidencePassages.map(({ bindingRef, ...passage }) => ({
+        ...packet.evidenceBindings?.find(binding => binding.id === bindingRef),
+        ...passage
+      }));
       const restriction = passages.find(passage => /disallowed under Regulation 27/.test(passage.completeAdmittedPassage) &&
         /wholly or partly for business purposes/.test(passage.completeAdmittedPassage));
-      const exclusions = passages.find(passage => passage.completeAdmittedPassage.includes(motorCarList));
+      const exclusions = passages.find(passage => passage.issueId === restriction?.issueId && passage.completeAdmittedPassage.includes(motorCarList));
       const thirdParty = passages.find(passage => /from 1 Jan 2023.*is used by a third party/i.test(passage.completeAdmittedPassage));
       const connected = passages.find(passage => /both of the following conditions/.test(passage.completeAdmittedPassage) &&
         /not ancillary/.test(passage.completeAdmittedPassage) && /connected person is GST- registered/.test(passage.completeAdmittedPassage));
@@ -104,21 +140,21 @@ async function runCase({ failUnderstanding = false, failSynthesis = false } = {}
       }
       if (failSynthesis) return unavailable();
       const rule = (id, text, passages) => ({
-        id, kind: 'RULE', text, supportIds: passages.map(passage => passage.id), factRefs: []
+        id, kind: 'RULE', text, issueId: passages[0].issueId, supportIds: passages.map(passage => passage.id), factRefs: []
       });
       proposedClaims = [
         rule('restriction', 'Regulation 27 generally blocks input GST on the purchase and running expenses of a motor car used by the company or its employees, even when the car is used wholly for business. Check whether the vehicle is excluded under Regulation 25(1).', [restriction, exclusions]),
         {
-          id: 'recovery', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
+          id: 'recovery', kind: 'APPLICATION', issueId: restriction.issueId, supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
           text: 'If your company or its employees use the car and it falls within the Regulation 25(1) definition with no applicable exclusion, the GST on this purchase is blocked even though you bought it for business use.'
         },
         rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
       ];
-      if (failUnderstanding) {
+      if (failUnderstanding || meaning === splitInterpretation) {
         proposedClaims.push(
           rule('c2', 'The motor car definition caps carriage at 7 passengers exclusive of the driver and its unladen weight at 3,000 kg. The definition excludes vehicles in the listed categories.', [exclusions]),
           {
-            id: 'c3', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
+            id: 'c3', kind: 'APPLICATION', issueId: restriction.issueId, supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
             text: 'If your motor car carries more than 7 passengers exclusive of the driver or weighs over 3,000 kilograms unladen, it falls outside the definition in Regulation 25(1). Check the dealer exclusion under Regulation 25(1)(f) and the driving-school exclusion under Regulation 25(1)(h).'
           }
         );
@@ -131,10 +167,13 @@ async function runCase({ failUnderstanding = false, failSynthesis = false } = {}
   };
 
   try {
-    const result = await processAccountingQuery(query, null, 'SFRS_I', provider, undefined, [],
-      { journal: false, statutory: true }, { onGroundedContext: value => { groundedContext = value; } });
+    const result = await processAccountingQuery(testQuery, null, 'SFRS_I', provider, undefined, [],
+      { journal: false, statutory: true }, {
+        onGroundedContext: value => { groundedContext = value; },
+        onAuthorityWorkstreams: value => { workstreams = value; }
+      });
     if (mockFailure) throw mockFailure;
-    return { result, groundedContext, stages };
+    return { result, groundedContext, stages, externalFetches, workstreams };
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -175,6 +214,34 @@ try {
   assert.match(result.messageText, /extent of recovery of the motor-car expenses/);
   assert.ok(result.scenarioState.officialAnswerLinks.some(link => /\/Motor-Vehicles-Expenses$/.test(link.url)));
   assertNoJournalGroups(result);
+
+  const split = await runCase({ meaning: splitInterpretation });
+  assert.equal(split.groundedContext.questionUnderstanding.interpretation.issues.length, 2);
+  assert.deepEqual(split.stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
+  assert.deepEqual(split.externalFetches, []);
+  assert.equal(split.groundedContext.sourceMapFallbackTrace.path, 'NOT_NEEDED');
+  assert.deepEqual(split.groundedContext.evidenceQuality.uncoveredTopicIds, []);
+  assert.deepEqual(split.groundedContext.evidenceQuality.uncoveredConcepts, []);
+  assert.equal(split.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
+  assert.match(split.result.messageText, /Regulation 27 generally blocks input GST/);
+  assert.ok(split.result.messageText.includes(motorCarList));
+  assert.deepEqual(split.result.synthesisVerification.withheldClaimIds, []);
+  assertNoJournalGroups(split.result);
+
+  const distinctIssue = {
+    ...splitInterpretation.issues[1], subject: 'GST reverse charge on imported services', mappedTopicIds: []
+  };
+  const distinct = await runCase({
+    meaning: { ...splitInterpretation, issues: [...splitInterpretation.issues, distinctIssue],
+      concepts: [...splitInterpretation.concepts, { concept: 'GST reverse charge on imported services', role: 'RELATED' }] },
+    testQuery: `${query} Separately, explain GST reverse charge on imported services.`, expectDiscovery: true
+  });
+  assert.ok(distinct.externalFetches.length > 0);
+  assert.notEqual(distinct.groundedContext.sourceMapFallbackTrace.path, 'NOT_NEEDED');
+  const reverseCharge = distinct.workstreams.workstreams.flatMap(stream => stream.issues)
+    .find(issue => issue.subject === distinctIssue.subject);
+  assert.ok(reverseCharge?.lifecycle.retrievalAttempted, 'the separate reverse-charge issue attempts its own discovery');
+  assert.equal(reverseCharge.evidenceStatus, 'INSUFFICIENT', 'failed offline retrieval remains an evidence gap');
 
   const recovered = await runCase({ failUnderstanding: true });
   assert.deepEqual(recovered.stages, [
