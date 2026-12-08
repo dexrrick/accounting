@@ -1,0 +1,709 @@
+{
+  "startedAt": "2026-12-08T14:18:28.773Z",
+  "finishedAt": "2026-12-08T14:18:40.384Z",
+  "testedCommit": "f919d45504f9f5f450e4c4259beacb142192d888",
+  "cleanCheckout": true,
+  "nodeVersion": "v22.23.5",
+  "testDateSingapore": "2026-12-08",
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "baselinePullRequest": 43,
+  "codeFixPullRequests": [
+    45,
+    47,
+    49
+  ],
+  "priorLiveRecheckPullRequest": 48,
+  "dryRun": false,
+  "cap": 12,
+  "minimumDispatchIntervalMs": 5100,
+  "pacingClock": "monotonic",
+  "attemptsUsed": 3,
+  "observedMinimumDispatchGapMs": 5104.64,
+  "hardStop": {
+    "reason": "CASE_ENDED_IN_PROVIDER_FAILURE",
+    "caseId": "3a"
+  },
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "dispatchedAt": "2026-12-08T14:18:28.933Z",
+      "dispatchGapMs": null,
+      "pacingWaitMs": 0.01,
+      "httpStatus": 503,
+      "providerHttpMs": 1218.52,
+      "latencyMeasuredTo": "BODY",
+      "failure": "HTTP_STATUS",
+      "inputTokens": null,
+      "outputTokens": null,
+      "thinkingTokens": null,
+      "cachedInputTokens": null,
+      "providerTotalTokens": null,
+      "geminiProviderDiagnostic": {
+        "httpStatus": 503,
+        "providerCode": 503,
+        "providerStatus": "UNAVAILABLE",
+        "safeMessage": "Gemini request failed."
+      }
+    },
+    {
+      "number": 2,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "dispatchedAt": "2026-12-08T14:18:34.038Z",
+      "dispatchGapMs": 5104.64,
+      "pacingWaitMs": 3016.31,
+      "httpStatus": null,
+      "providerHttpMs": 4988.26,
+      "latencyMeasuredTo": "FAILURE",
+      "failure": "TIMEOUT_OR_ABORT",
+      "inputTokens": null,
+      "outputTokens": null,
+      "thinkingTokens": null,
+      "cachedInputTokens": null,
+      "providerTotalTokens": null
+    },
+    {
+      "number": 3,
+      "caseId": "3a",
+      "stage": "grounded_synthesis",
+      "dispatchedAt": "2026-12-08T14:18:39.216Z",
+      "dispatchGapMs": 5178.85,
+      "pacingWaitMs": 0,
+      "httpStatus": 503,
+      "providerHttpMs": 1147.34,
+      "latencyMeasuredTo": "BODY",
+      "failure": "HTTP_STATUS",
+      "inputTokens": null,
+      "outputTokens": null,
+      "thinkingTokens": null,
+      "cachedInputTokens": null,
+      "providerTotalTokens": null,
+      "geminiProviderDiagnostic": {
+        "httpStatus": 503,
+        "providerCode": 503,
+        "providerStatus": "UNAVAILABLE",
+        "safeMessage": "Gemini request failed."
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "3a",
+      "authority": "IRAS",
+      "caseExecuted": true,
+      "promptMatchesBaseline": true,
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "status": "OTHER",
+      "providerStatus": "NOT_ATTEMPTED",
+      "httpStatuses": [
+        503,
+        null,
+        503
+      ],
+      "advisoryFailureStatus": "OTHER",
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "applicationException": null,
+      "providerFailure": true,
+      "perStage": {
+        "question_understanding": {
+          "attempts": 2,
+          "httpStatuses": [
+            503,
+            null
+          ],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": 6206.78
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 1,
+          "httpStatuses": [
+            503
+          ],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": 1147.34
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "transportTotals": {
+        "attempts": 3,
+        "httpStatuses": [
+          503,
+          null,
+          503
+        ],
+        "inputTokens": null,
+        "outputTokens": null,
+        "thinkingTokens": null,
+        "cachedInputTokens": null,
+        "providerTotalTokens": null,
+        "providerHttpMs": 7354.12
+      },
+      "journals": {
+        "directGroups": 0,
+        "committedDirectGroups": 0,
+        "projectedGroups": 0
+      },
+      "citations": [
+        "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses",
+        "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax"
+      ],
+      "sourceMapPath": "NOT_NEEDED",
+      "sourceFetchCount": 0,
+      "sources": {},
+      "blockedOtherHttpRequests": 0,
+      "issuePlan": [],
+      "semanticV2": null,
+      "app": {
+        "queryMode": "UNKNOWN",
+        "totalMs": 11607.25,
+        "firstVisibleMs": 10412.15,
+        "timeouts": 1,
+        "retries": 0,
+        "fallback": true,
+        "llmUsage": [],
+        "questionMode": "DETERMINISTIC_FALLBACK",
+        "questionAssessment": null,
+        "officialSourceFallback": {
+          "path": "NOT_NEEDED",
+          "attempts": 0,
+          "stages": [
+            {
+              "stage": "LOCAL_VERIFIED",
+              "status": "SUFFICIENT"
+            },
+            {
+              "stage": "MAPPED_SOURCE",
+              "status": "SKIPPED"
+            },
+            {
+              "stage": "SITEMAP_DISCOVERY",
+              "status": "SKIPPED"
+            },
+            {
+              "stage": "OFFICIAL_DOMAIN_SEARCH",
+              "status": "SKIPPED"
+            }
+          ]
+        }
+      },
+      "synthesisPacket": {
+        "passageIndex": [
+          {
+            "id": "passage-1",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          },
+          {
+            "id": "passage-2",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          },
+          {
+            "id": "passage-3",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          },
+          {
+            "id": "passage-4",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          },
+          {
+            "id": "passage-5",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          },
+          {
+            "id": "passage-6",
+            "sourceRecordId": "GST_REG26_BLOCKED_INPUT_TAX",
+            "authority": "IRAS",
+            "issueId": "whole-query"
+          }
+        ],
+        "nativeSynthesisSchema": true
+      },
+      "generationEnums": {
+        "total": 0,
+        "valid": 0,
+        "pipeEnumRejections": 0
+      },
+      "verifierEnums": {
+        "support": {
+          "total": 0,
+          "valid": 0,
+          "pipeEnumRejections": 0
+        },
+        "claimType": {
+          "total": 0,
+          "valid": 0,
+          "pipeEnumRejections": 0
+        },
+        "exactVerdictContract": false
+      },
+      "selectedClaims": [],
+      "verdicts": [],
+      "verification": null,
+      "acceptance": "INCOMPLETE",
+      "acceptanceChecks": {
+        "synthesisHttp200": false,
+        "verificationHttp200": false,
+        "admittedGroundedSynthesis": false,
+        "strictEnums": false,
+        "aud01": false,
+        "staticReasonsForWithheldClaims": null,
+        "officialCitation": true,
+        "zeroJournalGroups": true,
+        "retrievalNotNeeded": true,
+        "noAccountingResponse": true,
+        "nativeGeminiSynthesisSchema": true,
+        "regulation27Restriction": true,
+        "regulation25Exclusions": false,
+        "relevantExceptions": true
+      },
+      "failedChecks": [
+        "synthesisHttp200",
+        "verificationHttp200",
+        "admittedGroundedSynthesis",
+        "strictEnums",
+        "aud01",
+        "regulation25Exclusions"
+      ],
+      "reviewSignals": {
+        "officialListExact": false,
+        "listHasAllMarkers": true,
+        "connectedPersonConditions": true,
+        "chauffeuredPayPerTrip": true,
+        "thirdPartyUse": true,
+        "thirdPartyEffectiveDate": true,
+        "definitionLimits": true,
+        "reviewedPacketContainsFullList": true
+      },
+      "baseline": {
+        "status": "INVALID_RESPONSE",
+        "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+        "providerStatus": "SUCCEEDED",
+        "perStage": {
+          "question_understanding": {
+            "attempts": 1,
+            "inputTokens": 1660,
+            "outputTokens": 363,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 1799.3
+          },
+          "transaction_understanding": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "accounting_response": {
+            "attempts": 1,
+            "inputTokens": 6860,
+            "outputTokens": 1218,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 3401.21
+          },
+          "grounded_synthesis": {
+            "attempts": 1,
+            "inputTokens": 1619,
+            "outputTokens": 731,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 2022.54
+          },
+          "claim_verification": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          }
+        },
+        "journals": {
+          "directGroups": 0,
+          "committedDirectGroups": 0,
+          "projectedGroups": 0
+        },
+        "admittedClaimIds": null,
+        "withheldClaimIds": null,
+        "sourceFetchCount": 54,
+        "numIssues": null
+      },
+      "previousRecheck": {
+        "status": "SYNTHESIS_COMPLETED",
+        "answerPath": "AI_GROUNDED_SYNTHESIS",
+        "providerStatus": "SUCCEEDED",
+        "sourceFetchCount": 0,
+        "withheldClaimIds": [
+          "c2",
+          "c3"
+        ]
+      },
+      "acceptanceScope": "TRANSPORT_AND_DETERMINISTIC_FALLBACK_ONLY"
+    },
+    {
+      "id": "3c",
+      "authority": "MOM",
+      "caseExecuted": false,
+      "status": "NOT_RUN",
+      "providerStatus": null,
+      "httpStatuses": [],
+      "stopReason": "CASE_ENDED_IN_PROVIDER_FAILURE",
+      "baseline": {
+        "status": "SYNTHESIS_COMPLETED",
+        "answerPath": "AI_GROUNDED_SYNTHESIS",
+        "providerStatus": "SUCCEEDED",
+        "perStage": {
+          "question_understanding": {
+            "attempts": 1,
+            "inputTokens": 1656,
+            "outputTokens": 318,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 1640.99
+          },
+          "transaction_understanding": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "accounting_response": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "grounded_synthesis": {
+            "attempts": 1,
+            "inputTokens": 15127,
+            "outputTokens": 488,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 1838.43
+          },
+          "claim_verification": {
+            "attempts": 1,
+            "inputTokens": 3443,
+            "outputTokens": 47,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 762.39
+          }
+        },
+        "journals": {
+          "directGroups": 0,
+          "committedDirectGroups": 0,
+          "projectedGroups": 0
+        },
+        "admittedClaimIds": [
+          "c3"
+        ],
+        "withheldClaimIds": [
+          "c1",
+          "c2"
+        ],
+        "sourceFetchCount": 8,
+        "numIssues": 2
+      },
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "perStage": {
+        "question_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "acceptance": "NOT_ASSESSED",
+      "journals": null,
+      "sourceFetchCount": null,
+      "verification": null
+    },
+    {
+      "id": "3e",
+      "authority": "MAS",
+      "caseExecuted": false,
+      "status": "NOT_RUN",
+      "providerStatus": null,
+      "httpStatuses": [],
+      "stopReason": "CASE_ENDED_IN_PROVIDER_FAILURE",
+      "baseline": {
+        "status": "OTHER",
+        "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+        "providerStatus": null,
+        "perStage": {
+          "question_understanding": {
+            "attempts": 1,
+            "inputTokens": 1660,
+            "outputTokens": 155,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": 1329.52
+          },
+          "transaction_understanding": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "accounting_response": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "grounded_synthesis": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          },
+          "claim_verification": {
+            "attempts": 0,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerHttpMs": null
+          }
+        },
+        "journals": {
+          "directGroups": 0,
+          "committedDirectGroups": 0,
+          "projectedGroups": 0
+        },
+        "admittedClaimIds": null,
+        "withheldClaimIds": null,
+        "sourceFetchCount": 8,
+        "numIssues": 1
+      },
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "perStage": {
+        "question_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "acceptance": "NOT_ASSESSED",
+      "journals": null,
+      "sourceFetchCount": null,
+      "verification": null
+    }
+  ],
+  "harnessSha256": "2cc1a1207254067f5f853bf661e4fa82e45e938b4fbe200c9ff595ebe8c1369e",
+  "diagnosticModuleSha256": "7a16fd350e492dae14b7861825faad50175ecef98c838dd12a067a82c1744e18",
+  "batchControls": {
+    "caseOrder": [
+      "3a",
+      "3c",
+      "3e"
+    ],
+    "attemptsRemainingAtStop": 9,
+    "otherLlmProviderDispatches": 0,
+    "otherCaseDispatches": 0,
+    "questionUnderstandingBuiltInRetryObserved": 1,
+    "questionUnderstandingPerAttemptBudgetMs": 8000,
+    "partialAcceptanceAloneStopsBatch": false,
+    "offlineHarnessCheck": {
+      "status": "PASSED",
+      "syntheticHttpStatuses": [
+        503,
+        400
+      ],
+      "observedMinimumDispatchGapMs": 5104,
+      "diagnosticsCaptured": true,
+      "http400StoppedBeforeNextCase": true
+    }
+  },
+  "aud01": {
+    "productionVerifierRetained": true,
+    "verificationHttpAttempts": 0,
+    "status": "NOT_EXERCISED_PROVIDER_FAILURE_BEFORE_AUD01",
+    "withheldReasonCoverage": "NOT_ASSESSED_NO_SYNTHESIS_CLAIM_DECISIONS",
+    "pr43GateStatus": "BLOCKED_NO_NEW_GATE_EVIDENCE"
+  },
+  "validation": {
+    "lint": {
+      "status": "PASSED",
+      "warnings": 158
+    },
+    "build": {
+      "status": "PASSED",
+      "warnings": [
+        "VITE_NATIVE_CONFIG_COMPATIBILITY",
+        "VITE_LARGE_CHUNKS"
+      ]
+    },
+    "nodeVersion": "v22.23.5"
+  },
+  "acceptanceStatus": "OPEN_PROVIDER_FAILURE",
+  "codexUsageReserve": "UNAVAILABLE",
+  "telemetryConvention": {
+    "httpStatusNull": "No HTTP response was received",
+    "providerStatusNull": "GeminiResponse absent or status omitted by the application",
+    "tokenNull": "No token usage was reported",
+    "dispatchGap": "Monotonic fetch dispatch to fetch dispatch across the batch",
+    "providerHttpMs": "Dispatch through receipt of body or failure, excluding pacing",
+    "withheldReason": "Static application code for a withheld claim only, when claim decisions exist"
+  }
+}
