@@ -35,10 +35,6 @@ assert.ok(validateSemanticQuestionInterpretation(interpretation, query));
 const provider = { activeProvider: 'gemini', gemini: { apiKey: 'offline-baseline-test-key' } };
 const providerUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 const originalFetch = globalThis.fetch;
-const stages = [];
-let mockFailure;
-let groundedContext;
-let proposedClaims;
 const motorCarList = readFileSync(new URL('../fixtures/iras-motor-car-qualified-list.txt', import.meta.url), 'utf8')
   .replaceAll('\r\n', '\n').trim();
 const reply = value => Response.json({
@@ -46,75 +42,100 @@ const reply = value => Response.json({
   usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 35 }
 });
 
-globalThis.fetch = async (input, init) => {
-  try {
-    const url = typeof input === 'object' && input?.url ? input.url : String(input);
-    assert.equal(url, providerUrl, 'the local IRAS match needs no live retrieval or accounting-response call');
-    const request = JSON.parse(init.body);
-    const system = request.systemInstruction?.parts?.[0]?.text;
-    const prompt = request.contents.at(-1).parts[0].text;
-    if (prompt.includes('Interpret this question:')) {
-      stages.push('question_understanding');
-      return reply(interpretation);
-    }
-    if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
-      stages.push('claim_verification');
-      const packet = JSON.parse(prompt);
-      assert.deepEqual(packet.claims.map(item => item.claimId), proposedClaims.map(item => item.id));
-      for (const claim of packet.claims) {
-        assert.ok(claim.citedPassages.length, `claim ${claim.claimId} has independently admitted evidence`);
-        assert.deepEqual(claim.citedPassages.map(passage => passage.id),
-          proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
+const unavailable = () => new Response(null, { status: 503 });
+
+async function runCase({ failUnderstanding = false, failSynthesis = false } = {}) {
+  const stages = [];
+  let mockFailure;
+  let groundedContext;
+  let proposedClaims;
+
+  globalThis.fetch = async (input, init) => {
+    try {
+      const url = typeof input === 'object' && input?.url ? input.url : String(input);
+      assert.equal(url, providerUrl, 'the local IRAS match needs no live retrieval or accounting-response call');
+      const request = JSON.parse(init.body);
+      const system = request.systemInstruction?.parts?.[0]?.text;
+      const prompt = request.contents.at(-1).parts[0].text;
+      if (prompt.includes('Interpret this question:')) {
+        stages.push('question_understanding');
+        return failUnderstanding ? unavailable() : reply(interpretation);
       }
-      return reply({ verdicts: packet.claims.map(claim => ({
-        claimId: claim.claimId, support: 'SUPPORTED',
-        claimType: claim.claimId === 'recovery' ? 'CONDITIONAL_APPLICATION' : 'RULE'
-      })) });
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        stages.push('claim_verification');
+        const packet = JSON.parse(prompt);
+        assert.deepEqual(packet.claims.map(item => item.claimId), proposedClaims.map(item => item.id));
+        for (const claim of packet.claims) {
+          assert.ok(claim.citedPassages.length, `claim ${claim.claimId} has independently admitted evidence`);
+          assert.deepEqual(claim.citedPassages.map(passage => passage.id),
+            proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
+        }
+        return reply({ verdicts: packet.claims.map(claim => ({
+          claimId: claim.claimId, support: 'SUPPORTED',
+          claimType: claim.claimId === 'recovery' ? 'CONDITIONAL_APPLICATION' : 'RULE'
+        })) });
+      }
+      assert.ok(system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS'), 'only synthesis follows understanding before verification');
+      stages.push('grounded_synthesis');
+      const itemSchema = request.generationConfig.responseFormat.text.schema.properties.claims.items;
+      assert.ok(itemSchema.required.includes('kind'));
+      assert.deepEqual(itemSchema.properties.kind, {
+        type: 'string', enum: ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION']
+      });
+      const envelope = JSON.parse(prompt);
+      const packet = envelope.packet || envelope;
+      assert.equal(packet.query, query);
+      const passages = packet.evidencePassages;
+      const restriction = passages.find(passage => /disallowed under Regulation 27/.test(passage.completeAdmittedPassage) &&
+        /wholly or partly for business purposes/.test(passage.completeAdmittedPassage));
+      const exclusions = passages.find(passage => passage.completeAdmittedPassage.includes(motorCarList));
+      const thirdParty = passages.find(passage => /from 1 Jan 2023.*is used by a third party/i.test(passage.completeAdmittedPassage));
+      const connected = passages.find(passage => /both of the following conditions/.test(passage.completeAdmittedPassage) &&
+        /not ancillary/.test(passage.completeAdmittedPassage) && /connected person is GST- registered/.test(passage.completeAdmittedPassage));
+      const service = passages.find(passage => /pay-per-trip.*chauffeured/.test(passage.completeAdmittedPassage));
+      assert.ok(restriction && exclusions && thirdParty && connected && service,
+        'the complete motor-car rule, definition, and qualified exception passages reached synthesis');
+      if (!failUnderstanding) {
+        assert.ok(passages.every(passage => /^IRAS_GST_MOTOR_CAR_/.test(passage.sourceRecordId)),
+          'the synthesis packet uses the reviewed motor-car excerpts');
+      }
+      if (failSynthesis) return unavailable();
+      const rule = (id, text, passages) => ({
+        id, kind: 'RULE', text, supportIds: passages.map(passage => passage.id), factRefs: []
+      });
+      proposedClaims = [
+        rule('restriction', 'Regulation 27 generally blocks input GST on the purchase and running expenses of a motor car used by the company or its employees, even when the car is used wholly for business. Check whether the vehicle is excluded under Regulation 25(1).', [restriction, exclusions]),
+        {
+          id: 'recovery', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
+          text: 'If your company or its employees use the car and it falls within the Regulation 25(1) definition with no applicable exclusion, the GST on this purchase is blocked even though you bought it for business use.'
+        },
+        rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
+      ];
+      return reply({ claims: proposedClaims });
+    } catch (error) {
+      mockFailure = error;
+      throw error;
     }
-    assert.ok(system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS'), 'only synthesis follows understanding before verification');
-    stages.push('grounded_synthesis');
-    const itemSchema = request.generationConfig.responseFormat.text.schema.properties.claims.items;
-    assert.ok(itemSchema.required.includes('kind'));
-    assert.deepEqual(itemSchema.properties.kind, {
-      type: 'string', enum: ['RULE', 'APPLICATION', 'ACCOUNTING', 'LIMITATION']
-    });
-    const envelope = JSON.parse(prompt);
-    const packet = envelope.packet || envelope;
-    assert.equal(packet.query, query);
-    const passages = packet.evidencePassages;
-    const restriction = passages.find(passage => /disallowed under Regulation 27/.test(passage.completeAdmittedPassage) &&
-      /wholly or partly for business purposes/.test(passage.completeAdmittedPassage));
-    const exclusions = passages.find(passage => passage.completeAdmittedPassage.includes(motorCarList));
-    const thirdParty = passages.find(passage => /from 1 Jan 2023.*is used by a third party/i.test(passage.completeAdmittedPassage));
-    const connected = passages.find(passage => /both of the following conditions/.test(passage.completeAdmittedPassage) &&
-      /not ancillary/.test(passage.completeAdmittedPassage) && /connected person is GST- registered/.test(passage.completeAdmittedPassage));
-    const service = passages.find(passage => /pay-per-trip.*chauffeured/.test(passage.completeAdmittedPassage));
-    assert.ok(restriction && exclusions && thirdParty && connected && service,
-      'the complete motor-car rule, definition, and qualified exception passages reached synthesis');
-    assert.ok(passages.every(passage => /^IRAS_GST_MOTOR_CAR_/.test(passage.sourceRecordId)),
-      'the synthesis packet uses the reviewed motor-car excerpts');
-    const rule = (id, text, passages) => ({
-      id, kind: 'RULE', text, supportIds: passages.map(passage => passage.id), factRefs: []
-    });
-    proposedClaims = [
-      rule('restriction', 'Regulation 27 generally blocks input GST on the purchase and running expenses of a motor car used by the company or its employees, even when the car is used wholly for business. Check whether the vehicle is excluded under Regulation 25(1).', [restriction, exclusions]),
-      {
-        id: 'recovery', kind: 'APPLICATION', supportIds: [restriction.id, exclusions.id], factRefs: ['fact-current-question'],
-        text: 'If your company or its employees use the car and it falls within the Regulation 25(1) definition with no applicable exclusion, the GST on this purchase is blocked even though you bought it for business use.'
-      },
-      rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
-    ];
-    return reply({ claims: proposedClaims });
-  } catch (error) {
-    mockFailure = error;
-    throw error;
+  };
+
+  try {
+    const result = await processAccountingQuery(query, null, 'SFRS_I', provider, undefined, [],
+      { journal: false, statutory: true }, { onGroundedContext: value => { groundedContext = value; } });
+    if (mockFailure) throw mockFailure;
+    return { result, groundedContext, stages };
+  } finally {
+    globalThis.fetch = originalFetch;
   }
-};
+}
+
+function assertNoJournalGroups(result) {
+  assert.equal(result.scenarioState.directGroups.length, 0);
+  assert.equal(result.scenarioState.committedDirectGroups?.length ?? 0, 0);
+  assert.equal(result.scenarioState.projectedGroups?.length ?? 0, 0);
+}
 
 try {
-  const result = await processAccountingQuery(query, null, 'SFRS_I', provider, undefined, [],
-    { journal: false, statutory: true }, { onGroundedContext: value => { groundedContext = value; } });
-  if (mockFailure) throw mockFailure;
+  const { result, groundedContext, stages } = await runCase();
   assert.deepEqual(stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
   assert.equal(groundedContext.sourceMapFallbackTrace.path, 'NOT_NEEDED');
   assert.deepEqual(groundedContext.evidenceQuality.uncoveredTopicIds, []);
@@ -141,11 +162,41 @@ try {
   assert.match(result.messageText, /the GST on this purchase is blocked even though you bought it for business use/);
   assert.match(result.messageText, /extent of recovery of the motor-car expenses/);
   assert.ok(result.scenarioState.officialAnswerLinks.some(link => /\/Motor-Vehicles-Expenses$/.test(link.url)));
-  assert.equal(result.scenarioState.directGroups.length, 0);
-  assert.equal(result.scenarioState.committedDirectGroups?.length ?? 0, 0);
-  assert.equal(result.scenarioState.projectedGroups?.length ?? 0, 0);
+  assertNoJournalGroups(result);
+
+  const recovered = await runCase({ failUnderstanding: true });
+  assert.deepEqual(recovered.stages, [
+    'question_understanding', 'question_understanding', 'grounded_synthesis', 'claim_verification'
+  ]);
+  assert.equal(recovered.groundedContext.questionUnderstanding.mode, 'DETERMINISTIC_FALLBACK');
+  assert.equal(recovered.groundedContext.sourceMapFallbackTrace.path, 'NOT_NEEDED');
+  const classification = recovered.groundedContext.classification;
+  assert.equal(classification.intent, 'STATUTORY_ADVISORY');
+  assert.equal(classification.accountingAnalysisRequired, false);
+  assert.equal(classification.journalEntryRequired, false);
+  assert.deepEqual(classification.authorities, ['IRAS']);
+  assert.deepEqual(classification.domains, ['IRAS_GST']);
+  assert.equal(classification.multiAuthority, false);
+  assert.equal(recovered.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
+  assert.equal(recovered.result.providerStatus, 'SUCCEEDED');
+  assert.match(recovered.result.messageText, /Regulation 27 generally blocks input GST/);
+  assert.match(recovered.result.messageText, /the GST on this purchase is blocked even though you bought it for business use/);
+  assert.ok(recovered.result.scenarioState.officialAnswerLinks.some(link => /\/Motor-Vehicles-Expenses$/.test(link.url)));
+  assertNoJournalGroups(recovered.result);
+
+  const fallback = await runCase({ failUnderstanding: true, failSynthesis: true });
+  assert.deepEqual(fallback.stages, ['question_understanding', 'question_understanding', 'grounded_synthesis']);
+  assert.equal(fallback.result.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
+  assert.equal(fallback.result.advisoryFailureStatus, 'OTHER');
+  const message = fallback.result.messageText;
+  assert.match(message, /The provider could not complete the answer/);
+  assert.match(message, /Regulation 27/);
+  assert.match(message, /Regulation 25\(1\)/);
+  assert.ok(message.replace(/^> ?/gm, '').includes(motorCarList),
+    'the fallback quotes the complete Regulation 25(1) exclusions');
+  assert.doesNotMatch(message, /Other authority requirements have not been verified/);
+  assertNoJournalGroups(fallback.result);
 } finally {
-  globalThis.fetch = originalFetch;
   globalThis.Date = SystemDate;
 }
 console.log('Phase 5 IRAS offline Gemini baseline passed');

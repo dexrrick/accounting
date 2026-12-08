@@ -1121,6 +1121,35 @@ function contextualIrasIssueMatchesWorkstreams(
       contextualIssue.governingAuthorities.includes('IRAS')));
 }
 
+function stripSuppressedAccountingScope(classification: QuestionClassificationResult): QuestionClassificationResult {
+  const statutoryClassification: QuestionClassificationResult = {
+    ...classification,
+    intent: 'STATUTORY_ADVISORY',
+    accountingAnalysisRequired: false,
+    journalEntryRequired: false
+  };
+  const statutoryDomains = classification.domains.filter(domain =>
+    !domain.startsWith('ACCOUNTING_') && domain !== 'MULTI_AUTHORITY' && domain !== 'GENERAL'
+  );
+  if (!statutoryDomains.length || !classification.domains.some(domain => domain.startsWith('ACCOUNTING_'))) {
+    return statutoryClassification;
+  }
+
+  // The classifier also adds ACRA for accounting standards. Retain it for corporate issues.
+  const authorities = statutoryDomains.some(domain => domain.startsWith('ACRA_'))
+    ? classification.authorities
+    : classification.authorities.filter(authority => authority !== 'ACRA');
+  if (!authorities.length) return statutoryClassification;
+
+  const multiAuthority = authorities.length > 1;
+  return {
+    ...statutoryClassification,
+    authorities,
+    multiAuthority,
+    domains: multiAuthority ? [...statutoryDomains, 'MULTI_AUTHORITY'] : statutoryDomains
+  };
+}
+
 async function processAccountingQueryCore(
   profiler: RequestProfiler,
   userInput: string,
@@ -2503,12 +2532,7 @@ async function processAccountingQueryCore(
     }
   } : suppressJournalForStatutoryOptOut ? {
     ...builtGroundedContext,
-    classification: {
-      ...builtGroundedContext.classification,
-      intent: 'STATUTORY_ADVISORY',
-      accountingAnalysisRequired: false,
-      journalEntryRequired: false
-    }
+    classification: stripSuppressedAccountingScope(builtGroundedContext.classification)
   } : builtGroundedContext;
   if (groundedContext.sourceMapFallbackTrace) profiler.recordOfficialSourceFallback(groundedContext.sourceMapFallbackTrace);
   diagnostics?.onGroundedContext?.(groundedContext);
@@ -2547,8 +2571,8 @@ async function processAccountingQueryCore(
   // model has already manufactured a tax answer. Local knowledge remains first.
   if (groundedContext.evidenceQuality) {
     const quality = groundedContext.evidenceQuality;
-    const accountingRequested = builtGroundedContext.classification.accountingAnalysisRequired ||
-      builtGroundedContext.classification.journalEntryRequired ||
+    const accountingRequested = groundedContext.classification.accountingAnalysisRequired ||
+      groundedContext.classification.journalEntryRequired ||
       verifiedSettlementJournal || semanticAccountingJournalRequest ||
       isFactualClarificationReply;
     const localCoversQuestion = quality.eligibleRecords.length > 0 && quality.uncoveredTopicIds.length === 0 &&
