@@ -69,7 +69,8 @@ function licensingClaims(packet) {
   const licence = packet.evidencePassages.find(passage => /holds a capital markets services \(CMS\) licence/.test(passage.completeAdmittedPassage));
   const exemption = packet.evidencePassages.find(passage => /existing class exemption/.test(passage.completeAdmittedPassage));
   assert.ok(licence && exemption, 'Both MAS licensing and qualified exemption passages must reach synthesis');
-  assert.ok([licence, exemption].every(passage => passage.sourceRecordId === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id));
+  assert.ok([licence, exemption].every(passage => (passage.sourceRecordId ||
+    packet.evidenceBindings?.find(binding => binding.id === passage.bindingRef)?.sourceRecordId) === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id));
   assert.equal(packet.requestedIssues[0].applicationStatus, 'UNRESOLVED');
   const queryFact = packet.facts.find(fact => fact.id === 'fact-current-question');
   assert.ok(queryFact, 'The application references the current user facts');
@@ -155,6 +156,7 @@ for (const testCase of [mom, mas]) {
         claim.admittedPassageIds.length > 0 && claim.semanticSupport === 'SUPPORTED'));
       assert.match(result.messageText, /Ordinary salary must be paid within 7 days/i);
       assert.match(result.messageText, /Overtime pay must be paid within 14 days/i);
+      assert.match(result.messageText, /Track the salary period end and set separate payroll deadlines/i);
     } else {
       assert.deepEqual(verification.admittedClaimIds, ['licence', 'exemption', 'facts']);
       assert.deepEqual(verification.withheldClaimIds, ['unsupported-eligibility']);

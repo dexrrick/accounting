@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { estimateAdvisoryTokens } from '../../src/services/aiFirstAdvisory.ts';
 import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
+import { normalizeEvidenceText } from '../../src/utils/evidenceTextBoundaries.ts';
+import { cleanHtmlText } from '../../src/retrieval/sourceAdapters.ts';
 import { evaluateEvidenceQuality } from '../../src/retrieval/evidenceQualityGate.ts';
 import { classifyAdvisoryFailure } from '../../src/services/aiFirstAdvisory.ts';
 import { createRequestCompletenessContext } from '../../src/services/requestCompleteness.ts';
@@ -122,6 +124,19 @@ function defaultVerification(prompt) {
 function packetFrom(prompt) {
   return JSON.parse(prompt);
 }
+
+function expandEvidenceBindings(packet) {
+  const { evidenceBindings, evidenceEncodingInstruction: _instruction, ...expanded } = packet;
+  if (!evidenceBindings) return expanded;
+  return { ...expanded, evidencePassages: packet.evidencePassages.map(({ bindingRef, ...passage }) => {
+    const binding = evidenceBindings.find(entry => entry.id === bindingRef);
+    assert.ok(binding, `Missing binding ${bindingRef}`);
+    const { id: _bindingId, ...metadata } = binding;
+    return { ...metadata, ...passage };
+  }) };
+}
+
+const groqReservation = ({ system, prompt }) => Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt)) / 3.5) + 128 + 2500;
 
 const supportedRule = quote;
 {
@@ -2730,10 +2745,13 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
     }
   };
   const baselineCallIndex = scripted.calls.length;
-  const baseline = await tryGenerateGroundedSynthesis(fullCpfInput, { call: scripted.call });
+  const baseline = await tryGenerateGroundedSynthesis({
+    ...fullCpfInput, provider: { ...provider, activeProvider: 'gemini', gemini: { apiKey: 'test-key-for-mocked-synthesis' } }
+  }, { call: scripted.call });
   assert.ok(baseline);
-  const fullyEncoded = scripted.calls[baselineCallIndex];
-  const fullPacket = packetFrom(fullyEncoded.prompt);
+  const geminiCall = scripted.calls[baselineCallIndex];
+  const geminiPacket = packetFrom(geminiCall.prompt);
+  const fullPacket = expandEvidenceBindings(geminiPacket);
   const groqCallIndex = scripted.calls.length;
   const compactResult = await tryGenerateGroundedSynthesis({
     ...fullCpfInput, provider: { ...provider, activeProvider: 'groq', freeProviderKeys: { groq: 'test-key-for-mocked-synthesis' } }
@@ -2741,8 +2759,9 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   assert.ok(compactResult);
   const compactCall = scripted.calls[groqCallIndex];
   const compactPacket = packetFrom(compactCall.prompt);
-  const groqReservation = ({ system, prompt }) => Math.ceil((Buffer.byteLength(system) + Buffer.byteLength(prompt)) / 3.5) + 128 + 2500;
-  assert.ok(groqReservation(fullyEncoded) > 8000, 'the expanded CPF fixture reproduces the Groq sizing blocker');
+  assert.ok(geminiPacket.evidenceBindings?.length, 'Gemini uses bindings on the full CPF fixture');
+  assert.ok(estimateAdvisoryTokens(geminiCall.prompt) < estimateAdvisoryTokens(JSON.stringify(fullPacket)),
+    'the losslessly expanded Gemini packet is larger than the compact Gemini packet');
   assert.ok(groqReservation(compactCall) <= 8000, `compaction fits the Batch 2 Groq request estimate (${groqReservation(compactCall)})`);
   const restoredPassages = compactPacket.evidencePassages.map(({ bindingRef, ...passage }) => {
     const binding = compactPacket.evidenceBindings.find(entry => entry.id === bindingRef);
@@ -2797,6 +2816,71 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   assert.deepEqual(packetFrom(scripted.calls[aliasCallIndex + 1].prompt), packetFrom(scripted.calls[groqCallIndex + 1].prompt),
     'the retained record keeps its provenance and complete document context for verification');
   assert.deepEqual(aliasResult.officialAnswerLinks, compactResult.officialAnswerLinks);
+}
+
+{
+  const currentQuery = 'Our employee is covered by the Employment Act and the overtime provisions. Do ordinary salary and overtime have the same payment deadline after the salary period ends? Explain the practical payroll steps and cite the relevant official guidance. No journal is required.';
+  const salaryHtml = cleanHtmlText(readFileSync(new URL('../fixtures/statutoryCoverageSources/mom-final-salary.html', import.meta.url), 'utf8'));
+  const salaryText = salaryHtml.replace(/^(Within 7 days after the end of the salary period|For overtime work, within 14 days after the end of the salary period)$/gm,
+    '$1.');
+  const hoursText = readFileSync(new URL('../fixtures/mom-hours-of-work-captured-source.txt', import.meta.url), 'utf8');
+  const payslipText = cleanHtmlText(readFileSync(new URL('../fixtures/statutoryWorkflows20261029/mom-payslips.html', import.meta.url), 'utf8'));
+  const salaryRoot = 'https://www.mom.gov.sg/employment-practices/salary/';
+  const documents = [
+    ['paying-salary', 'Paying salary', salaryRoot + 'paying-salary', salaryText],
+    ['hours-of-work', 'Hours of work, overtime and rest days',
+      'https://www.mom.gov.sg/employment-practices/hours-of-work-overtime-and-rest-days', hoursText],
+    ['itemised-payslips', 'Itemised pay slips', salaryRoot + 'itemised-payslips', payslipText]
+  ];
+  // Preserve the captured paragraphs and supply the verified ordinary salary
+  // excerpt with different whitespace to exercise normalized deduplication.
+  const ordinaryQuote = 'Within 7 days after the end of the salary period.';
+  assert.ok(normalizeEvidenceText(salaryText).includes(ordinaryQuote));
+  const pageIssues = documents.map(([slug, title, url, sourceText], index) => makeCurrentAdmittedNarrativeIssue({
+    issueId: 'issue-mom-payment-deadlines', authority: 'MOM', domain: 'MOM_EMPLOYMENT',
+    subject: 'ordinary salary and overtime payment deadlines under Employment Act', population: 'EMPLOYEE',
+    source: makeAdmittedNarrativeSource({
+      id: 'LIVE_TOPIC_mom_' + slug, authority: 'MOM', title, url, sourceText,
+      domain: 'MOM_EMPLOYMENT', topicId: 'mom-salary-payment'
+    }),
+    legacyQuote: index === 0 ? ordinaryQuote.replace('7 days', '7  days') : undefined
+  }));
+  const [issue, ...secondaryPages] = pageIssues;
+  for (const page of secondaryPages) {
+    issue.admittedDocumentSources.push(...page.admittedDocumentSources);
+    issue.admittedDocumentContexts.push(...page.admittedDocumentContexts);
+    issue.admissionDiagnostics.candidates.push(...page.admissionDiagnostics.candidates);
+  }
+  const scripted = scriptedCall(({ prompt }) => {
+    const packet = expandEvidenceBindings(packetFrom(prompt));
+    const ordinary = packet.evidencePassages.filter(passage => normalizeEvidenceText(passage.completeAdmittedPassage) === ordinaryQuote);
+    assert.equal(ordinary.length, 1, 'the normalized document duplicate is removed');
+    assert.equal(ordinary[0].id, 'passage-1', 'the original verified excerpt is preserved');
+    const overtime = packet.evidencePassages.find(passage => /within 14 days after the end of the salary period/i.test(passage.completeAdmittedPassage));
+    assert.ok(overtime, 'the deadline remains available from the admitted narrative document');
+    const support = (id, text, ...passages) => claim(id, text, passages.map(passage => passage.id), { issueId: issue.issueId });
+    return { claims: [
+      support('salary', 'Ordinary salary must be paid within 7 days after the end of the salary period.', ordinary[0]),
+      support('overtime', 'Overtime pay must be paid within 14 days after the end of the salary period.', overtime),
+      support('payroll', 'Track the salary period end and set separate payroll deadlines for ordinary salary and overtime.', ordinary[0], overtime)
+    ] };
+  }, ({ prompt }) => {
+    const review = packetFrom(prompt);
+    const overtime = review.claims.find(item => item.claimId === 'overtime');
+    assert.ok(overtime.documentContextRefs.length, 'document-only evidence still requires AUD-01 with a complete context ref');
+    assert.ok(review.documentContexts.some(context => overtime.documentContextRefs.includes(context.ref) &&
+      context.fullSameDocumentContext === salaryText));
+    return defaultVerification(prompt);
+  });
+  const result = await tryGenerateGroundedSynthesis(makeInput({
+    query: currentQuery, issues: [issue], issuePlanIssues: [plannedNarrativeIssue(issue)],
+    evidenceQuality: { eligibleRecords: [], missingFacts: [], targetDate: ADMITTED_DOCUMENT_TEST_DATE },
+    provider: { ...provider, activeProvider: 'groq', freeProviderKeys: { groq: 'test-key-for-mocked-synthesis' } }
+  }), { call: scripted.call });
+  assert.ok(groqReservation(scripted.calls[0]) <= 7_500,
+    `expanded MOM packet fits the Groq reservation with headroom (${groqReservation(scripted.calls[0])})`);
+  assert.deepEqual(result.verification.admittedClaimIds, ['salary', 'overtime', 'payroll']);
+  assert.match(result.messageText, /Track the salary period end and set separate payroll deadlines/);
 }
 
 console.log('PASS: evidence-grounded synthesis admission, deterministic guards, scoped gaps, and provider diagnostics');

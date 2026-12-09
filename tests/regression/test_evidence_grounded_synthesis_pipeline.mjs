@@ -962,8 +962,8 @@ try {
     ]),
     generate: packet => {
       assert.equal(packet.query, motorCarQuery);
-      const requestedIssue = packet.requestedIssues.find(issue => /restrictions and exceptions/i.test(issue.subject));
-      const passage = packet.evidencePassages.find(item => item.issueId === requestedIssue?.id && item.domain === 'IRAS_GST' &&
+      assert.deepEqual(packet.requestedIssues, [], 'both motor-car issues use a single reviewed IRAS evidence scope');
+      const passage = packet.evidencePassages.find(item => item.issueId === 'whole-query' && item.domain === 'IRAS_GST' &&
         item.completeAdmittedPassage.includes('(a)') && item.completeAdmittedPassage.includes('(h)'));
       assert.ok(passage, 'the production packet admits the complete qualified official motor-car list');
       assert.equal(passage.sourceRecordId, 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS');
@@ -975,7 +975,8 @@ try {
     verify: packet => {
       const claim = packet.claims.find(item => item.claimId === 'captured-motor-car-summary');
       assert.ok(claim);
-      assert.equal(claim.issue.issueId, motorCarSupportIssueId);
+      assert.ok(claim.citedPassages.every(item => item.issueId === motorCarSupportIssueId),
+        'the verifier uses the same reviewed scope as generation');
       assert.ok(claim.citedPassages[0].completeAdmittedPassage.includes('(d)') &&
         claim.citedPassages[0].completeAdmittedPassage.includes('(h)'),
       'the positive verdict is based on the complete source list, including its item-specific conditions');
@@ -987,7 +988,7 @@ try {
     'a supported shortened list summary renders the complete list through the production entry point');
   assert.doesNotMatch(motorCarRun.result.messageText, /The motor-car list includes dealer vehicles/);
   assert.deepEqual(motorCarRun.result.scenarioState.directGroups, [], 'the exact IRAS question creates no journal');
-  assert.ok(!motorCarRun.officialFetches.includes(motorCarUrl), 'the reviewed local list avoids fetching the same official motor-car page');
+  assert.deepEqual(motorCarRun.officialFetches, [], 'the reviewed IRAS scope avoids external retrieval');
   assert.deepEqual(motorCarRun.stages.filter(stage => ['existing-pipeline', 'synthesis', 'support-check'].includes(stage)),
     ['existing-pipeline', 'synthesis', 'support-check']);
 
