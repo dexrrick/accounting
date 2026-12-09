@@ -48,7 +48,10 @@ import { supportMasCmsDefinition, supportMasCmsRule } from '../retrieval/masCmsR
 import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDuty } from '../retrieval/cpfMasPracticalRules';
 import { supportIrasAcraPracticalRuleSource } from '../retrieval/irasAcraPracticalRules';
 import { isIrasCpfQualitativeRateFactorRequest, selectIrasCpfCoverageQuotes, supportIrasCpfCoverageRule } from '../retrieval/irasCpfCoverageRules';
-import { selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule } from '../retrieval/momAcraMasCoverageRules';
+import {
+  isMasFundManagementLicensingExemptionQuestion, MAS_EXEMPTION_TERM, MAS_LICENSING_TERM,
+  selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule
+} from '../retrieval/momAcraMasCoverageRules';
 import { hasPracticalExpansionContradiction, selectPracticalExpansionQuotes, supportPracticalExpansionRule } from '../retrieval/practicalStatutoryExpansion';
 import { expectedMasVcfmExpansionSource } from '../retrieval/momAcraMasExpansionRules';
 import { STATUTORY_KNOWLEDGE_RULES_20261027B, sourceProvesKnowledgeDate, supportStatutoryKnowledgeRule } from '../retrieval/statutoryKnowledge20261027b';
@@ -93,6 +96,7 @@ import {
   hasBoundedGstInputTaxRecoveryAnchors,
   getRequestedQuestionConcepts,
   getSemanticQueryClauses,
+  isBoundedMasFundManagementExemptionConcept,
   type ReconciledSemanticQuestionIssue,
   type SemanticAuthority,
   type SemanticIssueReconciliation,
@@ -740,6 +744,10 @@ function topiclessSemanticConceptCouldBelongToIssue(
   const conceptText = [concept.label, ...concept.terms].join(' ');
   if (authority === 'MOM' && /\b(?:sso|singapore\s+statutes\s+online)\b/i.test(concept.label) &&
       hasIndependentSsoPublisherRequest(query)) return false;
+  if (authority === 'MAS' && issue.status === 'MAPPED' && issue.governingAuthorities.length === 1 &&
+      issue.mappedTopicIds.includes('mas-fund-management-exemptions') &&
+      isMasFundManagementLicensingExemptionQuestion(query) &&
+      [concept.label, ...concept.terms].every(isBoundedMasFundManagementExemptionConcept)) return true;
   const conceptAnchors = semanticOwnerAnchors(conceptText);
   // Support the standard acronym only when it is an alias of the full CMS
   // identity in this concept; authority/domain still come from the issue.
@@ -1161,7 +1169,9 @@ function defaultOfficialStatutoryProvider(
         supportsAcraAnnualReturnDeadlineEvidence(record.sourceText)
       )) && request.retrievalIntent.requestedConcepts.every(concept =>
         localAdmission.admitted.some(record => [concept.label, ...concept.terms]
-          .some(term => term.trim() && textSupportsPhrase(record.sourceText, term)))
+          .some(term => term.trim() && textSupportsPhrase(record.sourceText, term)) ||
+          topics.some(topic => topicBoundToRecord(record, topic) &&
+            practicalRuleIssueTextSupport(record.sourceText, request.originalQuery, request.issue, topic, concept, record) === true))
       );
       if (localCoverage) return local;
       const scope = issueScope(request.issue, plan,
@@ -1666,13 +1676,13 @@ function practicalRuleIssueTextSupport(
         concept.semanticAuthorities !== undefined &&
           (concept.semanticAuthorities.length !== 1 || concept.semanticAuthorities[0] !== topicAuthority))) return false;
     const licensingConcept = concept && [concept.label, ...concept.terms].some(term =>
-      /\blicen[cs](?:e|ing)\b/i.test(term) && !/\bexempt\w*\b/i.test(term));
+      MAS_LICENSING_TERM.test(term) && !MAS_EXEMPTION_TERM.test(term));
     // The joint fund-management issue can cite the ordinary licence duty
     // separately from the complete, qualified class-exemption passage.
     if (record?.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id && record.provenance === 'LOCAL_STATIC' &&
         topic.id === 'mas-fund-management-exemptions' && issue.operation === 'EXPLAIN_RULE' &&
-        /\blicen[cs](?:e|ing)\s+(?:and|or)\s+exemptions?\b/i.test(issue.subject) &&
-        supportsMasFundManagementLicenceDuty(text)) return !concept || Boolean(licensingConcept);
+        MAS_LICENSING_TERM.test(issue.subject) && MAS_EXEMPTION_TERM.test(issue.subject) &&
+        supportsMasFundManagementLicenceDuty(text) && (!concept || licensingConcept)) return true;
     if (coverageSupport !== true) return false;
     if (concept) {
       const conceptRequest = { ...coverageRequest, subject: [concept.label, ...concept.terms].join(' ') };
@@ -2883,7 +2893,7 @@ async function evaluateIssue(
       }
       for (const topic of evidenceTopics) {
         if (!topicBoundToRecord(record, topic)) continue;
-        const practicalRuleConceptSupport = practicalRuleIssueTextSupport(claim.quote, query, issue, topic, concept);
+        const practicalRuleConceptSupport = practicalRuleIssueTextSupport(claim.quote, query, issue, topic, concept, record);
         if (practicalRuleConceptSupport !== undefined) return practicalRuleConceptSupport;
       }
       if (concept.id === 'cpf_cash_top_up_relief_limits') {

@@ -11,6 +11,7 @@ import { classifyAdvisoryFailure } from '../../src/services/aiFirstAdvisory.ts';
 import { createRequestCompletenessContext } from '../../src/services/requestCompleteness.ts';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
+import { buildAuthorityWorkstreams } from '../../src/services/authorityWorkstreams.ts';
 import { tryGenerateGroundedSynthesis } from '../../src/services/evidenceGroundedSynthesis.ts';
 
 const provider = {
@@ -744,23 +745,36 @@ const supportedRule = quote;
     operation: 'RECOVER', stage: 'covered', code: 'ISSUE_CONCEPT_UNCOVERED',
     reason: 'Verified quotations do not support the requested input tax recovery concept.'
   };
-  const issuePlanGap = {
-    issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Issue plan',
-    operation: 'OTHER', stage: 'covered', code: 'ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL',
-    reason: 'The reconciled issue plan does not establish coverage of the complete question.'
-  };
-  const scripted = scriptedCall(({ system, prompt }) => {
+  const incompletePlan = await buildAuthorityWorkstreams(query, {
+    source: 'SEMANTIC_ISSUES', issues: [], coverageEstablished: false, hasUnmappedResidual: true
+  }, { localOnly: true });
+  const issuePlanGap = incompletePlan.gaps.find(gap => gap.code === 'ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL');
+  assert.equal(issuePlanGap?.issueId, 'issue-plan');
+  const scripted = scriptedCall(({ prompt }) => {
     const packet = packetFrom(prompt);
     assert.ok(packet.missingFactsAndEvidenceGaps.some(gap =>
-      gap.startsWith('[Issue issue-plan]') && gap.includes('Issue plan')),
-    'the issue-plan diagnostic remains in the prompt packet for deterministic checks');
+      gap.startsWith('[Question-wide evidence gap]') && gap.includes(issuePlanGap.reason)));
+    assert.doesNotMatch(prompt, /"issueId":"issue-plan"|\[Issue issue-plan\]/);
+    const planOutput = packet.trustedDeterministicOutputs.find(output => output.text === issuePlanGap.reason);
+    assert.equal(planOutput?.kind, 'EVIDENCE_GAP');
+    assert.ok(!Object.hasOwn(planOutput, 'issueId'));
     assert.ok(packet.missingFactsAndEvidenceGaps.some(gap =>
       gap.startsWith('[Issue issue-gst]') && gap.includes('input tax recovery')),
     'the issue-scoped concept diagnostic remains in the prompt packet for deterministic checks');
-    return { claims: [goodRule, unconditional] };
+    return { claims: [
+      goodRule, unconditional,
+      claim('rule-with-plan-gap', supportedRule, ['passage-1', planOutput.id], { issueId: 'issue-gst' }),
+      { ...unconditional, id: 'application-with-plan-gap', supportIds: ['passage-1', planOutput.id] },
+      claim('made-up-plan-issue', 'The available evidence is incomplete.', [planOutput.id], { kind: 'LIMITATION', issueId: 'issue-plan' }),
+      claim('foreign-passage', supportedRule, ['passage-2'], { issueId: 'issue-gst' })
+    ] };
+  }, ({ prompt }) => {
+    const packet = packetFrom(prompt);
+    assert.ok(packet.claims[0].questionWideEvidenceGaps.some(gap => gap.includes(issuePlanGap.reason)));
+    return defaultVerification(prompt);
   });
   const result = await tryGenerateGroundedSynthesis(makeInput({
-    issues: [makeIssue('issue-gst', { gaps: [issueConceptGap] })],
+    issues: [makeIssue('issue-gst', { gaps: [issueConceptGap] }), makeIssue('issue-other', { targetDate: '2019-01-01' })],
     workstreamGaps: [issuePlanGap, issueConceptGap]
   }), { call: scripted.call });
   assert.ok(result);
@@ -775,6 +789,15 @@ const supportedRule = quote;
   assert.equal(result.verification.providerCalls, 2, 'the application claim receives one batched support check');
   assert.equal(result.verification.claims.find(item => item.claimId === 'rule-supported')?.outcome, 'ADMITTED');
   assert.ok(result.verification.withheldClaimIds.includes('application-needs-facts'));
+  for (const [claimId, withheldReason] of [
+    ['rule-with-plan-gap', 'EVIDENCE_GAP_NON_LIMITATION'],
+    ['application-with-plan-gap', 'EVIDENCE_GAP_NON_LIMITATION'],
+    ['made-up-plan-issue', 'ISSUE_OUT_OF_SCOPE'],
+    ['foreign-passage', 'CROSS_ISSUE_EVIDENCE']
+  ]) {
+    assert.equal(result.verification.claims.find(item => item.claimId === claimId)?.withheldReason, withheldReason);
+  }
+
   assert.ok(!result.messageText.includes('This client qualifies to recover'));
   assert.ok(result.messageText.includes('The purchase purpose was not provided.'));
 }

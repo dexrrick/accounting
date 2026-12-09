@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import {
   getRequestedQuestionConcepts,
+  reconcileQuestionUnderstanding,
   validateSemanticQuestionInterpretation
 } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { buildAuthorityWorkstreams } from '../../src/services/authorityWorkstreams.ts';
@@ -548,6 +550,68 @@ try {
   'A separately asked Singapore Statutes Online publisher question cannot be absorbed into the MOM coverage issue.');
   assert.ok(fullNameSsoResult.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT'),
     'Independent publisher content stays explicitly unresolved when no publisher-governed issue exists.');
+
+  const licensingScope = {
+    authority: 'MAS', domain: 'MAS_FUNDS', population: 'FUND',
+    subject: 'MAS licensing requirements and exemptions', topicId: 'mas-fund-management-exemptions'
+  };
+  const licensingQuestion = 'We plan to manage external investors’ portfolios. What MAS licensing or exemptions apply?';
+  const unrelatedMasLabels = ['AML CFT controls', 'outsourcing', 'regulatory reporting', 'quarterly fund data collection', 'VCFM admission requirements'];
+  const licensingUnderstanding = understandingFor({
+    ...licensingScope, authorityCandidates: ['MAS'], primarySubject: licensingScope.subject,
+    concepts: ['fund management licensing', 'regulatory exemption', ...unrelatedMasLabels],
+    issues: [semanticIssue(licensingScope)]
+  });
+  const licensingCase = await runBoundedCase({
+    query: licensingQuestion + ' Separately, explain AML CFT controls, outsourcing, regulatory reporting, quarterly fund data collection and VCFM admission requirements.',
+    issue: issue({ ...licensingScope, id: 'mas-licensing' }), understanding: licensingUnderstanding
+  });
+  assert.deepEqual(licensingCase.requests[0].retrievalIntent.requestedConcepts.map(concept => concept.label),
+    ['fund management licensing', 'regulatory exemption']);
+  for (const label of unrelatedMasLabels) {
+    assert.ok(licensingCase.result.gaps.some(gap => gap.subject === label && gap.code === 'UNROUTED_MATERIAL_CONCEPT'), label);
+  }
+  const licensingOnlyQuestion = 'We plan to manage external investors’ portfolios. What is the MAS licence requirement?';
+  const licensingOnlyPlan = reconcileQuestionUnderstanding(
+    licensingOnlyQuestion, classifyQuestion(licensingOnlyQuestion), licensingUnderstanding
+  ).issuePlan;
+  assert.ok(!licensingOnlyPlan.issues.some(item => item.mappedTopicIds.includes(licensingScope.topicId)));
+  const procedurePlan = reconcileQuestionUnderstanding(
+    'What reporting rules apply to VCFMs? Separately explain exemptions from filing.',
+    classifyQuestion('What reporting rules apply to VCFMs? Separately explain exemptions from filing.'),
+    licensingUnderstanding
+  ).issuePlan;
+  assert.ok(!procedurePlan.issues.some(item => item.mappedTopicIds.includes(licensingScope.topicId)));
+
+  const salaryScope = {
+    authority: 'MOM', domain: 'MOM_EMPLOYMENT', population: 'EMPLOYEE',
+    subject: 'salary and overtime payment deadlines under Employment Act', topicId: 'mom-salary-payment'
+  };
+  const salaryQuestion = 'Our employee is covered by the Employment Act and the overtime provisions. Do ordinary salary and overtime have the same payment deadline?';
+  const salaryUnderstanding = understandingFor({
+    ...salaryScope, authorityCandidates: ['MOM'], primarySubject: salaryScope.subject,
+    concepts: ['overtime provisions', 'practical next steps'], issues: [semanticIssue(salaryScope)]
+  });
+  const framedSalaryQuestion = salaryQuestion + ' Explain the practical next steps.';
+  assert.deepEqual(getRequestedQuestionConcepts(framedSalaryQuestion, salaryUnderstanding).map(concept => concept.label), []);
+  for (const [separateRequest, label] of [
+    ['Which employees are eligible for Part IV overtime?', 'Part IV overtime eligibility'],
+    ['What overtime rates apply to our working hours?', 'overtime rates'],
+    ['How does Singapore Statutes Online publish amendments?', 'Singapore Statutes Online'],
+    ['Explain the practical steps for the ACRA filing procedure.', 'ACRA filing procedure'],
+    ['Explain the practical steps for the IRAS objection procedure.', 'IRAS objection procedure']
+  ]) {
+    const understanding = {
+      ...salaryUnderstanding,
+      interpretation: { ...salaryUnderstanding.interpretation, concepts: [
+        ...salaryUnderstanding.interpretation.concepts, { concept: label, role: 'RELATED' }
+      ] }
+    };
+    const query = framedSalaryQuestion + ' Separately, ' + separateRequest;
+    assert.ok(getRequestedQuestionConcepts(query, understanding).some(concept => concept.label === label), label);
+    const plan = reconcileQuestionUnderstanding(query, classifyQuestion(query), understanding).issuePlan;
+    assert.equal(plan.hasUnmappedResidual, true, label);
+  }
 
   const acraAnnualDutyQuery = 'Under ACRA guidance, must Singapore companies file annual returns? Explain the general filing duty using official ACRA guidance. Do not calculate a deadline or create journal entries.';
   const acraAnnualDutyIssue = issue({ id: 'acra-annual-duty', authority: 'ACRA', domain: 'ACRA_CORPORATE',

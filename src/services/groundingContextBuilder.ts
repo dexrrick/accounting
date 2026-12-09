@@ -46,7 +46,9 @@ import { provesMomSalaryPaymentSource, selectMomSalaryPaymentRuleQuote } from '.
 import { provesIrasAcraPracticalRuleSource } from '../retrieval/irasAcraPracticalRules';
 import { provesCpfMasPracticalRuleSource } from '../retrieval/cpfMasPracticalRules';
 import { supportIrasCpfCoverageRule } from '../retrieval/irasCpfCoverageRules';
-import { supportMomAcraMasCoverageRule } from '../retrieval/momAcraMasCoverageRules';
+import {
+  MAS_EXEMPTION_TERM, MAS_FUND_SCOPE_TERM, MAS_LICENSING_TERM, supportMomAcraMasCoverageRule
+} from '../retrieval/momAcraMasCoverageRules';
 import { hasPracticalExpansionContradiction, selectPracticalExpansionQuotes, supportPracticalExpansionRule,
   practicalExpansionPointers, practicalExpansionDiscoveryPointers } from '../retrieval/practicalStatutoryExpansion';
 import { IRAS_CPF_MAS_PRACTICAL_RULES_20261027 } from '../retrieval/irasCpfMasPracticalRules20261027';
@@ -238,7 +240,7 @@ function currentOwnedPracticalCoverageRequest(authority: string, topicId: string
   if (authority === 'MAS' && topicId === 'mas-fund-management-exemptions') {
     return /\b(?:class exemptions?|exemptions?|exempt(?:ed|ion)?|operate without)\b/i.test(query) &&
       /\b(?:fund|manager|management|managing|licen[cs]e)\b/i.test(query) &&
-      /\b(?:exempt|licen[cs]e|fund)\b/i.test(subject);
+      (MAS_EXEMPTION_TERM.test(subject) || MAS_LICENSING_TERM.test(subject) || MAS_FUND_SCOPE_TERM.test(subject));
   }
   return false;
 }

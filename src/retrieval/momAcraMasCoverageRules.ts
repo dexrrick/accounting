@@ -6,6 +6,16 @@ import type {
 import { groupExactIssueClaimsByDocument } from '../utils/authorityEvidencePresentation';
 import { TargetDateResolver, defaultTargetDateResolver } from './targetDateResolver';
 
+export const MAS_LICENSING_TERM = /\blicen[cs](?:es?|ing)\b/i;
+export const MAS_EXEMPTION_TERM = /\bexempt(?:ed|ions?)?\b/i;
+export const MAS_FUND_SCOPE_TERM = /\bfunds?\b/i;
+
+/** Identifies the joint licensing/exemption question for a fund-management activity. */
+export function isMasFundManagementLicensingExemptionQuestion(query: string): boolean {
+  return /\b(?:fund management|manag(?:e|es|ing)\b[^.!?;]{0,90}\b(?:portfolios?|funds?))\b/i.test(query) &&
+    query.split(/[.!?;\n]+/).some(clause => MAS_LICENSING_TERM.test(clause) && MAS_EXEMPTION_TERM.test(clause));
+}
+
 export interface CoverageRuleRequest {
   authority: string;
   topicId: string;
@@ -109,7 +119,7 @@ function recognizedRule(input: Pick<CoverageRuleRequest, 'authority' | 'topicId'
     && /\b(?:class\s+exemptions?|exempt(?:ions?|ed)?|without (?:an? )?(?:mas )?licen[cs]e)\b/i.test(query)
     && (/\b(?:fund|manager|management|related corporation|related family)\b/i.test(query)
       || /\bmanag(?:e|es|ing)\b[^.!?;]{0,90}\bportfolios?\b/i.test(query))
-    && /\b(?:exempt|licen[cs]e|fund)\b/i.test(subject)) {
+    && (MAS_EXEMPTION_TERM.test(subject) || MAS_LICENSING_TERM.test(subject) || MAS_FUND_SCOPE_TERM.test(subject))) {
     return 'MAS_CLASS_EXEMPTION';
   }
   return undefined;
