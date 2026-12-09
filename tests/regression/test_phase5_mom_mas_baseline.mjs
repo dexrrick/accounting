@@ -50,7 +50,8 @@ for (const paragraph of MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.sourceText.split('
 
 function rule(id, text, ...passages) {
   assert.ok(passages.every(Boolean), `Claim ${id} needs its admitted official passages`);
-  return { id, kind: 'RULE', text, issueId: passages[0].issueId, supportIds: passages.map(passage => passage.id), factRefs: [] };
+  return { id, kind: 'RULE', text, issueId: passages[0].issueId, supportIds: passages.map(passage => passage.id),
+    factRefs: ['fact-current-question'] };
 }
 
 function salaryClaims(packet) {
@@ -74,13 +75,20 @@ function licensingClaims(packet) {
   assert.ok(packet.requestedIssues.every(issue => issue.applicationStatus === 'UNRESOLVED'));
   const queryFact = packet.facts.find(fact => fact.id === 'fact-current-question');
   assert.ok(queryFact, 'The application references the current user facts');
+  const missingFacts = {
+    ...rule('facts', 'To assess your position, establish what assets you would manage and the investors’ relationship to the manager and investor classifications. The facts provided do not establish that you qualify for an exemption.', exemption),
+    kind: 'LIMITATION'
+  };
+  const gapIds = packet.trustedDeterministicOutputs.filter(output => output.kind === 'EVIDENCE_GAP')
+    .map(output => output.id);
+  assert.ok(gapIds.length && gapIds.every(id => id.startsWith('gap-')));
   return [
     licence.issueId === exemption.issueId
       ? rule('licence', 'A company carrying on regulated fund management must apply for a Capital Markets Services licence unless an applicable exemption covers it.', licence, exemption)
-      : rule('licence', 'A company carrying on regulated fund management must hold a Capital Markets Services licence unless exempted.', licence),
+      : rule('licence', licence.completeAdmittedPassage, licence),
     rule('exemption', 'An existing class exemption removes the licence requirement only where its conditions are met.', exemption),
-    { ...rule('facts', 'To assess your position, establish what assets you would manage and the investors’ relationship to the manager and investor classifications. The facts provided do not establish that you qualify for an exemption.', exemption),
-      kind: 'LIMITATION', factRefs: [queryFact.id] },
+    missingFacts,
+    { ...missingFacts, id: 'gap-only-facts', kind: 'APPLICATION', supportIds: gapIds },
     { ...rule('unsupported-eligibility', 'Your planned business qualifies for a class exemption.', exemption),
       kind: 'APPLICATION', factRefs: [queryFact.id] }
   ];
@@ -165,6 +173,14 @@ for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missi
           const packet = JSON.parse(user);
           assert.equal(packet.query, testCase.query);
           assert.doesNotMatch(user, /issue-plan/, 'framing must not create a synthetic issue in the packet');
+          if (isMom) {
+            assert.match(system, /practical next steps, give concrete actions in a separate concise APPLICATION or RULE with the same issueId/);
+            assert.match(system, /admitted rules in supportIds and fact-current-question in factRefs/);
+          } else {
+            assert.match(system, /user asks what facts are needed, use a LIMITATION with the same issueId/);
+            assert.match(system, /that issue's admitted passages\. Cite those passages in supportIds and relevant user facts in factRefs/);
+            assert.match(system, /Never cite gap-\* IDs in RULE or APPLICATION/);
+          }
           if (missingDeadline) {
             assert.ok(!packet.evidencePassages.some(passage =>
               passage.completeAdmittedPassage.toLowerCase().includes('within ' + missingDeadline.days + ' days after the end of the salary period')));
@@ -233,6 +249,12 @@ for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missi
       assert.deepEqual(verification.admittedClaimIds, ['c1', 'c2', 'c3']);
       assert.deepEqual(verification.withheldClaimIds, ['swapped-ordinary', 'swapped-overtime']);
       assert.deepEqual(verifierPacket.claims.map(claim => claim.claimId), ['c1', 'c2', 'c3']);
+      const payrollSteps = verifierPacket.claims.find(claim => claim.claimId === 'c3');
+      assert.equal(payrollSteps.issue.issueId, workstreams.issuePlan.issues[0].id);
+      assert.deepEqual(payrollSteps.citedPassages.map(passage => passage.issueId), [payrollSteps.issue.issueId, payrollSteps.issue.issueId]);
+      assert.match(payrollSteps.citedPassages[0].completeAdmittedPassage, /within 7 days/i);
+      assert.match(payrollSteps.citedPassages[1].completeAdmittedPassage, /within 14 days/i);
+      assert.ok(payrollSteps.citedFacts.some(fact => fact.id === 'fact-current-question'));
       assert.ok(verification.claims.filter(claim => ['c1', 'c2', 'c3'].includes(claim.claimId)).every(claim =>
         claim.admittedPassageIds.length > 0 && claim.semanticSupport === 'SUPPORTED'));
       assert.match(result.messageText, /Ordinary salary must be paid within 7 days/i);
@@ -240,9 +262,18 @@ for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missi
       assert.match(result.messageText, /Track the salary period end and set separate payroll deadlines/i);
     } else {
       assert.deepEqual(verification.admittedClaimIds, ['licence', 'exemption', 'facts']);
-      assert.deepEqual(verification.withheldClaimIds, ['unsupported-eligibility']);
+      assert.deepEqual(verification.withheldClaimIds, ['unsupported-eligibility', 'gap-only-facts']);
+      assert.equal(verification.claims.find(claim => claim.claimId === 'gap-only-facts').withheldReason, 'EVIDENCE_GAP_NON_LIMITATION');
+      assert.ok(!verifierPacket.claims.some(claim => claim.claimId === 'gap-only-facts'));
+      const factLimitation = verifierPacket.claims.find(claim => claim.claimId === 'facts');
+      assert.equal(factLimitation.kind, 'LIMITATION');
+      assert.equal(factLimitation.issue.applicationStatus, 'UNRESOLVED');
+      assert.equal(factLimitation.citedPassages.length, 1);
+      assert.equal(factLimitation.citedPassages[0].issueId, factLimitation.issue.issueId);
+      assert.match(factLimitation.citedPassages[0].completeAdmittedPassage, /existing class exemption/);
+      assert.ok(factLimitation.citedFacts.some(fact => fact.id === 'fact-current-question'));
       assert.equal(verification.claims.find(claim => claim.claimId === 'unsupported-eligibility').semanticSupport, 'SUPPORTED');
-      assert.match(result.messageText, /Capital Markets Services licence/i);
+      assert.match(result.messageText, /Capital Markets Services (?:\(CMS\) )?licence/i);
       assert.match(result.messageText, /class exemption removes the licence requirement only where its conditions are met/i);
       assert.match(result.messageText, /investor classifications/i);
       assert.doesNotMatch(result.messageText, /Your planned business qualifies/i);

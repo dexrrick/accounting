@@ -65,6 +65,7 @@ const unavailable = () => new Response(null, { status: 503 });
 const groqCase = JSON.parse(readFileSync(new URL(
   '../../artifacts/phase5-groq-recheck-20261209-pr53/batch-metrics.json', import.meta.url
 ), 'utf8')).cases.find(row => row.id === '3a');
+const definitiveDenial = 'Therefore, the company cannot recover the input GST on this purchase.';
 
 async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false, replayGroqClaims = false } = {}) {
   const stages = [];
@@ -105,15 +106,25 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
             proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
           if (claim.claimId === 'c3') assert.ok(claim.citedFacts.some(fact => fact.id === 'fact-current-question'));
         }
+        if (replayGroqClaims) {
+          const mixedRule = packet.claims.find(claim => claim.claimId === 'mixed-rule');
+          assert.equal(mixedRule.kind, 'RULE');
+          assert.equal(mixedRule.mustRemainConditional, true);
+          assert.ok(mixedRule.questionWideUnresolvedFacts.some(fact => /vehicle registration/i.test(fact)));
+          assert.match(system, /definitive outcome.*is DEFINITIVE_APPLICATION, never RULE.*mustRemainConditional is true/);
+        }
         return reply({ verdicts: packet.claims.map(claim => ({
           claimId: claim.claimId, support: 'SUPPORTED',
-          claimType: claim.kind === 'APPLICATION' ? 'CONDITIONAL_APPLICATION' : 'RULE'
+          claimType: claim.claimId === 'mixed-rule' ? 'DEFINITIVE_APPLICATION'
+            : claim.kind === 'APPLICATION' ? 'CONDITIONAL_APPLICATION' : 'RULE'
         })) });
       }
       assert.ok(system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS'), 'only synthesis follows understanding before verification');
       stages.push('grounded_synthesis');
       assert.match(system, /Cite each provision and figure in supportIds/);
       assert.match(system, /For each APPLICATION, cite admitted rules in supportIds and relevant user facts .* in factRefs/);
+      assert.match(system, /Use RULE for general rules only\. Put case-specific conclusions in separate APPLICATION claims/);
+      assert.match(system, /UNRESOLVED applicationStatus, open factRequests.*never a definitive yes\/no/);
       const itemSchema = request.generationConfig.responseFormat.text.schema.properties.claims.items;
       assert.ok(itemSchema.required.includes('kind'));
       assert.deepEqual(itemSchema.properties.kind, {
@@ -145,9 +156,13 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
       if (replayGroqClaims) {
         assert.deepEqual([restriction.id, exclusions.id], ['passage-1', 'passage-2']);
         const [c1, c2] = groqCase.proposedClaims;
+        const generalRule = {
+          ...c1, text: 'Regulation 27 generally disallows input GST on the purchase of a motor car used by the company or its employees, even for business use. Regulation 25(1) excludes taxis and school-transport cars, among other categories.'
+        };
         proposedClaims = [
-          { ...c1, text: 'Regulation 27 generally disallows input GST on the purchase of a motor car used by the company or its employees, even for business use. Regulation 25(1) excludes taxis and school-transport cars, among other categories.' },
-          { ...c2, text: 'To assess your purchase, confirm the vehicle registration, who uses the vehicle, and whether it is owned or hired.' }
+          generalRule,
+          { ...c2, text: 'If your company or employees use a motor car with no applicable exclusion, input GST on the purchase is blocked. To assess your purchase, confirm the vehicle registration, who uses the vehicle, and whether it is owned or hired.' },
+          { ...generalRule, id: 'mixed-rule', text: generalRule.text + ' ' + definitiveDenial }
         ];
         return reply({ claims: proposedClaims });
       }
@@ -245,6 +260,10 @@ try {
   assert.deepEqual(groq.stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
   assert.equal(groq.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
   assert.deepEqual(groq.result.synthesisVerification.admittedClaimIds, ['c1', 'c2']);
+  const mixedRule = groq.result.synthesisVerification.claims.find(claim => claim.claimId === 'mixed-rule');
+  assert.equal(mixedRule.semanticSupport, 'SUPPORTED');
+  assert.equal(mixedRule.withheldReason, 'SEMANTIC_VERIFICATION_REJECTED');
+  assert.ok(!groq.result.messageText.includes(definitiveDenial));
   assert.match(groq.result.messageText, /Regulation 27 generally disallows input GST/);
   assert.ok(groq.result.messageText.includes(motorCarList), 'the two-passage rule renders all Regulation 25(1)(a)–(h) exclusions');
   assert.match(groq.result.messageText, /confirm the vehicle registration/);
