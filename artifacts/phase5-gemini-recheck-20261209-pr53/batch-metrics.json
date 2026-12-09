@@ -1,0 +1,822 @@
+{
+  "testedCommit": "44eb5f66ae2ed9d2ea6d44cd165238cdb8e5d346",
+  "startedAt": "2026-12-09T04:28:41.936Z",
+  "finishedAt": "2026-12-09T04:28:48.912Z",
+  "model": "gemini-3.5-flash-lite",
+  "nodeVersion": "v22.23.5",
+  "harnessSha256": "87187d29a0a01cfe131cd6841d550d346ba43b92b39180a9f8240cd7151b0084",
+  "requestedOrder": [
+    "3c",
+    "3e",
+    "3a"
+  ],
+  "cap": 12,
+  "minimumDispatchIntervalMs": 5100,
+  "hardStop": {
+    "code": "UNRECOVERED_PROVIDER_FAILURE",
+    "caseId": "3c",
+    "stage": "grounded_synthesis"
+  },
+  "testDateSingapore": "2026-12-09",
+  "testedMergePullRequest": 53,
+  "baselinePullRequests": [
+    43,
+    52
+  ],
+  "provider": "Gemini",
+  "entryPoint": "processAccountingQuery",
+  "cleanCheckout": true,
+  "attemptsUsed": 2,
+  "observedMinimumDispatchGapMs": 5748.99,
+  "providerErrors": [
+    {
+      "httpStatus": 503,
+      "providerCode": 503,
+      "providerStatus": "UNAVAILABLE",
+      "safeMessage": "Gemini request failed."
+    }
+  ],
+  "noOtherProvidersOrCasesDispatched": true,
+  "validation": {
+    "offlineHarness": {
+      "httpStatuses": [
+        503,
+        200,
+        429
+      ],
+      "minimumDispatchGapMs": 5104.18,
+      "hardStop": {
+        "code": "GEMINI_HTTP_429",
+        "caseId": "3a",
+        "stage": "grounded_synthesis",
+        "attempt": 3
+      },
+      "checks": [
+        "application built-in 503 retry",
+        "dispatch pacing",
+        "redacted error diagnostics",
+        "HTTP 429 hard stop"
+      ]
+    },
+    "lint": "PASSED",
+    "build": "PASSED",
+    "nodeVersion": "v22.23.5"
+  },
+  "b101Measurement": "Gemini usageMetadata and HTTP latency from dispatch to response body, headers for non-200 errors, or transport failure. App wall time is separate.",
+  "telemetryTotals": {
+    "attempts": 2,
+    "httpStatuses": [
+      200,
+      503
+    ],
+    "inputTokens": 1656,
+    "outputTokens": 371,
+    "thinkingTokens": null,
+    "cachedInputTokens": null,
+    "providerTotalTokens": 2027,
+    "providerHttpMs": 2811.32
+  },
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "3c",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "providerHttpMs": 1874.34,
+      "dispatchGapMs": null,
+      "latencyMeasuredTo": "RESPONSE_BODY",
+      "inputTokens": 1656,
+      "outputTokens": 371,
+      "thinkingTokens": null,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2027,
+      "evidenceBindingCount": null,
+      "compactionUsed": null,
+      "responseSchema": null,
+      "pacingWaitMs": 0.51,
+      "finishReason": "STOP"
+    },
+    {
+      "number": 2,
+      "caseId": "3c",
+      "stage": "grounded_synthesis",
+      "httpStatus": 503,
+      "providerHttpMs": 936.98,
+      "dispatchGapMs": 5748.99,
+      "latencyMeasuredTo": "RESPONSE_HEADERS",
+      "inputTokens": null,
+      "outputTokens": null,
+      "thinkingTokens": null,
+      "cachedInputTokens": null,
+      "providerTotalTokens": null,
+      "evidenceBindingCount": 3,
+      "compactionUsed": true,
+      "responseSchema": "GEMINI_SYNTHESIS_RESPONSE_SCHEMA",
+      "passageCount": 10,
+      "estimatedInputTokens": 2536,
+      "estimatedExpandedInputTokens": 3282,
+      "estimatedCompactionSavings": 746,
+      "pacingWaitMs": 0.39,
+      "geminiProviderDiagnostic": {
+        "httpStatus": 503,
+        "providerCode": 503,
+        "providerStatus": "UNAVAILABLE",
+        "safeMessage": "Gemini request failed."
+      }
+    }
+  ],
+  "aud01": {
+    "dispatchedCases": [],
+    "selectedClaims": 0,
+    "supportedVerdicts": 0,
+    "withheldClaims": []
+  },
+  "cases": [
+    {
+      "id": "3c",
+      "authority": "MOM",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "caseExecuted": true,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1656,
+          "outputTokens": 371,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2027,
+          "providerHttpMs": 1874.34
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 1,
+          "httpStatuses": [
+            503
+          ],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": 936.98
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "httpStatuses": [
+        200,
+        503
+      ],
+      "telemetryTotals": {
+        "attempts": 2,
+        "httpStatuses": [
+          200,
+          503
+        ],
+        "inputTokens": 1656,
+        "outputTokens": 371,
+        "thinkingTokens": null,
+        "cachedInputTokens": null,
+        "providerTotalTokens": 2027,
+        "providerHttpMs": 2811.32
+      },
+      "comparison": {
+        "current": {
+          "groundedSynthesisInputTokens": null,
+          "groundedSynthesisPassageCount": 10,
+          "evidenceBindingCount": 3,
+          "estimatedSynthesisInputTokens": 2536,
+          "estimatedBindingSavings": 746,
+          "pipelineInputTokens": 1656,
+          "completeProviderUsage": false
+        },
+        "pr43": {
+          "groundedSynthesisInputTokens": 15127,
+          "groundedSynthesisPassageCount": 65,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": 20226,
+          "providerStatus": "SUCCEEDED",
+          "status": "SYNTHESIS_COMPLETED",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": null,
+          "pipelineInputTokensSaved": null
+        },
+        "pr52": {
+          "groundedSynthesisInputTokens": 2679,
+          "groundedSynthesisPassageCount": 10,
+          "evidenceBindingCount": 3,
+          "estimatedSynthesisInputTokens": 2937,
+          "estimatedBindingSavings": 810,
+          "pipelineInputTokens": 5707,
+          "providerStatus": "SUCCEEDED",
+          "status": "PARTIAL",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": 401,
+          "pipelineInputTokensSaved": null
+        }
+      },
+      "exactPr43PromptAndPreferences": true,
+      "wallMs": 6947.09,
+      "attemptsRemainingAtStart": 12,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "advisoryFailureStatus": "OTHER",
+      "journals": {
+        "directGroups": 0,
+        "committedDirectGroups": 0,
+        "projectedGroups": 0
+      },
+      "app": {
+        "query_mode": "AUTHORITY_WORKSTREAM_EVIDENCE",
+        "total_ms": 6945.94,
+        "time_to_first_visible_ms": 5981.33,
+        "fallback_used": false,
+        "retry_count": 0,
+        "timeout_count": 0,
+        "llm_usage": [
+          {
+            "stage": "question_understanding",
+            "provider": "gemini",
+            "inputTokens": 1656,
+            "outputTokens": 371
+          }
+        ],
+        "questionUnderstanding": {
+          "mode": "SEMANTIC_PLUS_RULES",
+          "population": "EMPLOYEE",
+          "primarySubject": "salary and overtime payment deadlines under the Employment Act",
+          "requestedOperation": "EXPLAIN_RULE",
+          "authorityCandidates": [
+            "MOM"
+          ],
+          "concepts": [
+            "ordinary salary payment deadline",
+            "overtime payment deadline",
+            "Employment Act overtime provisions"
+          ]
+        }
+      },
+      "semanticV2": {
+        "schemaVersion": 2,
+        "domain": "MOM_EMPLOYMENT",
+        "population": "EMPLOYEE",
+        "authorityCandidates": [
+          "MOM"
+        ],
+        "contextualAuthorities": [],
+        "requestedOperation": "EXPLAIN_RULE",
+        "confidence": 0.95,
+        "primarySubject": "salary and overtime payment deadlines under the Employment Act",
+        "concepts": [
+          {
+            "role": "PRIMARY",
+            "concept": "ordinary salary payment deadline"
+          },
+          {
+            "role": "PRIMARY",
+            "concept": "overtime payment deadline"
+          },
+          {
+            "role": "RELATED",
+            "concept": "Employment Act overtime provisions"
+          },
+          {
+            "role": "CONTEXT_ONLY",
+            "concept": "practical payroll steps"
+          }
+        ],
+        "issues": [
+          {
+            "domain": "MOM_EMPLOYMENT",
+            "population": "EMPLOYEE",
+            "governingAuthorities": [
+              "MOM"
+            ],
+            "contextualAuthorities": [],
+            "operation": "EXPLAIN_RULE",
+            "mappedTopicIds": [],
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "confidence": 0.95,
+            "subject": "salary and overtime payment deadlines"
+          }
+        ]
+      },
+      "issuePlan": [
+        {
+          "id": "issue_25590aaa",
+          "subject": "salary and overtime payment deadlines",
+          "domain": "MOM_EMPLOYMENT",
+          "population": "EMPLOYEE",
+          "status": "MAPPED",
+          "mappedTopicIds": [
+            "mom-salary-payment"
+          ],
+          "governingAuthorities": [
+            "MOM"
+          ],
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE"
+        }
+      ],
+      "issuePlanCoverage": {
+        "coverageEstablished": true,
+        "hasUnmappedResidual": false
+      },
+      "issueEvidence": [
+        {
+          "issueId": "issue_25590aaa",
+          "evidenceStatus": "INSUFFICIENT",
+          "applicationStatus": "NOT_REQUIRED"
+        }
+      ],
+      "gaps": [
+        {
+          "issueId": "issue_25590aaa",
+          "authority": "MOM",
+          "domain": "MOM_EMPLOYMENT",
+          "subject": "salary and overtime payment deadlines",
+          "operation": "EXPLAIN_RULE",
+          "stage": "covered",
+          "code": "ISSUE_CONCEPT_UNCOVERED",
+          "reason": "Verified quotations do not support the requested concept semantic_overtime_payment_deadline."
+        }
+      ],
+      "routing": {},
+      "sourceFetchCount": 8,
+      "sourceFetches": [
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        },
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        },
+        {
+          "host": "mom.gov.sg",
+          "httpStatus": 301
+        },
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        },
+        {
+          "host": "mom.gov.sg",
+          "httpStatus": 301
+        },
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        },
+        {
+          "host": "mom.gov.sg",
+          "httpStatus": 301
+        },
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        }
+      ],
+      "sources": [
+        {
+          "id": "LIVE_TOPIC_mom-salary-payment_a1dbf676a4e6",
+          "authority": "MOM",
+          "provenance": "LIVE_EXTERNAL",
+          "sourceStatus": "NEEDS_REVIEW",
+          "officialSourceUrl": "https://www.mom.gov.sg/employment-practices/salary/paying-salary"
+        },
+        {
+          "id": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+          "authority": "MOM",
+          "provenance": "LIVE_EXTERNAL",
+          "sourceStatus": "NEEDS_REVIEW",
+          "officialSourceUrl": "https://www.mom.gov.sg/employment-practices/salary/calculate-overtime-pay"
+        }
+      ],
+      "citations": [
+        "https://www.mom.gov.sg/employment-practices/salary/paying-salary",
+        "https://www.mom.gov.sg/employment-practices/salary/calculate-overtime-pay"
+      ],
+      "synthesisPacket": {
+        "responseSchema": "GEMINI_SYNTHESIS_RESPONSE_SCHEMA",
+        "passageCount": 10,
+        "compactionUsed": true,
+        "evidenceBindingCount": 3,
+        "estimatedInputTokens": 2536,
+        "estimatedExpandedInputTokens": 3282,
+        "estimatedCompactionSavings": 746,
+        "legacyPlanMarkerPresent": false,
+        "syntheticPlanIssueIdPresent": false,
+        "passages": [
+          {
+            "id": "passage-1",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_a1dbf676a4e6",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-2",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_a1dbf676a4e6",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-3",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_a1dbf676a4e6",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-4",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_a1dbf676a4e6",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-5",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-6",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-7",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-8",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-9",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-10",
+            "issueId": "issue_25590aaa",
+            "sourceRecordId": "LIVE_TOPIC_iras-authority-query-issue-mom-salary-and-overtime-payment-deadlines_2da6b7f3060d",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          }
+        ]
+      },
+      "proposedClaims": [],
+      "generationEnums": {
+        "assessed": false,
+        "total": 0,
+        "valid": 0,
+        "pipeEnumRejections": 0,
+        "validPercent": null
+      },
+      "verifierEnums": {
+        "support": {
+          "assessed": false,
+          "total": 0,
+          "valid": 0,
+          "pipeEnumRejections": 0,
+          "validPercent": null
+        },
+        "claimType": {
+          "assessed": false,
+          "total": 0,
+          "valid": 0,
+          "pipeEnumRejections": 0,
+          "validPercent": null
+        }
+      },
+      "aud01": {
+        "status": "NOT_DISPATCHED",
+        "selectedClaims": [],
+        "documentContextsCount": null,
+        "verdicts": [],
+        "verification": null
+      },
+      "acceptance": {
+        "status": "STOPPED_PROVIDER_HTTP_503",
+        "checks": {
+          "singleMappedMomSalaryPaymentIssue": true,
+          "unroutedMaterialConceptGapCount": 0,
+          "syntheticIssuePlanGapCount": 0,
+          "issuePlanMarkerInSynthesisPacket": false,
+          "ordinarySalarySevenDayPassageInPacket": "passage-2",
+          "overtimeFourteenDayPassageInPacket": "passage-3",
+          "ordinaryAndOvertimeDeadlinesInFallback": true,
+          "payingSalaryCitedInFallback": true,
+          "practicalPayrollStepsInFallback": false,
+          "aud01SupportedDeadlinesAndPracticalSteps": null,
+          "strictSynthesisAndAud01Enums": null,
+          "zeroJournalGroups": true
+        },
+        "review": "The changed V2 labels still yielded one mapped issue and no synthetic plan gap. The coverage checker recorded one real-issue gap for semantic_overtime_payment_deadline even though both deadline passages reached the synthesis packet. The unrecovered synthesis 503 prevented generation and AUD-01. The fallback cited the deadline excerpts from Paying salary and contained no practical payroll steps."
+      }
+    },
+    {
+      "id": "3e",
+      "authority": "MAS",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "caseExecuted": false,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "httpStatuses": [],
+      "telemetryTotals": {
+        "attempts": 0,
+        "httpStatuses": [],
+        "inputTokens": null,
+        "outputTokens": null,
+        "thinkingTokens": null,
+        "cachedInputTokens": null,
+        "providerTotalTokens": null,
+        "providerHttpMs": null
+      },
+      "comparison": {
+        "current": {
+          "groundedSynthesisInputTokens": null,
+          "groundedSynthesisPassageCount": null,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": null,
+          "completeProviderUsage": false
+        },
+        "pr43": {
+          "groundedSynthesisInputTokens": null,
+          "groundedSynthesisPassageCount": null,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": 1660,
+          "providerStatus": null,
+          "status": "OTHER",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": null,
+          "pipelineInputTokensSaved": null
+        },
+        "pr52": {
+          "groundedSynthesisInputTokens": null,
+          "groundedSynthesisPassageCount": null,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": 1660,
+          "providerStatus": null,
+          "status": "SOURCE_AND_ROUTING_GAP",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": null,
+          "pipelineInputTokensSaved": null
+        }
+      },
+      "semanticV2": null,
+      "issuePlan": [],
+      "sources": [],
+      "synthesisPacket": null,
+      "proposedClaims": [],
+      "aud01": {
+        "status": "NOT_DISPATCHED",
+        "selectedClaims": [],
+        "verdicts": [],
+        "verification": null
+      },
+      "acceptance": {
+        "status": "NOT_RUN",
+        "hardStop": {
+          "code": "UNRECOVERED_PROVIDER_FAILURE",
+          "caseId": "3c",
+          "stage": "grounded_synthesis"
+        }
+      }
+    },
+    {
+      "id": "3a",
+      "authority": "IRAS",
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "caseExecuted": false,
+      "providerStatus": null,
+      "perStage": {
+        "question_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "transaction_understanding": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "grounded_synthesis": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        },
+        "claim_verification": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "httpStatuses": [],
+      "telemetryTotals": {
+        "attempts": 0,
+        "httpStatuses": [],
+        "inputTokens": null,
+        "outputTokens": null,
+        "thinkingTokens": null,
+        "cachedInputTokens": null,
+        "providerTotalTokens": null,
+        "providerHttpMs": null
+      },
+      "comparison": {
+        "current": {
+          "groundedSynthesisInputTokens": null,
+          "groundedSynthesisPassageCount": null,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": null,
+          "completeProviderUsage": false
+        },
+        "pr43": {
+          "groundedSynthesisInputTokens": 1619,
+          "groundedSynthesisPassageCount": 2,
+          "evidenceBindingCount": null,
+          "estimatedSynthesisInputTokens": null,
+          "estimatedBindingSavings": null,
+          "pipelineInputTokens": 10139,
+          "providerStatus": "SUCCEEDED",
+          "status": "INVALID_RESPONSE",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": null,
+          "pipelineInputTokensSaved": null
+        },
+        "pr52": {
+          "groundedSynthesisInputTokens": 2455,
+          "groundedSynthesisPassageCount": 6,
+          "evidenceBindingCount": 2,
+          "estimatedSynthesisInputTokens": 2802,
+          "estimatedBindingSavings": 254,
+          "pipelineInputTokens": 6643,
+          "providerStatus": "SUCCEEDED",
+          "status": "CORE_PASS_ADDITIONAL_EXCEPTION_GUIDANCE_OMITTED",
+          "groundedSynthesisInputTokensSaved": null,
+          "groundedSynthesisInputPercentSaved": null,
+          "estimatedSynthesisInputTokensSaved": null,
+          "pipelineInputTokensSaved": null
+        }
+      },
+      "semanticV2": null,
+      "issuePlan": [],
+      "sources": [],
+      "synthesisPacket": null,
+      "proposedClaims": [],
+      "aud01": {
+        "status": "NOT_DISPATCHED",
+        "selectedClaims": [],
+        "verdicts": [],
+        "verification": null
+      },
+      "acceptance": {
+        "status": "NOT_RUN",
+        "hardStop": {
+          "code": "UNRECOVERED_PROVIDER_FAILURE",
+          "caseId": "3c",
+          "stage": "grounded_synthesis"
+        }
+      }
+    }
+  ]
+}
