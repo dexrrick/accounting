@@ -1636,6 +1636,10 @@ function practicalRuleIssueTextSupport(
     query, subject: issue.subject, sourceText: text
   };
   if (hasPracticalExpansionContradiction(coverageRequest)) return false;
+  if (concept && topic.id === 'mom-salary-payment' && isMomSalaryPeriodPaymentQuestion(query)) {
+    const deadlineSupport = momSalaryPaymentConceptSupport(text, issue, 'MOM', query, concept);
+    if (deadlineSupport !== undefined) return deadlineSupport;
+  }
   const expansionSupport = supportPracticalExpansionRule(coverageRequest);
   // This narrow topic has no legacy rule that can substitute for the toolkit row.
   if (topic.id === 'mas-vcfm-branch-approval' && expansionSupport !== true) return false;
@@ -2431,8 +2435,6 @@ function issueClaimCoverage(
   for (const concept of concepts) {
     const conceptClaim = claims.some(claim => {
       if (!passesBoundedStatutoryAdvisorySupport(claim.quote, authority, issue, topics, originalQuery)) return false;
-      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, authority, originalQuery, concept);
-      if (momSalarySupport !== undefined) return momSalarySupport;
       const record = recordById.get(claim.recordId);
       if (record) {
         for (const topic of topics) {
@@ -2455,6 +2457,8 @@ function issueClaimCoverage(
         return topics.some(topic => ['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id) &&
           hasCompleteVerifiedGstMotorCarExceptionEvidence(claims, records, topic, issue, concept, originalQuery));
       }
+      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, authority, originalQuery, concept);
+      if (momSalarySupport !== undefined) return momSalarySupport;
       const masDefinitionSupport = masCmsDefinitionSupport(claim.quote, issue, topics, originalQuery);
       if (isMasCmsDefinitionConcept(concept)) return masDefinitionSupport === true;
       const masRuleSupport = masCmsGeneralRuleSupport(claim.quote, issue, topics, originalQuery);
@@ -2905,8 +2909,6 @@ async function evaluateIssue(
       return textSupportsTopic(claim.quote, topic) && supportsIssueSubject(claim.quote, issue, topic, concepts, query);
     });
     const supportsConcept = concepts.some(concept => {
-      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, plan.authority, query, concept);
-      if (momSalarySupport !== undefined) return momSalarySupport;
       if (acraAnnualReturnDutyScope) {
         return isGenericAcraAnnualReturnDutyConcept(concept) &&
           supportsAcraAnnualReturnFilingRule(claim.quote);
@@ -2923,6 +2925,8 @@ async function evaluateIssue(
         return isGstMotorCarExceptionComponentQuote(record, claim.quote, 'THIRD_PARTY') ||
           isGstMotorCarExceptionComponentQuote(record, claim.quote, 'CONNECTED_PERSON');
       }
+      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, plan.authority, query, concept);
+      if (momSalarySupport !== undefined) return momSalarySupport;
       const masDefinitionSupport = masCmsDefinitionSupport(claim.quote, issue, evidenceTopics, query);
       if (isMasCmsDefinitionConcept(concept)) return masDefinitionSupport === true;
       const masRuleSupport = masCmsGeneralRuleSupport(claim.quote, issue, evidenceTopics, query);
