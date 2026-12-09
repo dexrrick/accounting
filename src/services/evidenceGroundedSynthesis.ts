@@ -668,6 +668,8 @@ function factsForInput(input: GroundedSynthesisInput, conversation: AdvisoryConv
   return facts;
 }
 
+const PLAN_GAP_ISSUE_ID = 'issue-plan';
+
 function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
   calculation?: VerifiedStandardGstCalculation;
   applicationConclusions?: IrasApplicationConclusion[];
@@ -687,8 +689,10 @@ function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
   for (const gap of workstreams?.gaps || []) {
     outputs.push({
       id: `gap-${outputs.length + 1}`,
-      kind: 'EVIDENCE_GAP', issueId: gap.issueId, authority: gap.authority, domain: gap.domain, subject: gap.subject,
-      text: `Verified evidence has not been established for ${gap.subject} under ${gap.authority}.`
+      kind: 'EVIDENCE_GAP', authority: gap.authority, domain: gap.domain, subject: gap.subject,
+      ...(gap.issueId !== PLAN_GAP_ISSUE_ID ? { issueId: gap.issueId } : {}),
+      text: gap.issueId === PLAN_GAP_ISSUE_ID ? gap.reason
+        : `Verified evidence has not been established for ${gap.subject} under ${gap.authority}.`
     });
   }
   if (derived.calculation) {
@@ -789,6 +793,10 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
     }
   }
   for (const gap of input.workstreams?.gaps || []) {
+    if (gap.issueId === PLAN_GAP_ISSUE_ID) {
+      add(`${gap.subject}: ${gap.reason}`);
+      continue;
+    }
     if (gap.code === 'MISSING_FACT') add(gap.reason, gap.issueId, undefined, 'FACT_REQUEST');
     add(`Verified evidence is still needed for ${gap.subject}.`, gap.issueId,
       `Evidence remains unresolved for ${gap.subject} under ${gap.authority}.`);
@@ -820,7 +828,7 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
       ...issues.filter(issue => (issue.applicationReason && normalizeGapKey(issue.applicationReason) === key) ||
       issue.gaps.some(gap => normalizeGapKey(gap.reason) === key))
         .map(issue => issue.issueId),
-      ...(input.workstreams?.gaps || []).filter(gap => normalizeGapKey(gap.reason) === key).map(gap => gap.issueId)
+      ...(input.workstreams?.gaps || []).filter(gap => gap.issueId !== PLAN_GAP_ISSUE_ID && normalizeGapKey(gap.reason) === key).map(gap => gap.issueId)
     ])];
   };
   const addContextualFact = (text: string, preferredIssueId?: string) => {
@@ -846,7 +854,7 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
 function gapDetailsForPrompt(gaps: PacketGap[]): string[] {
   return gaps.map(gap => gap.issueId
     ? `[Issue ${gap.issueId}] ${gap.promptText || gap.text}`
-    : `[Question-wide unresolved fact] ${gap.text}`);
+    : `[${gap.renderAs === 'FACT_REQUEST' ? 'Question-wide unresolved fact' : 'Question-wide evidence gap'}] ${gap.text}`);
 }
 
 function requestedIssues(input: GroundedSynthesisInput): RequestedIssue[] {
@@ -1003,7 +1011,7 @@ function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConver
     }
   }
   for (const gap of input.workstreams?.gaps || []) {
-    if (!gap.issueId || gap.code === 'MISSING_FACT') continue;
+    if (!gap.issueId || gap.issueId === PLAN_GAP_ISSUE_ID || gap.code === 'MISSING_FACT') continue;
     const current = issueEvidenceGaps.get(gap.issueId) || [];
     current.push(`${gap.stage}: ${gap.reason}`);
     issueEvidenceGaps.set(gap.issueId, current);
@@ -2193,7 +2201,7 @@ function packetIssueIds(packet: ReturnType<typeof buildPacket>): Set<string> {
     ...packet.passages.map(passage => passage.issueId),
     ...packet.trustedOutputs.flatMap(output => output.issueId ? [output.issueId] : []),
     ...packet.requestedIssues.map(issue => issue.id)
-  ]);
+  ].filter(id => id !== PLAN_GAP_ISSUE_ID));
 }
 
 function supportLabels(

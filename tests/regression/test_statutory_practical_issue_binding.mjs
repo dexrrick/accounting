@@ -159,8 +159,14 @@ assert.ok(masCompoundPlan.issues.some(issue => issue.mappedTopicIds.includes('ma
   'Separate exemption and LFMC issues retain their own requested topic mappings.');
 assert.notEqual(masCompoundPlan.issues.find(issue => issue.subject === masExemptionSubject)?.contextualTopicIds?.includes('mas-lfmc'), true);
 
+const fundExemptionPlan = reconcile(masExemptionQuery, [semanticIssue({
+  subject: masExemptionSubject, population: 'FUND', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'CHECK_ELIGIBILITY'
+})]);
+assert.ok(fundExemptionPlan.issues.find(issue => issue.subject === masExemptionSubject)?.mappedTopicIds.includes('mas-fund-management-exemptions'),
+  'The fund population can bind to the same reviewed exemption topic as a company.');
+
 for (const overrides of [
-  { population: 'FUND' }, { domain: 'IRAS_GST', authority: 'IRAS' }, { operation: 'FILING_REQUIREMENT' }
+  { population: 'INDIVIDUAL' }, { domain: 'IRAS_GST', authority: 'IRAS' }, { operation: 'FILING_REQUIREMENT' }
 ]) {
   const wrongMasScope = reconcile(masExemptionQuery, [semanticIssue({
     subject: masExemptionSubject, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'CHECK_ELIGIBILITY', ...overrides

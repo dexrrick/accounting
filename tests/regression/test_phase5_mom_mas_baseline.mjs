@@ -84,10 +84,28 @@ function licensingClaims(packet) {
   ];
 }
 
+const liveRecheck = JSON.parse(readFileSync(new URL(
+  '../../artifacts/phase5-gemini-recheck-20261209-pr51/batch-metrics.json', import.meta.url
+), 'utf8'));
+function replayLiveInterpretation(testCase, caseId) {
+  const { semanticV2, outputPreference } = liveRecheck.cases.find(row => row.id === caseId);
+  const original = interpretation(testCase);
+  return {
+    ...testCase, outputPreference, subject: semanticV2.issues[0].subject,
+    interpretation: {
+      ...original, ...semanticV2,
+      issues: semanticV2.issues.map((issue, index) => ({ ...original.issues[index], ...issue }))
+    }
+  };
+}
+const liveMom = replayLiveInterpretation(mom, '3c');
+const liveMas = replayLiveInterpretation(mas, '3e');
+
 const originalFetch = globalThis.fetch;
-for (const testCase of [mom, mas]) {
+for (const testCase of [mom, mas, liveMom, liveMas]) {
+  const isMom = testCase.authority === 'MOM';
   defaultSourceCache.clear();
-  const sourceHtml = testCase === mom
+  const sourceHtml = isMom
     ? readFileSync(new URL(`../fixtures/statutoryCoverageSources/${mom.sourceFixture}`, import.meta.url), 'utf8')
     : undefined;
   let workstreams;
@@ -115,15 +133,16 @@ for (const testCase of [mom, mas]) {
           stages.push('grounded_synthesis');
           const packet = JSON.parse(user);
           assert.equal(packet.query, testCase.query);
-          return reply({ claims: (testCase === mom ? salaryClaims : licensingClaims)(packet) });
+          if (testCase === liveMom) assert.doesNotMatch(user, /issue-plan/, 'framing must not create a synthetic issue in the packet');
+          return reply({ claims: (isMom ? salaryClaims : licensingClaims)(packet) });
         }
         if (user.includes('Interpret this question:')) {
           stages.push('question_understanding');
-          return reply(interpretation(testCase));
+          return reply(testCase.interpretation || interpretation(testCase));
         }
         throw new Error(`Unexpected offline provider request ${system.slice(0, 150)}`);
       }
-      if (testCase === mas) throw new Error(`MAS should use the reviewed local source, unexpected fetch: ${url}`);
+      if (!isMom) throw new Error(`MAS should use the reviewed local source, unexpected fetch: ${url}`);
       if (url === mom.sourceUrl) {
         return new Response(`<!doctype html><html><head><title>${mom.pageTitle} | Ministry of Manpower</title></head><body><main><h1>${mom.pageTitle}</h1>${sourceHtml}</main></body></html>`,
           { headers: { 'Content-Type': 'text/html' } });
@@ -135,24 +154,37 @@ for (const testCase of [mom, mas]) {
     }
   };
   try {
-    const result = await processAccountingQuery(testCase.query, null, 'SFRS_I', provider, 'gemini-3.5-flash-lite', [], undefined, {
+    const result = await processAccountingQuery(testCase.query, null, 'SFRS_I', provider, 'gemini-3.5-flash-lite', [], testCase.outputPreference, {
       onAuthorityWorkstreams: value => { workstreams = value; }
     });
     if (mockError) throw mockError;
     assert.deepEqual(stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
     assert.equal(result.answerPath, 'AI_GROUNDED_SYNTHESIS');
     assert.deepEqual(workstreams.issuePlan.issues.map(issue => [issue.subject, issue.status, issue.mappedTopicIds]),
-      [[testCase.subject, 'MAPPED', [testCase === mom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]]);
+      [[testCase.subject, 'MAPPED', [isMom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]]);
+    if (testCase === liveMom) {
+      assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT' || gap.issueId === 'issue-plan'),
+        JSON.stringify(workstreams.gaps));
+    }
+    if (testCase === liveMas) {
+      assert.equal(workstreams.issuePlan.issues[0].evidenceRequirement, 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS');
+      const issue = workstreams.workstreams[0].issues[0];
+      assert.equal(issue.evidenceStatus, 'VERIFIED');
+      assert.equal(issue.applicationStatus, 'UNRESOLVED');
+      assert.ok(issue.sources.some(source => source.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id &&
+        source.provenance === 'LOCAL_STATIC'));
+      assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT'), JSON.stringify(workstreams.gaps));
+    }
     assert.ok(result.scenarioState.officialAnswerLinks.some(link => link.url === testCase.sourceUrl));
     for (const field of ['directGroups', 'committedDirectGroups', 'projectedGroups']) {
       assert.equal(result.scenarioState[field]?.length || 0, 0);
     }
     const verification = result.synthesisVerification;
-    if (testCase === mom) {
+    if (isMom) {
       assert.deepEqual(verification.admittedClaimIds, ['c1', 'c2', 'c3']);
       assert.deepEqual(verification.withheldClaimIds, ['swapped-ordinary', 'swapped-overtime']);
       assert.deepEqual(verifierPacket.claims.map(claim => claim.claimId), ['c1', 'c2', 'c3']);
-      assert.ok(verification.claims.filter(claim => ['c1', 'c2'].includes(claim.claimId)).every(claim =>
+      assert.ok(verification.claims.filter(claim => ['c1', 'c2', 'c3'].includes(claim.claimId)).every(claim =>
         claim.admittedPassageIds.length > 0 && claim.semanticSupport === 'SUPPORTED'));
       assert.match(result.messageText, /Ordinary salary must be paid within 7 days/i);
       assert.match(result.messageText, /Overtime pay must be paid within 14 days/i);

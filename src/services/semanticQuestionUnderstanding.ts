@@ -8,6 +8,7 @@ import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion } f
 import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261027b';
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
+import { MAS_EXEMPTION_TERM, MAS_LICENSING_TERM, isMasFundManagementLicensingExemptionQuestion } from '../retrieval/momAcraMasCoverageRules';
 import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from './acraAnnualReturnApplication';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
@@ -535,7 +536,7 @@ const GST_FILING_SUBJECT_WORDS = new Set([
 ]);
 
 const MAS_CLASS_EXEMPTION_SUBJECT_WORDS = new Set([
-  'conditional', 'class', 'classes', 'exemption', 'exemptions', 'exempt', 'from', 'fund', 'funds', 'management',
+  'mas', 'conditional', 'class', 'classes', 'exemption', 'exemptions', 'exempt', 'exempted', 'from', 'fund', 'funds', 'management',
   'licensing', 'licence', 'licences', 'license', 'licenses', 'manager', 'managers', 'requirement', 'requirements',
   'rule', 'rules', 'and', 'or', 'a', 'an', 'the', 'for', 'of', 'to', 'under'
 ]);
@@ -565,16 +566,22 @@ function hasBoundedGstFilingSubject(subject: string): boolean {
 
 function hasBoundedMasClassExemptionSubject(subject: string): boolean {
   const words = normalizedSubjectWords(subject);
-  const classExemption = hasOnlyBoundedSubjectWords(subject, MAS_CLASS_EXEMPTION_SUBJECT_WORDS) && words.includes('class') &&
-    words.some(word => word === 'exemption' || word === 'exemptions') && words.includes('fund') &&
-    words.includes('management') && words.some(word => ['licensing', 'licence', 'license'].includes(word));
+  const combinedLicensingAndExemption = hasOnlyBoundedSubjectWords(subject, MAS_CLASS_EXEMPTION_SUBJECT_WORDS) &&
+    MAS_LICENSING_TERM.test(subject) && MAS_EXEMPTION_TERM.test(subject);
   const relatedCorporationExemptionWords = new Set([
     'whether', 'related', 'corporation', 'fund', 'management', 'is', 'automatically', 'exempt'
   ]);
   const relatedCorporationExemption = hasOnlyBoundedSubjectWords(subject, relatedCorporationExemptionWords) &&
     words.includes('related') && words.includes('corporation') && words.includes('management') &&
     words.includes('automatically') && words.includes('exempt');
-  return classExemption || relatedCorporationExemption;
+  return combinedLicensingAndExemption || relatedCorporationExemption;
+}
+
+/** A licensing or exemption concept can use the joint topic's local evidence. */
+export function isBoundedMasFundManagementExemptionConcept(label: string): boolean {
+  const subject = label.replace(/\bregulatory\b/gi, '').trim();
+  return hasOnlyBoundedSubjectWords(subject, MAS_CLASS_EXEMPTION_SUBJECT_WORDS) &&
+    (MAS_LICENSING_TERM.test(subject) || MAS_EXEMPTION_TERM.test(subject));
 }
 
 function hasBoundedGstFilingTopicBinding(
@@ -604,13 +611,12 @@ function hasBoundedMasClassExemptionTopicBinding(
   governingAuthorities: SemanticAuthority[],
   independentlyRecognizedTopicIds: ReadonlySet<string>
 ): boolean {
-  return domain === 'MAS_FUNDS' && population === 'COMPANY' &&
+  return domain === 'MAS_FUNDS' && ['COMPANY', 'FUND'].includes(population) &&
     ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY'].includes(operation) &&
     governingAuthorities.length === 1 && governingAuthorities[0] === 'MAS' &&
     independentlyRecognizedTopicIds.has('mas-fund-management-exemptions') &&
     hasBoundedMasClassExemptionSubject(subject) &&
-    (/\bclass\s+exemptions?\b/i.test(query) && /\bfund\s+management\b/i.test(query) &&
-      /\blicen[cs](?:e|ing)\b/i.test(query) ||
+    (isMasFundManagementLicensingExemptionQuestion(query) ||
       /\bfund manager\b/i.test(query) && /\bwithout\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e\b/i.test(query) ||
       /\bclass exempt\b/i.test(query) && /\bfund management activities\b/i.test(query) ||
       /\bmanag\w*\s+money\b[^.!?]{0,100}\brelated corporation\b[^.!?]{0,100}\bautomatically exempt\b/i.test(query));
@@ -1576,6 +1582,13 @@ function queryClauseSpans(query: string): QueryClauseSpan[] {
   return clauses;
 }
 
+const PRACTICAL_STEPS_LABEL = /^practical (?:(?:payroll|next) )?steps$/;
+
+function isPracticalStepsFollowOn(clause: string): boolean {
+  return /^(?:please )?(?:explain|describe|outline|list|include|provide|give|what are) (?:the )?practical (?:(?:payroll|next) )?steps(?: and cite (?:the )?(?:relevant )?official (?:guidance|sources?))?$/
+    .test(normalizeSemanticAnchorText(clause));
+}
+
 function isBoundedSemanticIssueFollowOn(clause: string): boolean {
   return /^(?:please\s+)?(?:explain|describe|outline|summari[sz]e)\b/i.test(clause) &&
       /\b(?:general|rules?|eligib\w*|conditions?|criteria|limits?|caps?|requirements?|guidance)\b/i.test(clause) ||
@@ -1614,7 +1627,7 @@ function semanticIssueFollowOnCanAttach(
       /^(?:when|what|which|how|who|is|are|does|do|can|could|may|might|will|would|should)\b/i.test(next) &&
       /\band\b/i.test(bridge);
   })();
-  return isBoundedSemanticIssueFollowOn(next) || continuesIssueQuestion;
+  return isBoundedSemanticIssueFollowOn(next) || isPracticalStepsFollowOn(next) || continuesIssueQuestion;
 }
 
 function semanticIssueClauseWithFollowOns(query: string, clauses: string[], baseIndex: number, subject?: string): string {
@@ -2086,6 +2099,44 @@ function separateExplicitConceptExplanation(label: string, query: string): boole
   return undefined;
 }
 
+/** Only an adjacent framing clause can inherit one mapped advisory issue. */
+function practicalStepsFollowOnForIssue(query: string, issue: SemanticQuestionIssue): string | undefined {
+  if (issue.operation !== 'EXPLAIN_RULE' || ['ACCOUNTING', 'UNKNOWN'].includes(issue.domain)) return undefined;
+  const clauses = queryClauses(query);
+  return clauses.find((clause, index) => index > 0 && isPracticalStepsFollowOn(clause) &&
+    semanticConceptMatchesIssueClause(issue.subject, clauses[index - 1], issue.subject) &&
+    semanticIssueFollowOnCanAttach(query, clauses, index - 1, index, issue.subject));
+}
+
+function semanticLabelIsPracticalStepsFraming(
+  label: string,
+  query: string,
+  semantic: SemanticQuestionInterpretation | undefined
+): boolean {
+  if (!PRACTICAL_STEPS_LABEL.test(normalizeSemanticAnchorText(label)) || !semantic?.issues?.length) return false;
+  const scopedQuery = removeNegatedJournalDirectives(query);
+  const owners = semantic.issues.filter(issue =>
+    semanticIssueIsCompatibleWithRoot(issue, query, semantic) && practicalStepsFollowOnForIssue(scopedQuery, issue) &&
+    independentlyMappedIssueTopicIds(query, issue, semantic.issues!.length).length > 0);
+  return owners.length === 1;
+}
+
+function isMomSalaryDeadlineIssue(issue: SemanticQuestionIssue): boolean {
+  return issue.domain === 'MOM_EMPLOYMENT' && issue.population === 'EMPLOYEE' && issue.operation === 'EXPLAIN_RULE' &&
+    issue.governingAuthorities.length === 1 && issue.governingAuthorities[0] === 'MOM' &&
+    isMomSalaryPeriodPaymentQuestion(issue.subject);
+}
+
+/** A stated coverage premise is relevant to deadlines but asks for no separate Part IV rule. */
+function momSalaryOvertimeCoveragePremise(query: string): string | undefined {
+  const clauses = queryClauses(removeNegatedJournalDirectives(query));
+  const premise = clauses.find(clause =>
+    /\b(?:is|are) covered (?:by|under)\b[^.!?;]*\bovertime provisions\b/i.test(clause) &&
+    !/^(?:what|which|who|when|why|how|is|are|do|does|can|could|would|should|whether)\b/i.test(clause));
+  return premise && isMomSalaryPeriodPaymentQuestion(clauses.filter(clause => clause !== premise).join('. '))
+    ? premise : undefined;
+}
+
 function semanticLabelIsOnlyPayrollContext(
   label: string,
   query: string,
@@ -2093,6 +2144,13 @@ function semanticLabelIsOnlyPayrollContext(
 ): boolean {
   const normalizedLabel = normalizeSemanticAnchorText(label);
   if (!semantic?.issues?.length) return false;
+  if (semantic.issues.length === 1 && isMomSalaryDeadlineIssue(semantic.issues[0])) {
+    if (/^(?:(?:employment act|part iv) )?overtime provisions$/.test(normalizedLabel) &&
+        momSalaryOvertimeCoveragePremise(query)) return true;
+    // This label restates the mapped payment-deadline topic rather than
+    // requesting an additional proposition from the official source.
+    if (/^payment deadlines?$/.test(normalizedLabel) && isMomSalaryPeriodPaymentQuestion(query)) return true;
+  }
   const isMomCoverageDescriptor = ['working hours', 'overtime', 'working hours and overtime'].includes(normalizedLabel);
   const momCoverageOwners = isMomCoverageDescriptor ? semantic.issues.filter(issue =>
     issue.domain === 'MOM_EMPLOYMENT' && issue.population === 'EMPLOYEE' &&
@@ -2759,7 +2817,8 @@ function canonicalRequestedConcepts(query: string, semantic?: SemanticQuestionIn
       /\b(?:gst|goods\s+and\s+services\s+tax)[-\s]+registered\s+company\b/i.test(query) &&
       !/\b(?:gst\s+registration|register(?:ed)?\s+for\s+gst)\b[^.!?]{0,80}\b(?:requirements?|rules?|obligations?|how|what|when|must|should)\b/i.test(query);
     if (gstRegistrationIsStatusContext) continue;
-    if (semanticLabelIsOnlyPayrollContext(label, query, semantic)) continue;
+    if (semanticLabelIsPracticalStepsFraming(label, query, semantic) ||
+        semanticLabelIsOnlyPayrollContext(label, query, semantic)) continue;
     const ownerScope = semanticOwnerScopeForConceptLabel(label, query, semantic);
     const ownerDomain = ownerScope ? toRegistryDomain(ownerScope.domain, ownerScope.population) : undefined;
     const mappedTopics = ownerScope && ownerDomain
@@ -4012,6 +4071,27 @@ function canBindAcraApplicationInputResiduals(
     fragments.every(fragment => isBoundedAcraCompanyFactsFragment(fragment) || isBoundedAcraFyeAndOutputFragment(fragment));
 }
 
+/** Verify that every unparsed fragment belongs to a scoped premise or output request. */
+function canBindAdvisoryFramingResiduals(
+  query: string,
+  issues: ReconciledSemanticQuestionIssue[],
+  fragments: string[]
+): boolean {
+  if (issues.length !== 1 || issues[0].status !== 'MAPPED') return false;
+  const issue = issues[0];
+  const framing = practicalStepsFollowOnForIssue(removeNegatedJournalDirectives(query), issue);
+  const coveragePremise = isMomSalaryDeadlineIssue(issue) ? momSalaryOvertimeCoveragePremise(query) : undefined;
+  const supportedClauses = [framing, coveragePremise].flatMap(clause =>
+    clause ? [' ' + normalizeSemanticAnchorText(clause) + ' '] : []);
+  const scopedMasAdvisory = issue.mappedTopicIds.includes('mas-fund-management-exemptions') &&
+    isMasFundManagementLicensingExemptionQuestion(query);
+  return fragments.every(fragment => {
+    const normalized = normalizeSemanticAnchorText(fragment);
+    return normalized.length > 0 && (supportedClauses.some(clause => clause.includes(' ' + normalized + ' ')) ||
+      scopedMasAdvisory && /^(?:i|we) only (?:need|want) (?:advice|advisory guidance)$/.test(normalized));
+  });
+}
+
 function reconcileSemanticIssuePlan(
   query: string,
   classification: QuestionClassificationResult,
@@ -4116,7 +4196,9 @@ function reconcileSemanticIssuePlan(
     }
     const issuesWithRequestedStatutoryParts = appendRequestedStatutoryIssues(query, issues, addId);
     const hasUnmappedResidual = Boolean(routingOwnershipFailure) ||
-      inventory.hasUnparsedText && !canBindAcraApplicationInputResiduals(query, issues, inventory) || inventory.topics.length === 0 ||
+      inventory.hasUnparsedText && !canBindAcraApplicationInputResiduals(query, issues, inventory) &&
+        !canBindAdvisoryFramingResiduals(query, issues, inventory.unresolvedFragments) ||
+      inventory.topics.length === 0 ||
       issues.some(issue => issue.status === 'UNRESOLVED');
     return {
       source: 'SEMANTIC_ISSUES',
