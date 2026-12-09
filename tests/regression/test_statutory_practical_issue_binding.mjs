@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
+import { supportMomAcraMasCoverageRule } from '../../src/retrieval/momAcraMasCoverageRules.ts';
+import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from '../../src/standards/masReviewedFundManagementGuidance.ts';
 import {
   reconcileQuestionUnderstanding,
   validateSemanticQuestionInterpretation
@@ -174,12 +176,33 @@ for (const overrides of [
   assert.equal(wrongMasScope.issues.find(issue => issue.subject === masExemptionSubject)?.mappedTopicIds.includes('mas-fund-management-exemptions'), false,
     `The class-exemption binding rejects mismatched scope ${JSON.stringify(overrides)}.`);
 }
-const unrelatedMasSubject = reconcile(masExemptionQuery, [semanticIssue({
-  subject: 'Conditional class exemptions and AML reporting requirements', population: 'COMPANY',
-  domain: 'MAS_FUNDS', authority: 'MAS', operation: 'CHECK_ELIGIBILITY'
-})]);
-assert.equal(unrelatedMasSubject.issues.some(issue => issue.subject.includes('AML') && issue.mappedTopicIds.includes('mas-fund-management-exemptions')), false,
-  'The MAS binding rejects mixed exemption and unrelated reporting subjects.');
+for (const regime of ['AML/CFT', 'outsourcing', 'regulatory reporting', 'QDC', 'VCFM', 'IRAS']) {
+  const subject = 'Conditional class exemptions and ' + regime;
+  const unrelatedMasSubject = reconcile(masExemptionQuery, [semanticIssue({
+    subject, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'DETERMINE_TREATMENT'
+  })]);
+  assert.ok(!unrelatedMasSubject.issues.find(issue => issue.subject === subject)?.mappedTopicIds.includes('mas-fund-management-exemptions'),
+    'The MAS binding rejects a mixed subject covering ' + regime);
+}
+
+const jointMasQuery = 'What MAS licensing requirements apply to fund management, and what fund management exemptions apply? What facts would you need to assess our position?';
+const splitMasSubjects = ['Fund management licensing requirement', 'Eligibility for a regulatory exemption'];
+const splitMasPlan = reconcile(jointMasQuery, splitMasSubjects.map(subject => semanticIssue({
+  subject, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'EXPLAIN_RULE'
+})));
+for (const subject of splitMasSubjects) {
+  const issue = splitMasPlan.issues.find(item => item.subject === subject);
+  assert.deepEqual(issue?.mappedTopicIds, ['mas-fund-management-exemptions']);
+  assert.equal(issue.evidenceRequirement, 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS');
+  const proof = {
+    authority: 'MAS', topicId: 'mas-fund-management-exemptions', subject,
+    query: jointMasQuery, sourceText: MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.sourceText
+  };
+  assert.equal(supportMomAcraMasCoverageRule(proof), true);
+  for (const caseReference of ['my company', 'our company']) {
+    assert.equal(supportMomAcraMasCoverageRule({ ...proof, query: jointMasQuery.replace('our position', caseReference) }), false);
+  }
+}
 
 const cpfDueQuery = 'When must employers pay the CPF contributions for a month?';
 const cpfDueSubject = 'CPF contribution legal due date and late-payment enforcement cut-off';

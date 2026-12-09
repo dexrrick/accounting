@@ -10,6 +10,12 @@ export const MAS_LICENSING_TERM = /\blicen[cs](?:es?|ing)\b/i;
 export const MAS_EXEMPTION_TERM = /\bexempt(?:ed|ions?)?\b/i;
 export const MAS_FUND_SCOPE_TERM = /\bfunds?\b/i;
 
+/** Keep the licensing/exemption rule separate from other regulatory regimes. */
+export function isBoundedMasFundManagementExemptionConcept(label: string): boolean {
+  const otherRegime = /\b(?:vcfm|venture[ -]+capital|aml|cft|anti[ -]+money[ -]+laundering|outsourcing|(?:regulatory|financial)[ -]+reporting|returns?|declarations?|misconduct|forms?|branch[ -]+approval|cessation|qdc|quarterly[ -]+fund[ -]+data|notices?|guidelines?|acra|iras|cpf|mom|sso|ifrs|sfrs)\b/i;
+  return (MAS_LICENSING_TERM.test(label) || MAS_EXEMPTION_TERM.test(label)) && !otherRegime.test(label);
+}
+
 /** Identifies the joint licensing/exemption question for a fund-management activity. */
 export function isMasFundManagementLicensingExemptionQuestion(query: string): boolean {
   return /\b(?:fund management|manag(?:e|es|ing)\b[^.!?;]{0,90}\b(?:portfolios?|funds?))\b/i.test(query) &&

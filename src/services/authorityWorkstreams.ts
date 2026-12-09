@@ -49,7 +49,8 @@ import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDu
 import { supportIrasAcraPracticalRuleSource } from '../retrieval/irasAcraPracticalRules';
 import { isIrasCpfQualitativeRateFactorRequest, selectIrasCpfCoverageQuotes, supportIrasCpfCoverageRule } from '../retrieval/irasCpfCoverageRules';
 import {
-  isMasFundManagementLicensingExemptionQuestion, MAS_EXEMPTION_TERM, MAS_LICENSING_TERM,
+  isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion,
+  MAS_EXEMPTION_TERM, MAS_LICENSING_TERM,
   selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule
 } from '../retrieval/momAcraMasCoverageRules';
 import { hasPracticalExpansionContradiction, selectPracticalExpansionQuotes, supportPracticalExpansionRule } from '../retrieval/practicalStatutoryExpansion';
@@ -61,6 +62,7 @@ import {
   supportMomSalaryPaymentIssue,
   selectMomSalaryPaymentRuleQuote
 } from '../retrieval/momSalaryPaymentRule';
+import { isMomSalaryPeriodPaymentQuestion, supportMomSalaryPeriodDeadlineConcept } from '../retrieval/acraMomKnowledge20261027b';
 import {
   isAcraAnnualReturnDeadlineIssue,
   isAcraAnnualReturnDeadlineQuestion,
@@ -96,7 +98,6 @@ import {
   hasBoundedGstInputTaxRecoveryAnchors,
   getRequestedQuestionConcepts,
   getSemanticQueryClauses,
-  isBoundedMasFundManagementExemptionConcept,
   type ReconciledSemanticQuestionIssue,
   type SemanticAuthority,
   type SemanticIssueReconciliation,
@@ -709,7 +710,8 @@ function genericIrasRestrictionFollowsIssueLocally(
 function topiclessSemanticConceptCouldBelongToIssue(
   concept: RequestedQuestionConcept,
   issue: ReconciledSemanticQuestionIssue,
-  query: string
+  query: string,
+  candidateIssues: ReconciledSemanticQuestionIssue[]
 ): boolean {
   if (!concept.role || concept.role === 'CONTEXT_ONLY' || issue.unresolvedReason === 'UNASSIGNED_QUERY_TOPIC') return false;
   const issueAuthorities = issue.governingAuthorities.filter(authority =>
@@ -746,8 +748,14 @@ function topiclessSemanticConceptCouldBelongToIssue(
       hasIndependentSsoPublisherRequest(query)) return false;
   if (authority === 'MAS' && issue.status === 'MAPPED' && issue.governingAuthorities.length === 1 &&
       issue.mappedTopicIds.includes('mas-fund-management-exemptions') &&
-      isMasFundManagementLicensingExemptionQuestion(query) &&
-      [concept.label, ...concept.terms].every(isBoundedMasFundManagementExemptionConcept)) return true;
+      isMasFundManagementLicensingExemptionQuestion(query)) {
+    if (![concept.label, ...concept.terms].every(isBoundedMasFundManagementExemptionConcept)) return false;
+    const exemptionSubject = MAS_EXEMPTION_TERM.test(issue.subject);
+    if (MAS_EXEMPTION_TERM.test(conceptText)) return exemptionSubject;
+    if (!MAS_LICENSING_TERM.test(issue.subject)) return false;
+    return !exemptionSubject || !candidateIssues.some(candidate => candidate.id !== issue.id &&
+      candidate.status === 'MAPPED' && candidate.mappedTopicIds.includes('mas-fund-management-exemptions'));
+  }
   const conceptAnchors = semanticOwnerAnchors(conceptText);
   // Support the standard acronym only when it is an alias of the full CMS
   // identity in this concept; authority/domain still come from the issue.
@@ -811,7 +819,7 @@ function topiclessSemanticConceptOwner(
   query: string,
   candidateIssues: ReconciledSemanticQuestionIssue[]
 ): ReconciledSemanticQuestionIssue | undefined {
-  const plausibleOwners = candidateIssues.filter(issue => topiclessSemanticConceptCouldBelongToIssue(concept, issue, query));
+  const plausibleOwners = candidateIssues.filter(issue => topiclessSemanticConceptCouldBelongToIssue(concept, issue, query, candidateIssues));
   if (plausibleOwners.length !== 1 || plausibleOwners[0].status !== 'MAPPED') return undefined;
   return plausibleOwners[0];
 }
@@ -862,7 +870,7 @@ function requestedConceptsForIssue(
     if (authority === 'ACRA' && concept.role && concept.role !== 'CONTEXT_ONLY' &&
         isGenericAcraAnnualReturnDutyConcept(concept)) {
       const plausibleOwners = acraCandidateIssues.filter(candidate =>
-        topiclessSemanticConceptCouldBelongToIssue(concept, candidate, query));
+        topiclessSemanticConceptCouldBelongToIssue(concept, candidate, query, acraCandidateIssues));
       return topicSet.has('acra_annual-returns') && isAcraAnnualReturnFilingDutyIssue(query, 'ACRA', issue, getCoverageTopicsByIds(topicIds)) && plausibleOwners.length === 1 && plausibleOwners[0].id === issue.id;
     }
     if (authority !== 'IRAS' && concept.role && concept.role !== 'CONTEXT_ONLY') {
@@ -1192,9 +1200,10 @@ function defaultOfficialStatutoryProvider(
           } : {}),
           referenceDate,
           authorityLevelDiscovery: true,
-          allowTransientAuthorityIssueDiscovery: issueMatchesValidatedSemanticUnderstanding(
-            request.issue, understanding, request.originalQuery
-          ),
+          allowTransientAuthorityIssueDiscovery: !(authority === 'MOM' &&
+            request.retrievalIntent.topicIds.includes('mom-salary-payment') &&
+            isMomSalaryPeriodPaymentQuestion(request.originalQuery)) &&
+            issueMatchesValidatedSemanticUnderstanding(request.issue, understanding, request.originalQuery),
           localEvidenceAdequate: false,
           evidenceScope: scope,
           // Injected first-party transports stay under the same shared allowlist.
@@ -1648,6 +1657,7 @@ function practicalRuleIssueTextSupport(
         ['cpf-ordinary-wages', 'cpf-additional-wages', 'cpf-bonus-backpay'].includes(topic.id) && expansionSupport === true);
     const allowedOperations = expansionSupport === true || topicAuthority === 'ACRA' || topicAuthority === 'MAS'
       ? ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT',
+          ...(topic.id === 'mas-fund-management-exemptions' ? ['DETERMINE_TREATMENT'] : []),
           ...(topicAuthority === 'CPF' && supportStatutoryKnowledgeRule(coverageRequest) === true ? ['CALCULATE'] : [])]
       : ['EXPLAIN_RULE', 'FILING_REQUIREMENT'];
     const hasSpecificMOMPopulationRequest = /\b(?:my|our|this|that|a specific|named)\s+(?:employee|worker|person|annual leave|leave entitlement|leave balance)\b/i
@@ -1675,14 +1685,19 @@ function practicalRuleIssueTextSupport(
         concept.semanticPopulation !== undefined && concept.semanticPopulation !== issue.population ||
         concept.semanticAuthorities !== undefined &&
           (concept.semanticAuthorities.length !== 1 || concept.semanticAuthorities[0] !== topicAuthority))) return false;
-    const licensingConcept = concept && [concept.label, ...concept.terms].some(term =>
-      MAS_LICENSING_TERM.test(term) && !MAS_EXEMPTION_TERM.test(term));
-    // The joint fund-management issue can cite the ordinary licence duty
-    // separately from the complete, qualified class-exemption passage.
     if (record?.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id && record.provenance === 'LOCAL_STATIC' &&
-        topic.id === 'mas-fund-management-exemptions' && issue.operation === 'EXPLAIN_RULE' &&
-        MAS_LICENSING_TERM.test(issue.subject) && MAS_EXEMPTION_TERM.test(issue.subject) &&
-        supportsMasFundManagementLicenceDuty(text) && (!concept || licensingConcept)) return true;
+        topic.id === 'mas-fund-management-exemptions' &&
+        ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT'].includes(issue.operation) &&
+        isMasFundManagementLicensingExemptionQuestion(query)) {
+      const licensingSubject = MAS_LICENSING_TERM.test(issue.subject);
+      const conceptText = concept ? [concept.label, ...concept.terms].join(' ') : '';
+      const licensingConcept = MAS_LICENSING_TERM.test(conceptText) && !MAS_EXEMPTION_TERM.test(conceptText);
+      if (licensingSubject && supportsMasFundManagementLicenceDuty(text) && (!concept || licensingConcept) &&
+          supportMomAcraMasCoverageRule({ ...coverageRequest, sourceText: record.sourceText }) === true) return true;
+      // A licensing-only issue needs the licence-duty proof, and a licensing
+      // concept cannot be satisfied by the separate conditional exemption.
+      if (licensingConcept || licensingSubject && !MAS_EXEMPTION_TERM.test(issue.subject)) return false;
+    }
     if (coverageSupport !== true) return false;
     if (concept) {
       const conceptRequest = { ...coverageRequest, subject: [concept.label, ...concept.terms].join(' ') };
@@ -1770,8 +1785,11 @@ function momSalaryPaymentConceptSupport(
   concept: RequestedQuestionConcept
 ): boolean | undefined {
   if (authority !== 'MOM' || issue.domain !== 'MOM_EMPLOYMENT' || issue.operation !== 'EXPLAIN_RULE' ||
-      !issue.mappedTopicIds.includes('mom-salary-payment') || /\bovertime\b/i.test(query)) return undefined;
-  const sourceSupport = supportMomSalaryPaymentConcept(query, issue.subject, concept.label, concept.terms, text);
+      !issue.mappedTopicIds.includes('mom-salary-payment')) return undefined;
+  const sourceSupport = isMomSalaryPeriodPaymentQuestion(query)
+    ? supportMomSalaryPeriodDeadlineConcept(text, concept.label)
+    : /\bovertime\b/i.test(query) ? undefined
+      : supportMomSalaryPaymentConcept(query, issue.subject, concept.label, concept.terms, text);
   if (sourceSupport === undefined) return undefined;
   if (issue.status !== 'MAPPED' || issue.governingAuthorities.length !== 1 || issue.governingAuthorities[0] !== 'MOM') return false;
   return sourceSupport;
@@ -2413,6 +2431,8 @@ function issueClaimCoverage(
   for (const concept of concepts) {
     const conceptClaim = claims.some(claim => {
       if (!passesBoundedStatutoryAdvisorySupport(claim.quote, authority, issue, topics, originalQuery)) return false;
+      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, authority, originalQuery, concept);
+      if (momSalarySupport !== undefined) return momSalarySupport;
       const record = recordById.get(claim.recordId);
       if (record) {
         for (const topic of topics) {
@@ -2435,8 +2455,6 @@ function issueClaimCoverage(
         return topics.some(topic => ['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id) &&
           hasCompleteVerifiedGstMotorCarExceptionEvidence(claims, records, topic, issue, concept, originalQuery));
       }
-      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, authority, originalQuery, concept);
-      if (momSalarySupport !== undefined) return momSalarySupport;
       const masDefinitionSupport = masCmsDefinitionSupport(claim.quote, issue, topics, originalQuery);
       if (isMasCmsDefinitionConcept(concept)) return masDefinitionSupport === true;
       const masRuleSupport = masCmsGeneralRuleSupport(claim.quote, issue, topics, originalQuery);
@@ -2887,6 +2905,8 @@ async function evaluateIssue(
       return textSupportsTopic(claim.quote, topic) && supportsIssueSubject(claim.quote, issue, topic, concepts, query);
     });
     const supportsConcept = concepts.some(concept => {
+      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, plan.authority, query, concept);
+      if (momSalarySupport !== undefined) return momSalarySupport;
       if (acraAnnualReturnDutyScope) {
         return isGenericAcraAnnualReturnDutyConcept(concept) &&
           supportsAcraAnnualReturnFilingRule(claim.quote);
@@ -2903,8 +2923,6 @@ async function evaluateIssue(
         return isGstMotorCarExceptionComponentQuote(record, claim.quote, 'THIRD_PARTY') ||
           isGstMotorCarExceptionComponentQuote(record, claim.quote, 'CONNECTED_PERSON');
       }
-      const momSalarySupport = momSalaryPaymentConceptSupport(claim.quote, issue, plan.authority, query, concept);
-      if (momSalarySupport !== undefined) return momSalarySupport;
       const masDefinitionSupport = masCmsDefinitionSupport(claim.quote, issue, evidenceTopics, query);
       if (isMasCmsDefinitionConcept(concept)) return masDefinitionSupport === true;
       const masRuleSupport = masCmsGeneralRuleSupport(claim.quote, issue, evidenceTopics, query);
