@@ -583,7 +583,8 @@ function hasBoundedMasClassExemptionTopicBinding(
   population: SemanticPopulation,
   operation: SemanticQuestionOperation,
   governingAuthorities: SemanticAuthority[],
-  independentlyRecognizedTopicIds: ReadonlySet<string>
+  independentlyRecognizedTopicIds: ReadonlySet<string>,
+  subjectTopicIds: string[]
 ): boolean {
   return domain === 'MAS_FUNDS' && ['COMPANY', 'FUND'].includes(population) &&
     ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT'].includes(operation) &&
@@ -593,6 +594,7 @@ function hasBoundedMasClassExemptionTopicBinding(
     (isMasFundManagementLicensingExemptionQuestion(query) &&
       (MAS_EXEMPTION_TERM.test(subject) || !hasSeparateMasLfmcLicensingAsk(query, true)) ||
       MAS_EXEMPTION_TERM.test(subject) && (
+        subjectTopicIds.includes('mas-fund-management-exemptions') && MAS_EXEMPTION_TERM.test(query) ||
         /\bfund manager\b/i.test(query) && /\bwithout\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e\b/i.test(query) ||
         /\bclass exempt\b/i.test(query) && /\bfund management activities\b/i.test(query) ||
         /\bmanag\w*\s+money\b[^.!?]{0,100}\brelated corporation\b[^.!?]{0,100}\bautomatically exempt\b/i.test(query)));
@@ -669,7 +671,7 @@ function resolveIssueTopicIds(
     query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
   );
   const bindRecognizedMasClassExemptionTopic = hasBoundedMasClassExemptionTopicBinding(
-    query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
+    query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds, subjectTopicIds
   );
   const bindRecognizedCpfDueDateTopic = hasBoundedCpfDueDateIssue(
     query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds

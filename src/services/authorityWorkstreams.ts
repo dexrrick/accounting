@@ -1176,8 +1176,9 @@ function defaultOfficialStatutoryProvider(
       ) && (!requireAcraDeadlineEvidence || localAdmission.admitted.some(record =>
         supportsAcraAnnualReturnDeadlineEvidence(record.sourceText)
       )) && request.retrievalIntent.requestedConcepts.every(concept =>
-        localAdmission.admitted.some(record => [concept.label, ...concept.terms]
-          .some(term => term.trim() && textSupportsPhrase(record.sourceText, term)) ||
+        localAdmission.admitted.some(record =>
+          record.id !== MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id && [concept.label, ...concept.terms]
+            .some(term => term.trim() && textSupportsPhrase(record.sourceText, term)) ||
           topics.some(topic => topicBoundToRecord(record, topic) &&
             practicalRuleIssueTextSupport(record.sourceText, request.originalQuery, request.issue, topic, concept, record) === true))
       );
@@ -1636,6 +1637,10 @@ function practicalRuleIssueTextSupport(
     query, subject: issue.subject, sourceText: text
   };
   if (hasPracticalExpansionContradiction(coverageRequest)) return false;
+  const reviewedMasExemptionEvidence = record?.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id &&
+    record.provenance === 'LOCAL_STATIC' && topic.id === 'mas-fund-management-exemptions';
+  if (reviewedMasExemptionEvidence && (!isBoundedMasFundManagementExemptionConcept(issue.subject) ||
+      concept && ![concept.label, ...concept.terms].every(isBoundedMasFundManagementExemptionConcept))) return false;
   if (concept && topic.id === 'mom-salary-payment' && isMomSalaryPeriodPaymentQuestion(query)) {
     const deadlineSupport = momSalaryPaymentConceptSupport(text, issue, 'MOM', query, concept);
     if (deadlineSupport !== undefined) return deadlineSupport;
@@ -1689,8 +1694,7 @@ function practicalRuleIssueTextSupport(
         concept.semanticPopulation !== undefined && concept.semanticPopulation !== issue.population ||
         concept.semanticAuthorities !== undefined &&
           (concept.semanticAuthorities.length !== 1 || concept.semanticAuthorities[0] !== topicAuthority))) return false;
-    if (record?.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id && record.provenance === 'LOCAL_STATIC' &&
-        topic.id === 'mas-fund-management-exemptions' &&
+    if (reviewedMasExemptionEvidence &&
         ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT'].includes(issue.operation) &&
         isMasFundManagementLicensingExemptionQuestion(query)) {
       const licensingSubject = MAS_LICENSING_TERM.test(issue.subject);

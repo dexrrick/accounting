@@ -10,10 +10,27 @@ export const MAS_LICENSING_TERM = /\blicen[cs](?:es?|ing)\b/i;
 export const MAS_EXEMPTION_TERM = /\bexempt(?:ed|ions?)?\b/i;
 export const MAS_FUND_SCOPE_TERM = /\bfunds?\b/i;
 
-/** Keep the licensing/exemption rule separate from other regulatory regimes. */
+const MAS_GENERAL_LICENSING_WORDS = new Set([
+  'mas', 'singapore', 'cms', 'regulatory',
+  'fund', 'funds', 'management', 'manager', 'managers', 'manage', 'managing', 'portfolios', 'portfolio',
+  'external', 'investors', 'investor',
+  'licence', 'licences', 'license', 'licenses', 'licensing', 'duty', 'requirement', 'requirements', 'rule', 'rules',
+  'whether', 'is', 'and', 'or', 'a', 'an', 'the', 'for', 'from', 'of', 'to', 'under', 'in'
+]);
+const MAS_CLASS_EXEMPTION_WORDS = new Set([
+  'exemption', 'exemptions', 'exempt', 'exempted', 'class', 'classes', 'conditional', 'condition', 'conditions',
+  'eligible', 'eligibility', 'qualify', 'qualifies', 'qualification', 'qualifications',
+  'related', 'corporation', 'corporations', 'automatically'
+]);
+
+/** Limit the shortcut to labels for the general licence duty or class exemptions. */
 export function isBoundedMasFundManagementExemptionConcept(label: string): boolean {
-  const otherRegime = /\b(?:vcfm|venture[ -]+capital|aml|cft|anti[ -]+money[ -]+laundering|outsourcing|(?:regulatory|financial)[ -]+reporting|returns?|declarations?|misconduct|forms?|branch[ -]+approval|cessation|qdc|quarterly[ -]+fund[ -]+data|notices?|guidelines?|acra|iras|cpf|mom|sso|ifrs|sfrs)\b/i;
-  return (MAS_LICENSING_TERM.test(label) || MAS_EXEMPTION_TERM.test(label)) && !otherRegime.test(label);
+  const exemption = MAS_EXEMPTION_TERM.test(label);
+  if (!exemption && !MAS_LICENSING_TERM.test(label)) return false;
+  const words = label.toLowerCase().replace(/\bcapital[\s-]+markets[\s-]+services\b/g, 'cms')
+    .match(/[\p{L}\p{N}]+/gu);
+  return Boolean(words?.every(word => MAS_GENERAL_LICENSING_WORDS.has(word) ||
+    exemption && MAS_CLASS_EXEMPTION_WORDS.has(word)));
 }
 
 /** Identifies the joint licensing/exemption question for a fund-management activity. */

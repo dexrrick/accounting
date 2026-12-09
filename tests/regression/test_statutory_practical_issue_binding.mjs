@@ -102,6 +102,18 @@ assert.equal(masPlan.issues.some(issue => issue.status === 'UNRESOLVED' && issue
 
 const practicalMasExemptionCases = [
   {
+    query: 'What are the MAS fund management exemptions?',
+    subject: 'MAS fund management exemptions'
+  },
+  {
+    query: 'Who qualifies as an exempt fund manager in Singapore?',
+    subject: 'Exempt fund manager qualification'
+  },
+  {
+    query: 'What are the conditions for a class exempt fund manager?',
+    subject: 'Class exempt fund manager conditions'
+  },
+  {
     query: 'When can a fund manager operate without an MAS licence?',
     subject: masExemptionSubject
   },
@@ -176,13 +188,18 @@ for (const overrides of [
   assert.equal(wrongMasScope.issues.find(issue => issue.subject === masExemptionSubject)?.mappedTopicIds.includes('mas-fund-management-exemptions'), false,
     `The class-exemption binding rejects mismatched scope ${JSON.stringify(overrides)}.`);
 }
-for (const regime of ['AML/CFT', 'outsourcing', 'regulatory reporting', 'QDC', 'VCFM', 'IRAS']) {
-  const subject = 'Conditional class exemptions and ' + regime;
+for (const subject of [
+  ...['AML/CFT', 'outsourcing', 'regulatory reporting', 'QDC', 'VCFM', 'IRAS'].map(regime => 'Conditional class exemptions and ' + regime),
+  'MAS licensing base capital requirements', 'licensing financial resources',
+  'Fund management exemptions and licensing fees', 'fit and proper licensing criteria', 'MAS licensing eligibility',
+  'licensing representative requirements', 'RFMC licensing transition', 'CMS licence application timeline',
+  'payment services licensing exemption', 'exempt financial adviser'
+]) {
   const unrelatedMasSubject = reconcile(masExemptionQuery, [semanticIssue({
     subject, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'DETERMINE_TREATMENT'
   })]);
   assert.ok(!unrelatedMasSubject.issues.find(issue => issue.subject === subject)?.mappedTopicIds.includes('mas-fund-management-exemptions'),
-    'The MAS binding rejects a mixed subject covering ' + regime);
+    'The MAS exemption topic rejects out-of-scope subject: ' + subject);
 }
 
 const jointMasQuery = 'What MAS licensing requirements apply to fund management, and what fund management exemptions apply? What facts would you need to assess our position?';
