@@ -8,7 +8,7 @@ import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion } f
 import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261027b';
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
-import { MAS_EXEMPTION_TERM, MAS_LICENSING_TERM, isMasFundManagementLicensingExemptionQuestion } from '../retrieval/momAcraMasCoverageRules';
+import { MAS_EXEMPTION_TERM, isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion } from '../retrieval/momAcraMasCoverageRules';
 import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from './acraAnnualReturnApplication';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
@@ -535,12 +535,6 @@ const GST_FILING_SUBJECT_WORDS = new Set([
   'a', 'an', 'the', 'for', 'from', 'on', 'in', 'of', 'to', 'under', 'after', 'each', 'within'
 ]);
 
-const MAS_CLASS_EXEMPTION_SUBJECT_WORDS = new Set([
-  'mas', 'conditional', 'class', 'classes', 'exemption', 'exemptions', 'exempt', 'exempted', 'from', 'fund', 'funds', 'management',
-  'licensing', 'licence', 'licences', 'license', 'licenses', 'manager', 'managers', 'requirement', 'requirements',
-  'rule', 'rules', 'and', 'or', 'a', 'an', 'the', 'for', 'of', 'to', 'under'
-]);
-
 const CPF_DUE_DATE_SUBJECT_WORDS = new Set([
   'cpf', 'contribution', 'contributions', 'legal', 'due', 'date', 'dates', 'late', 'payment', 'payments', 'enforcement',
   'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'employer', 'employers', 'last', 'day',
@@ -562,26 +556,6 @@ function hasBoundedGstFilingSubject(subject: string): boolean {
   return hasOnlyBoundedSubjectWords(subject, GST_FILING_SUBJECT_WORDS) && words.includes('gst') &&
     words.some(word => word === 'return' || word === 'returns') &&
     words.some(word => ['filing', 'file', 'deadline', 'deadlines', 'due'].includes(word));
-}
-
-function hasBoundedMasClassExemptionSubject(subject: string): boolean {
-  const words = normalizedSubjectWords(subject);
-  const combinedLicensingAndExemption = hasOnlyBoundedSubjectWords(subject, MAS_CLASS_EXEMPTION_SUBJECT_WORDS) &&
-    MAS_LICENSING_TERM.test(subject) && MAS_EXEMPTION_TERM.test(subject);
-  const relatedCorporationExemptionWords = new Set([
-    'whether', 'related', 'corporation', 'fund', 'management', 'is', 'automatically', 'exempt'
-  ]);
-  const relatedCorporationExemption = hasOnlyBoundedSubjectWords(subject, relatedCorporationExemptionWords) &&
-    words.includes('related') && words.includes('corporation') && words.includes('management') &&
-    words.includes('automatically') && words.includes('exempt');
-  return combinedLicensingAndExemption || relatedCorporationExemption;
-}
-
-/** A licensing or exemption concept can use the joint topic's local evidence. */
-export function isBoundedMasFundManagementExemptionConcept(label: string): boolean {
-  const subject = label.replace(/\bregulatory\b/gi, '').trim();
-  return hasOnlyBoundedSubjectWords(subject, MAS_CLASS_EXEMPTION_SUBJECT_WORDS) &&
-    (MAS_LICENSING_TERM.test(subject) || MAS_EXEMPTION_TERM.test(subject));
 }
 
 function hasBoundedGstFilingTopicBinding(
@@ -609,24 +583,29 @@ function hasBoundedMasClassExemptionTopicBinding(
   population: SemanticPopulation,
   operation: SemanticQuestionOperation,
   governingAuthorities: SemanticAuthority[],
-  independentlyRecognizedTopicIds: ReadonlySet<string>
+  independentlyRecognizedTopicIds: ReadonlySet<string>,
+  subjectTopicIds: string[]
 ): boolean {
   return domain === 'MAS_FUNDS' && ['COMPANY', 'FUND'].includes(population) &&
-    ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY'].includes(operation) &&
+    ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT'].includes(operation) &&
     governingAuthorities.length === 1 && governingAuthorities[0] === 'MAS' &&
     independentlyRecognizedTopicIds.has('mas-fund-management-exemptions') &&
-    hasBoundedMasClassExemptionSubject(subject) &&
-    (isMasFundManagementLicensingExemptionQuestion(query) ||
-      /\bfund manager\b/i.test(query) && /\bwithout\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e\b/i.test(query) ||
-      /\bclass exempt\b/i.test(query) && /\bfund management activities\b/i.test(query) ||
-      /\bmanag\w*\s+money\b[^.!?]{0,100}\brelated corporation\b[^.!?]{0,100}\bautomatically exempt\b/i.test(query));
+    isBoundedMasFundManagementExemptionConcept(subject) &&
+    (isMasFundManagementLicensingExemptionQuestion(query) &&
+      (MAS_EXEMPTION_TERM.test(subject) || !hasSeparateMasLfmcLicensingAsk(query, true)) ||
+      MAS_EXEMPTION_TERM.test(subject) && (
+        subjectTopicIds.includes('mas-fund-management-exemptions') && MAS_EXEMPTION_TERM.test(query) ||
+        /\bfund manager\b/i.test(query) && /\bwithout\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e\b/i.test(query) ||
+        /\bclass exempt\b/i.test(query) && /\bfund management activities\b/i.test(query) ||
+        /\bmanag\w*\s+money\b[^.!?]{0,100}\brelated corporation\b[^.!?]{0,100}\bautomatically exempt\b/i.test(query)));
 }
 
-function hasSeparateMasLfmcLicensingAsk(query: string): boolean {
+function hasSeparateMasLfmcLicensingAsk(query: string, explicitLfmcOnly = false): boolean {
   const askBoundary = /\s+\b(?:and|or|but|also)\s+(?=(?:what|which|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should|must|generally|separately|apply|explain|determine|check)\b)/i;
   const clauses = query.split(/[.!?;\n]+/).flatMap(sentence => sentence.split(askBoundary)).map(clause => clause.trim());
   return clauses.some(clause =>
-    /\b(?:lfmc|licensed fund management company|fund manager|fund management)\b/i.test(clause) &&
+    (/\b(?:lfmc|licensed fund management company)\b/i.test(clause) ||
+      !explicitLfmcOnly && /\b(?:fund manager|fund management)\b/i.test(clause)) &&
     /\b(?:licen[cs](?:e|ing)|apply|requirement|regulated)\b/i.test(clause) &&
     !/\b(?:exempt(?:ion|ions|ed)?|without\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e|does not require\s+(?:an?\s+)?(?:mas\s+)?licen[cs]e)\b/i.test(clause)
   );
@@ -692,7 +671,7 @@ function resolveIssueTopicIds(
     query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
   );
   const bindRecognizedMasClassExemptionTopic = hasBoundedMasClassExemptionTopicBinding(
-    query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
+    query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds, subjectTopicIds
   );
   const bindRecognizedCpfDueDateTopic = hasBoundedCpfDueDateIssue(
     query, subject, domain, population, operation, governingAuthorities, independentlyRecognizedTopicIds
@@ -755,7 +734,7 @@ function resolveIssueTopicIds(
     !(topic.id === 'iras-gst-input-tax' && population !== 'COMPANY' && isGstInputTaxRecoverySubject(subject)) &&
     !(officerConfirmationOnly && topic.id === 'acra_annual-returns') &&
     !(topic.id === 'iras-gst-filing-deadlines' && hasBoundedGstFilingSubject(subject) && !bindRecognizedGstFilingTopic) &&
-    !(topic.id === 'mas-fund-management-exemptions' && hasBoundedMasClassExemptionSubject(subject) && !bindRecognizedMasClassExemptionTopic) &&
+    !(topic.id === 'mas-fund-management-exemptions' && !bindRecognizedMasClassExemptionTopic) &&
     !(contextualizeCpfRates && topic.id === 'cpf_contribution_rates') &&
     !(bindMomSalaryPeriodDeadlines && ['mom_overtime', 'mom-part-iv-overtime'].includes(topic.id)) &&
     !(reportingRegimeContext && ['mas-lfmc', 'mas-vcfm'].includes(topic.id)) &&
@@ -4077,14 +4056,14 @@ function canBindAdvisoryFramingResiduals(
   issues: ReconciledSemanticQuestionIssue[],
   fragments: string[]
 ): boolean {
-  if (issues.length !== 1 || issues[0].status !== 'MAPPED') return false;
-  const issue = issues[0];
-  const framing = practicalStepsFollowOnForIssue(removeNegatedJournalDirectives(query), issue);
-  const coveragePremise = isMomSalaryDeadlineIssue(issue) ? momSalaryOvertimeCoveragePremise(query) : undefined;
+  const issue = issues.length === 1 && issues[0].status === 'MAPPED' ? issues[0] : undefined;
+  const framing = issue && practicalStepsFollowOnForIssue(removeNegatedJournalDirectives(query), issue);
+  const coveragePremise = issue && isMomSalaryDeadlineIssue(issue) ? momSalaryOvertimeCoveragePremise(query) : undefined;
   const supportedClauses = [framing, coveragePremise].flatMap(clause =>
     clause ? [' ' + normalizeSemanticAnchorText(clause) + ' '] : []);
-  const scopedMasAdvisory = issue.mappedTopicIds.includes('mas-fund-management-exemptions') &&
-    isMasFundManagementLicensingExemptionQuestion(query);
+  const scopedMasAdvisory = isMasFundManagementLicensingExemptionQuestion(query) && issues.length > 0 &&
+    issues.every(item => item.status === 'MAPPED' && item.mappedTopicIds.includes('mas-fund-management-exemptions'));
+  if (!issue && !scopedMasAdvisory) return false;
   return fragments.every(fragment => {
     const normalized = normalizeSemanticAnchorText(fragment);
     return normalized.length > 0 && (supportedClauses.some(clause => clause.includes(' ' + normalized + ' ')) ||
@@ -4129,7 +4108,7 @@ function reconcileSemanticIssuePlan(
         routedIssue.governingAuthorities, inventoryIds, semanticIssues.length, priorUserTopicIds
       );
       const mappedTopicIds = mapping.mappedTopicIds;
-      const asksFundManagementCaseFacts = semanticIssues.length === 1 && mappedTopicIds.includes('mas-fund-management-exemptions') &&
+      const asksFundManagementCaseFacts = mappedTopicIds.includes('mas-fund-management-exemptions') &&
         /\b(?:what|which)\s+facts\b[^.!?;]{0,90}\b(?:assess|determine|establish|check)\b/i.test(query);
       const reconciledIssue = {
         ...routedIssue,

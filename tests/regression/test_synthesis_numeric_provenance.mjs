@@ -485,9 +485,10 @@ await reject(
     'combined-figures', 'weight-without-comma', 'weight-after-comma',
     'articles-after-regulations', 'article-after-conjunction', 'supported-subparagraphs'
   ]);
-  assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
+  assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier.filter(id => id !== 'supported-subparagraphs'));
   for (const decision of result.verification.claims) {
     if (decision.outcome === 'ADMITTED') assert.ok(!Object.hasOwn(decision, 'withheldReason'));
+    else if (decision.claimId === 'supported-subparagraphs') assert.equal(decision.withheldReason, 'INCOMPLETE_ATOMIC_LIST');
     else assert.equal(decision.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION', decision.claimId);
   }
 }

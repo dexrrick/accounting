@@ -36,6 +36,23 @@ export function isMomSalaryPeriodPaymentQuestion(query: string): boolean {
     && !/\b(?:acra|iras|income tax|cpf|central provident fund|mas|monetary authority|gst|ifrs|sfrs|accounting|journal|balance sheet)\b/i.test(query);
 }
 
+const ORDINARY_SALARY_DEADLINE_QUOTE = /Within 7 days after the end of the salary period\.?/i;
+const OVERTIME_SALARY_DEADLINE_QUOTE = /For overtime work, within 14 days after the end of the salary period\.?/i;
+
+/** Check the corresponding admitted deadline bullet for a routed pay concept. */
+export function supportMomSalaryPeriodDeadlineConcept(text: string, label: string): boolean | undefined {
+  const concept = label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const deadline = /^overtime(?: salary)? pay(?:ment)? (?:deadlines?|due dates?)$/.test(concept)
+    ? OVERTIME_SALARY_DEADLINE_QUOTE
+    : /^(?:(?:ordinary|regular) )?salary (?:payment )?(?:deadlines?|due dates?)$/.test(concept)
+      ? ORDINARY_SALARY_DEADLINE_QUOTE : undefined;
+  if (!deadline) return undefined;
+  return text.split(/\r?\n/).some(line => {
+    const quote = line.trim().replace(/^•\s*/, '');
+    return deadline.exec(quote)?.[0] === quote;
+  });
+}
+
 type RuleId = 'ACRA_AR_OFFICER_PARTICULARS_20261020' | 'ACRA_ANNUAL_RETURN_FILING_PROCESS'
   | 'ACRA_XBRL_FINANCIAL_STATEMENT_TEMPLATES' | 'ACRA_AGM_DEADLINES' | 'ACRA_AR_DEADLINES'
   | 'ACRA_AUDIT_EXEMPTION' | 'ACRA_FYE_CHANGE' | 'ACRA_OFFICER_UPDATE' | 'ACRA_AR_EXTENSION' | 'ACRA_SECRETARY_APPOINTMENT'
@@ -304,7 +321,7 @@ const RULES: readonly Rule[] = [
     effectiveDateEvidence: 'The current MOM page states these payment timelines but does not give their commencement date; this rule does not establish historical applicability.',
     limitations: ['Does not calculate salary or overtime amounts, decide Employment Act or Part IV coverage, or apply final-salary exceptions.', 'Calendar-date application is limited to an unnamed, single-employee scenario. If the query names employees or a payment owner, it receives the general deadlines without applied dates or timeliness until ownership is unambiguous.', 'No calendar deadlines or timeliness conclusion can be calculated without the salary-period end date; actual timeliness also requires the payment date for each wage type.'],
     requiredSourceTerms: ['if you are covered by the employment act, your employer must pay your salary at least once a month', 'within 7 days after the end of the salary period', 'for overtime work, within 14 days after the end of the salary period'],
-    quoteMatchers: [/If you are covered by the Employment Act[^.]*salary at least once a month[^.]*\./i, /Within 7 days after the end of the salary period\.?/i, /For overtime work, within 14 days after the end of the salary period\.?/i],
+    quoteMatchers: [/If you are covered by the Employment Act[^.]*salary at least once a month[^.]*\./i, ORDINARY_SALARY_DEADLINE_QUOTE, OVERTIME_SALARY_DEADLINE_QUOTE],
     queryPattern: /^(?![\s\S]*\b(?:final|last salary|resign\w*|dismiss\w*|terminat\w*|misconduct|eligib\w*|overtime rates?)\b)(?:[\s\S]*\b(?:salary period|ordinary salary|salary and overtime|overtime and salary)\b[\s\S]{0,180}\b(?:deadline|due|paid|pay|when|within|period ends?)\b|[\s\S]*\b(?:deadline|due|paid|pay|when|within)\b[\s\S]{0,180}\b(?:salary period|ordinary salary|salary and overtime|overtime and salary)\b)/i,
     subjectPattern: /\b(?:salary period|ordinary salary|salary payment deadline|salary and overtime|overtime and salary)\b/i
   },

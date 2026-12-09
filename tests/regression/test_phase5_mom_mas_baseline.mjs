@@ -71,11 +71,13 @@ function licensingClaims(packet) {
   assert.ok(licence && exemption, 'Both MAS licensing and qualified exemption passages must reach synthesis');
   assert.ok([licence, exemption].every(passage => (passage.sourceRecordId ||
     packet.evidenceBindings?.find(binding => binding.id === passage.bindingRef)?.sourceRecordId) === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id));
-  assert.equal(packet.requestedIssues[0].applicationStatus, 'UNRESOLVED');
+  assert.ok(packet.requestedIssues.every(issue => issue.applicationStatus === 'UNRESOLVED'));
   const queryFact = packet.facts.find(fact => fact.id === 'fact-current-question');
   assert.ok(queryFact, 'The application references the current user facts');
   return [
-    rule('licence', 'A company carrying on regulated fund management must apply for a Capital Markets Services licence unless an applicable exemption covers it.', licence, exemption),
+    licence.issueId === exemption.issueId
+      ? rule('licence', 'A company carrying on regulated fund management must apply for a Capital Markets Services licence unless an applicable exemption covers it.', licence, exemption)
+      : rule('licence', 'A company carrying on regulated fund management must hold a Capital Markets Services licence unless exempted.', licence),
     rule('exemption', 'An existing class exemption removes the licence requirement only where its conditions are met.', exemption),
     { ...rule('facts', 'To assess your position, establish what assets you would manage and the investors’ relationship to the manager and investor classifications. The facts provided do not establish that you qualify for an exemption.', exemption),
       kind: 'LIMITATION', factRefs: [queryFact.id] },
@@ -100,14 +102,43 @@ function replayLiveInterpretation(testCase, caseId) {
 }
 const liveMom = replayLiveInterpretation(mom, '3c');
 const liveMas = replayLiveInterpretation(mas, '3e');
+const { semanticV2: groqMasV2, outputPreference: groqMasOutput } = JSON.parse(readFileSync(new URL(
+  '../../artifacts/phase5-groq-recheck-20261209-pr53/batch-metrics.json', import.meta.url
+), 'utf8')).cases.find(row => row.id === '3e');
+const groqMas = {
+  ...mas, outputPreference: groqMasOutput,
+  interpretation: { ...interpretation(mas), ...groqMasV2 }
+};
+
+const geminiMomV2 = {
+  ...liveMom.interpretation,
+  confidence: 0.95,
+  primarySubject: 'salary and overtime payment deadlines under the Employment Act',
+  concepts: [
+    { concept: 'ordinary salary payment deadline', role: 'PRIMARY' },
+    { concept: 'overtime payment deadline', role: 'PRIMARY' },
+    { concept: 'Employment Act overtime provisions', role: 'RELATED' },
+    { concept: 'practical payroll steps', role: 'CONTEXT_ONLY' }
+  ],
+  issues: [{ ...liveMom.interpretation.issues[0], subject: mom.primarySubject, confidence: 0.95 }]
+};
+const geminiMom = { ...liveMom, interpretation: geminiMomV2 };
+const missingDeadlines = [
+  { days: 7, conceptId: 'semantic_ordinary_salary_payment_deadline' },
+  { days: 14, conceptId: 'semantic_overtime_payment_deadline' }
+].map(missingDeadline => ({ ...geminiMom, missingDeadline }));
 
 const originalFetch = globalThis.fetch;
-for (const testCase of [mom, mas, liveMom, liveMas]) {
+for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missingDeadlines]) {
   const isMom = testCase.authority === 'MOM';
+  const { missingDeadline } = testCase;
   defaultSourceCache.clear();
-  const sourceHtml = isMom
+  let sourceHtml = isMom
     ? readFileSync(new URL(`../fixtures/statutoryCoverageSources/${mom.sourceFixture}`, import.meta.url), 'utf8')
     : undefined;
+  if (missingDeadline) {
+    sourceHtml = sourceHtml.split('\n').filter(line => !line.includes('<strong>' + missingDeadline.days + ' days</strong>')).join('\n');
+  }
   let workstreams;
   let verifierPacket;
   let mockError;
@@ -133,7 +164,12 @@ for (const testCase of [mom, mas, liveMom, liveMas]) {
           stages.push('grounded_synthesis');
           const packet = JSON.parse(user);
           assert.equal(packet.query, testCase.query);
-          if (testCase === liveMom) assert.doesNotMatch(user, /issue-plan/, 'framing must not create a synthetic issue in the packet');
+          assert.doesNotMatch(user, /issue-plan/, 'framing must not create a synthetic issue in the packet');
+          if (missingDeadline) {
+            assert.ok(!packet.evidencePassages.some(passage =>
+              passage.completeAdmittedPassage.toLowerCase().includes('within ' + missingDeadline.days + ' days after the end of the salary period')));
+            return reply({ claims: [] });
+          }
           return reply({ claims: (isMom ? salaryClaims : licensingClaims)(packet) });
         }
         if (user.includes('Interpret this question:')) {
@@ -158,22 +194,35 @@ for (const testCase of [mom, mas, liveMom, liveMas]) {
       onAuthorityWorkstreams: value => { workstreams = value; }
     });
     if (mockError) throw mockError;
+    if (testCase === geminiMom || missingDeadline) {
+      const conceptGaps = workstreams.gaps.filter(gap => gap.code === 'ISSUE_CONCEPT_UNCOVERED');
+      if (missingDeadline) {
+        assert.ok(conceptGaps.some(gap => gap.reason.includes(missingDeadline.conceptId)), JSON.stringify(workstreams.gaps));
+        continue;
+      }
+      assert.deepEqual(conceptGaps, []);
+    }
     assert.deepEqual(stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
     assert.equal(result.answerPath, 'AI_GROUNDED_SYNTHESIS');
     assert.deepEqual(workstreams.issuePlan.issues.map(issue => [issue.subject, issue.status, issue.mappedTopicIds]),
-      [[testCase.subject, 'MAPPED', [isMom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]]);
+      (testCase.interpretation || interpretation(testCase)).issues.map(issue =>
+        [issue.subject, 'MAPPED', [isMom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]));
     if (testCase === liveMom) {
       assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT' || gap.issueId === 'issue-plan'),
         JSON.stringify(workstreams.gaps));
     }
-    if (testCase === liveMas) {
-      assert.equal(workstreams.issuePlan.issues[0].evidenceRequirement, 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS');
-      const issue = workstreams.workstreams[0].issues[0];
-      assert.equal(issue.evidenceStatus, 'VERIFIED');
-      assert.equal(issue.applicationStatus, 'UNRESOLVED');
-      assert.ok(issue.sources.some(source => source.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id &&
-        source.provenance === 'LOCAL_STATIC'));
-      assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT'), JSON.stringify(workstreams.gaps));
+    if (!isMom) {
+      for (const issue of workstreams.issuePlan.issues) {
+        assert.equal(issue.evidenceRequirement, 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS');
+      }
+      for (const issue of workstreams.workstreams.flatMap(stream => stream.issues)) {
+        assert.equal(issue.evidenceStatus, 'VERIFIED');
+        assert.equal(issue.applicationStatus, 'UNRESOLVED');
+        assert.ok(issue.sources.some(source => source.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id &&
+          source.provenance === 'LOCAL_STATIC'));
+      }
+      assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT' || gap.issueId === 'issue-plan'),
+        JSON.stringify(workstreams.gaps));
     }
     assert.ok(result.scenarioState.officialAnswerLinks.some(link => link.url === testCase.sourceUrl));
     for (const field of ['directGroups', 'committedDirectGroups', 'projectedGroups']) {
@@ -193,6 +242,8 @@ for (const testCase of [mom, mas, liveMom, liveMas]) {
       assert.deepEqual(verification.admittedClaimIds, ['licence', 'exemption', 'facts']);
       assert.deepEqual(verification.withheldClaimIds, ['unsupported-eligibility']);
       assert.equal(verification.claims.find(claim => claim.claimId === 'unsupported-eligibility').semanticSupport, 'SUPPORTED');
+      assert.match(result.messageText, /Capital Markets Services licence/i);
+      assert.match(result.messageText, /class exemption removes the licence requirement only where its conditions are met/i);
       assert.match(result.messageText, /investor classifications/i);
       assert.doesNotMatch(result.messageText, /Your planned business qualifies/i);
     }

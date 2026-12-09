@@ -7,6 +7,8 @@ import {
   validateSemanticQuestionInterpretation
 } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { buildAuthorityWorkstreams } from '../../src/services/authorityWorkstreams.ts';
+import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from '../../src/standards/masReviewedFundManagementGuidance.ts';
+import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
 
 const referenceDate = '2026-10-20';
 const acraAnnualPage = JSON.parse(await readFile(
@@ -75,7 +77,7 @@ const provider = (authority, retrieve) => ({ authority, retrieve });
 async function runBoundedCase(sample, issues = [sample.issue], understanding = sample.understanding, providerResults = {}) {
   const requests = [];
   const result = await buildAuthorityWorkstreams(sample.query, issuePlan(issues), {
-    referenceDate,
+    referenceDate: sample.referenceDate || referenceDate,
     questionUnderstanding: understanding,
     providers: Object.fromEntries([...new Set(issues.flatMap(item => item.governingAuthorities))]
       .filter(authority => authority !== 'UNKNOWN')
@@ -556,21 +558,44 @@ try {
     subject: 'MAS licensing requirements and exemptions', topicId: 'mas-fund-management-exemptions'
   };
   const licensingQuestion = 'We plan to manage external investors’ portfolios. What MAS licensing or exemptions apply?';
-  const unrelatedMasLabels = ['AML CFT controls', 'outsourcing', 'regulatory reporting', 'quarterly fund data collection', 'VCFM admission requirements'];
+  const unrelatedMasLabels = [
+    'AML CFT controls', 'outsourcing exemptions', 'regulatory reporting exemptions',
+    'quarterly fund data collection exemptions', 'VCFM licensing requirements',
+    'MAS licensing base capital requirements', 'licensing fees',
+    'fit and proper licensing criteria', 'MAS licensing eligibility', 'RFMC licensing'
+  ];
   const licensingUnderstanding = understandingFor({
     ...licensingScope, authorityCandidates: ['MAS'], primarySubject: licensingScope.subject,
     concepts: ['fund management licensing', 'regulatory exemption', ...unrelatedMasLabels],
     issues: [semanticIssue(licensingScope)]
   });
+  const licensingIssue = issue({ ...licensingScope, id: 'mas-licensing' });
   const licensingCase = await runBoundedCase({
-    query: licensingQuestion + ' Separately, explain AML CFT controls, outsourcing, regulatory reporting, quarterly fund data collection and VCFM admission requirements.',
-    issue: issue({ ...licensingScope, id: 'mas-licensing' }), understanding: licensingUnderstanding
+    query: licensingQuestion + ' Separately, explain ' + unrelatedMasLabels.join(', ') + '.',
+    referenceDate: '2026-12-09'
+  }, [licensingIssue], licensingUnderstanding, {
+    MAS: { candidates: [UNIFIED_SOURCE_REGISTRY[MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id]] }
   });
+  const verifiedLicensingIssue = licensingCase.result.workstreams[0].issues[0];
+  assert.equal(verifiedLicensingIssue.evidenceStatus, 'VERIFIED', JSON.stringify(verifiedLicensingIssue.gaps));
+  assert.ok(verifiedLicensingIssue.sources.some(source => source.id === MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE.id));
   assert.deepEqual(licensingCase.requests[0].retrievalIntent.requestedConcepts.map(concept => concept.label),
     ['fund management licensing', 'regulatory exemption']);
   for (const label of unrelatedMasLabels) {
     assert.ok(licensingCase.result.gaps.some(gap => gap.subject === label && gap.code === 'UNROUTED_MATERIAL_CONCEPT'), label);
   }
+  const splitLicensingIssues = [
+    { ...licensingScope, id: 'mas-licensing', subject: 'Fund management licensing requirement' },
+    { ...licensingScope, id: 'mas-exemption', subject: 'Eligibility for a regulatory exemption' }
+  ];
+  const splitLicensing = await runBoundedCase({ query: licensingQuestion }, splitLicensingIssues.map(issue), understandingFor({
+    ...licensingScope, authorityCandidates: ['MAS'], primarySubject: licensingScope.subject,
+    concepts: ['MAS licensing', 'exemption eligibility'],
+    issues: splitLicensingIssues.map(semanticIssue)
+  }));
+  assert.deepEqual(splitLicensing.requests.map(request => [
+    request.issue.id, request.retrievalIntent.requestedConcepts.map(concept => concept.label)
+  ]), [['mas-licensing', ['MAS licensing']], ['mas-exemption', ['exemption eligibility']]]);
   const licensingOnlyQuestion = 'We plan to manage external investors’ portfolios. What is the MAS licence requirement?';
   const licensingOnlyPlan = reconcileQuestionUnderstanding(
     licensingOnlyQuestion, classifyQuestion(licensingOnlyQuestion), licensingUnderstanding

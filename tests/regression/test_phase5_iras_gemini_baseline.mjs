@@ -62,8 +62,11 @@ const splitInterpretation = {
 };
 
 const unavailable = () => new Response(null, { status: 503 });
+const groqCase = JSON.parse(readFileSync(new URL(
+  '../../artifacts/phase5-groq-recheck-20261209-pr53/batch-metrics.json', import.meta.url
+), 'utf8')).cases.find(row => row.id === '3a');
 
-async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false } = {}) {
+async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false, replayGroqClaims = false } = {}) {
   const stages = [];
   let mockFailure;
   let groundedContext;
@@ -139,6 +142,15 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
           'the synthesis packet uses the reviewed motor-car excerpts');
       }
       if (failSynthesis) return unavailable();
+      if (replayGroqClaims) {
+        assert.deepEqual([restriction.id, exclusions.id], ['passage-1', 'passage-2']);
+        const [c1, c2] = groqCase.proposedClaims;
+        proposedClaims = [
+          { ...c1, text: 'Regulation 27 generally disallows input GST on the purchase of a motor car used by the company or its employees, even for business use. Regulation 25(1) excludes taxis and school-transport cars, among other categories.' },
+          { ...c2, text: 'To assess your purchase, confirm the vehicle registration, who uses the vehicle, and whether it is owned or hired.' }
+        ];
+        return reply({ claims: proposedClaims });
+      }
       const rule = (id, text, passages) => ({
         id, kind: 'RULE', text, issueId: passages[0].issueId, supportIds: passages.map(passage => passage.id), factRefs: []
       });
@@ -227,6 +239,16 @@ try {
   assert.ok(split.result.messageText.includes(motorCarList));
   assert.deepEqual(split.result.synthesisVerification.withheldClaimIds, []);
   assertNoJournalGroups(split.result);
+
+  const groq = await runCase({ meaning: { ...interpretation, ...groqCase.semanticV2 }, replayGroqClaims: true });
+  assert.deepEqual(groq.externalFetches, []);
+  assert.deepEqual(groq.stages, ['question_understanding', 'grounded_synthesis', 'claim_verification']);
+  assert.equal(groq.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
+  assert.deepEqual(groq.result.synthesisVerification.admittedClaimIds, ['c1', 'c2']);
+  assert.match(groq.result.messageText, /Regulation 27 generally disallows input GST/);
+  assert.ok(groq.result.messageText.includes(motorCarList), 'the two-passage rule renders all Regulation 25(1)(a)–(h) exclusions');
+  assert.match(groq.result.messageText, /confirm the vehicle registration/);
+  assertNoJournalGroups(groq.result);
 
   const distinctIssue = {
     ...splitInterpretation.issues[1], subject: 'GST reverse charge on imported services', mappedTopicIds: []
