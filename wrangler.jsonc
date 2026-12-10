@@ -20,6 +20,14 @@
         "limit": 30,
         "period": 60
       }
+    },
+    {
+      "name": "OFFICIAL_SOURCE_RATE_LIMITER",
+      "namespace_id": "82736420",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
   ]
 }

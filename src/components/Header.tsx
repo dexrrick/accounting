@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect } from 'react';
 import {
   BookOpen,
   Sparkles,
@@ -23,8 +23,11 @@ import { FREE_PROVIDER_OPTIONS, getOpenAICompatibleConfig, isFreeProvider, type 
 import { defaultLiveRegulatoryFeedService, type LiveSyncState, type RegulatoryUpdatePackage } from '../retrieval/liveRegulatoryFeed';
 import { defaultSourceVersioningManager } from '../standards/sourceVersioning';
 import { getAllAuthoritativeSources } from '../standards/unifiedSourceModel';
-import { ManualMasReviewPanel } from './ManualMasReviewPanel';
-import { ManualAcraReviewPanel } from './ManualAcraReviewPanel';
+
+const ManualMasReviewPanel = lazy(() => import('./ManualMasReviewPanel')
+  .then(module => ({ default: module.ManualMasReviewPanel })));
+const ManualAcraReviewPanel = lazy(() => import('./ManualAcraReviewPanel')
+  .then(module => ({ default: module.ManualAcraReviewPanel })));
 
 export type AppFontSize = 'normal' | 'large' | 'xl';
 
@@ -1086,8 +1089,10 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              <ManualMasReviewPanel onWorkflowChange={handleManualRegistryChange} />
-              <ManualAcraReviewPanel onWorkflowChange={handleManualRegistryChange} />
+              <Suspense fallback={<p role="status">Loading source review panels…</p>}>
+                <ManualMasReviewPanel onWorkflowChange={handleManualRegistryChange} />
+                <ManualAcraReviewPanel onWorkflowChange={handleManualRegistryChange} />
+              </Suspense>
 
               {/* Official Sources Allowlist Manifest */}
               <div className="space-y-2">

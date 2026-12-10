@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import os from 'node:os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -208,21 +209,35 @@ const testSuites = [
   { name: 'Practical Statutory Synthesis Acceptance', file: 'test_synthesis_practical_answers.mjs', layer: 'retrieval-evidence', tier: 'smoke' }
 ];
 
-function runCommand(cmd, args, cwd) {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
-      cwd,
-      stdio: 'inherit',
-      shell: false
+function runSuite(suite) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const output = [];
+    const child = spawn(process.execPath, [tsxCli, path.join('tests', 'regression', suite.file)], {
+      cwd: projectRoot,
+      stdio: ['ignore', 'pipe', 'pipe']
     });
 
-    child.on('close', (code) => {
-      resolve(code === 0);
-    });
-
-    child.on('error', (err) => {
-      console.error(`Failed to execute ${cmd}:`, err);
-      resolve(false);
+    child.stdout.setEncoding('utf8').on('data', text => output.push(text));
+    child.stderr.setEncoding('utf8').on('data', text => output.push(text));
+    child.on('error', error => output.push(`Failed to start ${suite.file}: ${error.message}\n`));
+    child.on('close', (code, signal) => {
+      const duration = `${((performance.now() - start) / 1000).toFixed(2)}s`;
+      const passed = code === 0;
+      const status = passed
+        ? `✅ PASSED: ${suite.name} [${duration}]`
+        : `❌ FAILED: ${suite.name} (${suite.file}, ${signal || `exit ${code}`})`;
+      process.stdout.write([
+        '',
+        '----------------------------------------------------------------',
+        `▶ Running: [${suite.layer}] ${suite.name} (${suite.file})`,
+        '----------------------------------------------------------------',
+        output.join('').trimEnd(),
+        '',
+        status,
+        ''
+      ].join('\n'));
+      resolve({ ...suite, passed, duration });
     });
   });
 }
@@ -234,40 +249,39 @@ async function main() {
     console.error(`Unknown test tier '${requestedTier}'. Use --tier=smoke or --tier=full.`);
     process.exit(2);
   }
+  const concurrencyArgument = process.argv.find(arg => arg.startsWith('--concurrency='));
+  const configuredConcurrency = concurrencyArgument?.slice('--concurrency='.length) ?? process.env.TEST_CONCURRENCY;
+  const concurrency = configuredConcurrency === undefined
+    ? Math.max(1, Math.min(4, os.availableParallelism?.() ?? os.cpus().length))
+    : Number(configuredConcurrency);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    console.error('Test concurrency must be a positive integer. Use --concurrency=N or TEST_CONCURRENCY.');
+    process.exitCode = 2;
+    return;
+  }
   const suitesToRun = requestedTier === 'smoke'
     ? testSuites.filter(suite => suite.tier === 'smoke')
     : testSuites;
+  const workerCount = Math.min(concurrency, suitesToRun.length);
 
   console.log('================================================================');
-  console.log(`🚀 RUNNING ${requestedTier.toUpperCase()} ACCOUNTING & STATUTORY REGRESSION SUITE`);
+  console.log(`🚀 RUNNING ${requestedTier.toUpperCase()} ACCOUNTING & STATUTORY REGRESSION SUITE (${workerCount} concurrent)`);
   console.log('================================================================\n');
 
-  const startTime = Date.now();
+  const startTime = performance.now();
   const results = [];
+  let nextIndex = 0;
 
-  for (const suite of suitesToRun) {
-    console.log(`\n----------------------------------------------------------------`);
-    console.log(`▶ Running: [${suite.layer}] ${suite.name} (${suite.file})`);
-    console.log(`----------------------------------------------------------------`);
-
-    const suiteStart = Date.now();
-    const passed = await runCommand(process.execPath, [tsxCli, path.join('tests', 'regression', suite.file)], projectRoot);
-    const duration = ((Date.now() - suiteStart) / 1000).toFixed(2);
-
-    results.push({
-      ...suite,
-      passed,
-      duration: `${duration}s`
-    });
-
-    if (!passed) {
-      console.error(`\n❌ FAILED: ${suite.name} (${suite.file})`);
-    } else {
-      console.log(`\n✅ PASSED: ${suite.name} [${duration}s]`);
+  async function runWorker() {
+    while (nextIndex < suitesToRun.length) {
+      const index = nextIndex++;
+      results[index] = await runSuite(suitesToRun[index]);
     }
   }
 
-  const totalDuration = ((Date.now() - startTime) / 1000).toFixed(2);
+  await Promise.all(Array.from({ length: workerCount }, runWorker));
+
+  const totalDuration = ((performance.now() - startTime) / 1000).toFixed(2);
   const allPassed = results.every(r => r.passed);
 
   console.log('\n================================================================');
@@ -283,11 +297,11 @@ async function main() {
   console.log('================================================================\n');
 
   if (!allPassed) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
 main().catch((err) => {
   console.error('Test runner fatal error:', err);
-  process.exit(1);
+  process.exitCode = 1;
 });

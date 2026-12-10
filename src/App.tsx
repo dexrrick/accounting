@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import type {
   AccountingStandard,
   AccountingScenarioState,
@@ -9,9 +9,8 @@ import { Header, type AppFontSize } from './components/Header';
 import { ChatPanel } from './components/ChatPanel';
 import { InputHandlerPanel } from './components/InputHandlerPanel';
 import { JournalTable } from './components/JournalTable';
-import { ComplianceRationale } from './components/ComplianceRationale';
 import { calculateDoubleEntries } from './engine/accountingEngine';
-import { processAccountingQuery, type OutputPreference } from './services/geminiService';
+import type { OutputPreference } from './services/geminiService';
 import { loadProviderSettings, saveProviderSettings, type ProviderSettings } from './types/provider';
 import { FileSpreadsheet, BookCheck } from 'lucide-react';
 import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
@@ -23,8 +22,12 @@ import { runDueRegulatoryChecks } from './retrieval/regulatoryUpdateScheduler';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { assessConversationRelation, buildAnalysisConversationHistory, buildRetryConversationHistory, canRetryFailedAnswer, isJournalDisplayRequest } from './services/conversationBoundary';
 import { getDisplayableUncommittedJournalGroups, selectAccountingScenarioForRequest, updateCommittedJournalScenario } from './services/committedJournal';
-import { ShareTransferCalculator } from './components/ShareTransferCalculator';
 import { ImageEvidencePanel } from './components/ImageEvidencePanel';
+
+const ComplianceRationale = lazy(() => import('./components/ComplianceRationale')
+  .then(module => ({ default: module.ComplianceRationale })));
+const ShareTransferCalculator = lazy(() => import('./components/ShareTransferCalculator')
+  .then(module => ({ default: module.ShareTransferCalculator })));
 
 export const App: React.FC = () => {
   // SFRS follows IFRS - unified standard framework
@@ -158,6 +161,8 @@ export const App: React.FC = () => {
       const requestedOutput = outputPreference.journal || outputPreference.statutory || outputPreference.shareStructure
         ? outputPreference
         : undefined;
+      const { processAccountingQuery } = await import('./services/geminiService');
+      requestController.signal.throwIfAborted();
       const response = await processAccountingQuery(
         text,
         requestScenario,
@@ -531,36 +536,38 @@ export const App: React.FC = () => {
                     )}
 
                     {showStatutory && scenario && (activeTab === 'compliance' || !showJournal) && (
-                      <ComplianceRationale
-                        citations={(() => {
-                          const all = [
-                            ...computed.groups.flatMap((g) => g.citations),
-                            ...(scenario.directGroups?.[0]?.citations || [])
-                          ];
-                          const seen = new Set<string>();
-                          return all.filter((c) => {
-                            const k = `${(c.standard || '').toLowerCase()}-${(c.paragraph || '').toLowerCase()}-${(c.officialSourceUrl || '').toLowerCase()}`;
-                            if (seen.has(k)) return false;
-                            seen.add(k);
-                            return true;
-                          });
-                        })()}
-                        advisories={scenario.statutoryAdvisory}
-                        officialAnswerLinks={scenario.officialAnswerLinks}
-                        standard={standard}
-                        classification={scenario.classification}
-                        primaryDomain={scenario.primaryDomain}
-                        assumptions={scenario.assumptions}
-                        accountingTreatmentSummary={scenario.accountingTreatmentSummary}
-                        singaporeTaxTreatmentSummary={scenario.singaporeTaxTreatmentSummary}
-                        regulatoryMandatesSummary={scenario.regulatoryMandatesSummary}
-                        effectiveDateOrTiming={scenario.effectiveDateOrTiming}
-                        uncertaintyDisclaimer={scenario.uncertaintyDisclaimer}
-                        irasEvidencePresentation={scenario.irasEvidencePresentation}
-                        authorityEvidencePresentation={currentAuthorityPresentation}
-                        rawQuery={scenario.rawQuery}
-                        queryIntent={scenario.queryIntent}
-                      />
+                      <Suspense fallback={<p role="status">Loading statutory guidance…</p>}>
+                        <ComplianceRationale
+                          citations={(() => {
+                            const all = [
+                              ...computed.groups.flatMap((g) => g.citations),
+                              ...(scenario.directGroups?.[0]?.citations || [])
+                            ];
+                            const seen = new Set<string>();
+                            return all.filter((c) => {
+                              const k = `${(c.standard || '').toLowerCase()}-${(c.paragraph || '').toLowerCase()}-${(c.officialSourceUrl || '').toLowerCase()}`;
+                              if (seen.has(k)) return false;
+                              seen.add(k);
+                              return true;
+                            });
+                          })()}
+                          advisories={scenario.statutoryAdvisory}
+                          officialAnswerLinks={scenario.officialAnswerLinks}
+                          standard={standard}
+                          classification={scenario.classification}
+                          primaryDomain={scenario.primaryDomain}
+                          assumptions={scenario.assumptions}
+                          accountingTreatmentSummary={scenario.accountingTreatmentSummary}
+                          singaporeTaxTreatmentSummary={scenario.singaporeTaxTreatmentSummary}
+                          regulatoryMandatesSummary={scenario.regulatoryMandatesSummary}
+                          effectiveDateOrTiming={scenario.effectiveDateOrTiming}
+                          uncertaintyDisclaimer={scenario.uncertaintyDisclaimer}
+                          irasEvidencePresentation={scenario.irasEvidencePresentation}
+                          authorityEvidencePresentation={currentAuthorityPresentation}
+                          rawQuery={scenario.rawQuery}
+                          queryIntent={scenario.queryIntent}
+                        />
+                      </Suspense>
                     )}
                   </div>
                 )}
@@ -572,7 +579,11 @@ export const App: React.FC = () => {
         </div>
       </main>
       {outputPreference.shareStructure && (
-        <div className="max-w-[1504px] w-full mx-auto px-3 sm:px-6 lg:px-8 pb-12"><ShareTransferCalculator scenario={scenario} /></div>
+        <div className="max-w-[1504px] w-full mx-auto px-3 sm:px-6 lg:px-8 pb-12">
+          <Suspense fallback={<p role="status">Loading share-transfer calculator…</p>}>
+            <ShareTransferCalculator scenario={scenario} />
+          </Suspense>
+        </div>
       )}
 
             {/* Footer */}

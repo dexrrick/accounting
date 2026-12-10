@@ -16,5 +16,22 @@ export default defineConfig({
     __APP_GIT_COMMIT__: JSON.stringify(buildMetadata.gitCommit),
     __APP_GIT_COMMIT_SHORT__: JSON.stringify(buildMetadata.gitCommitShort),
     __APP_BUILD_TIME__: JSON.stringify(buildMetadata.buildTime)
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
+            {
+              // Group startup dependencies without promoting query-only code into the entry graph.
+              name: 'workspace-core',
+              test: /[\\/]src[\\/](?:classification|engine|retrieval|services|standards|types|utils|verification)[\\/]/,
+              tags: ['$initial']
+            }
+          ]
+        }
+      }
+    }
   }
 })

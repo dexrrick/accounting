@@ -2854,7 +2854,10 @@ try {
     },
     useEffect() {}
   };
-  const reactExports = { __esModule: true, default: fakeReact, useState: fakeReact.useState, useRef: fakeReact.useRef, useEffect: fakeReact.useEffect };
+  const reactExports = {
+    __esModule: true, default: fakeReact, useState: fakeReact.useState, useRef: fakeReact.useRef, useEffect: fakeReact.useEffect,
+    lazy: React.lazy, Suspense: React.Suspense
+  };
   const appCalls = [];
   let resolveDeferredProcessing;
   let resolvePendingEquipmentRequest;
@@ -3265,6 +3268,7 @@ try {
     'A fresh analysis after pending reset', 'Completed answer for transaction B.', 'Can you expand on that?'
   ], 'a follow-up after the cancelled relation remains scoped to the fresh analysis');
   const deferredRequest = appUi.chatProps.onSendMessage('deferred follow-up while processing');
+  await new Promise(resolve => setImmediate(resolve));
   appUi = renderApp();
   assert.equal(appUi.inputProps.resetDisabled, true, 'the reset control is disabled while processing');
   appUi.inputProps.onResetToDefaults();
@@ -3351,6 +3355,7 @@ try {
     'the advisory-only response preserves the last committed amount');
 
   const cancelledRequest = appUi.chatProps.onSendMessage(cancelledQuestion);
+  await new Promise(resolve => setImmediate(resolve));
   appUi = renderApp();
   assert.equal(appUi.chatProps.isLoading, true, 'the new request is in flight');
   assert.equal(appUi.journalProps?.groups[0].totalDebit, 72000,
@@ -3548,6 +3553,7 @@ try {
     'the clarification answer commits the S$1,000 rent journal');
 
   const pendingEquipment = appUi.chatProps.onSendMessage(pendingEquipmentQuestion);
+  await new Promise(resolve => setImmediate(resolve));
   appUi = renderApp();
   assert.equal(appUi.chatProps.isLoading, true, 'the separate equipment analysis is in flight');
   assert.equal(appUi.journalProps.groups[0].totalDebit, 1000,
