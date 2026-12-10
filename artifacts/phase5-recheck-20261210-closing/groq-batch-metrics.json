@@ -1,0 +1,629 @@
+{
+  "testedCommit": "6d45be3baa258a7cd366b1bcf2ad5546e0a6237c",
+  "provider": "groq",
+  "model": "openai/gpt-oss-20b",
+  "nodeVersion": "v22.23.5",
+  "startedAt": "2026-12-10T01:21:22.131Z",
+  "cap": 12,
+  "minimumDispatchIntervalMs": 5100,
+  "groqTokenPacingPerMinute": 8000,
+  "requestedOrder": [
+    "3c",
+    "3e",
+    "3a"
+  ],
+  "validation": {
+    "controls": [
+      {
+        "statuses": [
+          400,
+          200
+        ],
+        "minimumGapMs": 5118.55,
+        "hardStop": null
+      },
+      {
+        "statuses": [
+          429
+        ],
+        "minimumGapMs": null,
+        "hardStop": "HTTP_429"
+      },
+      {
+        "statuses": [
+          503
+        ],
+        "minimumGapMs": null,
+        "hardStop": "UNRECOVERED_5XX"
+      }
+    ],
+    "redactionPassed": true
+  },
+  "cases": [
+    {
+      "id": "3c",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "exactPr43QuestionAndPreferences": true,
+      "attemptsRemainingAtStart": 12,
+      "externalFetches": [
+        {
+          "host": "www.mom.gov.sg",
+          "status": 200
+        }
+      ],
+      "blockedNetwork": 0,
+      "understanding": {
+        "schemaVersion": 2,
+        "rootAuthorities": [
+          "UNKNOWN"
+        ],
+        "issueCount": 1
+      },
+      "synthesisPacket": {
+        "passages": 4,
+        "bindings": 1,
+        "estimatedInputTokens": 1780,
+        "requestedIssues": [
+          {
+            "issueId": "issue_a1c73b0c",
+            "applicationStatus": "NOT_REQUIRED",
+            "passageCount": 4
+          }
+        ],
+        "syntheticPlanIssue": false
+      },
+      "generationEnums": {
+        "total": 1,
+        "valid": 1
+      },
+      "proposedClaims": [
+        {
+          "id": "c1",
+          "kind": "RULE",
+          "issueId": "issue_a1c73b0c",
+          "supportIds": [
+            "passage-1",
+            "passage-2",
+            "passage-3",
+            "passage-4"
+          ],
+          "citesCurrentQuestion": true
+        }
+      ],
+      "verifierEnums": {
+        "support": {
+          "total": 1,
+          "valid": 1
+        },
+        "claimType": {
+          "total": 1,
+          "valid": 1
+        }
+      },
+      "aud01": [
+        {
+          "claimId": "c1",
+          "support": "SUPPORTED",
+          "claimType": "RULE"
+        }
+      ],
+      "wallMs": 11004.8,
+      "answerPath": "AI_GROUNDED_SYNTHESIS",
+      "providerStatus": "SUCCEEDED",
+      "sourceMapPath": null,
+      "journals": {
+        "directGroups": 0,
+        "committedDirectGroups": 0,
+        "projectedGroups": 0
+      },
+      "officialCitationCount": 1,
+      "mappedIssues": [
+        {
+          "id": "issue_a1c73b0c",
+          "governingAuthorities": [
+            "MOM"
+          ],
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+          "status": "MAPPED",
+          "mappedTopicIds": [
+            "mom-salary-payment"
+          ]
+        }
+      ],
+      "admittedIssueEvidence": [
+        {
+          "issueId": "issue_a1c73b0c",
+          "applicationStatus": "NOT_REQUIRED",
+          "evidenceStatus": "VERIFIED",
+          "sources": [
+            {
+              "provenance": "LIVE_EXTERNAL",
+              "reviewedMas": false
+            }
+          ]
+        }
+      ],
+      "gaps": [],
+      "verification": {
+        "providerCalls": 2,
+        "providerAttempts": 2,
+        "semanticVerificationCalls": 1,
+        "claims": [
+          {
+            "id": "c1",
+            "kind": "RULE",
+            "outcome": "ADMITTED",
+            "admittedPassageIds": [
+              "passage-1",
+              "passage-2",
+              "passage-3",
+              "passage-4"
+            ],
+            "semanticSupport": "SUPPORTED",
+            "withheldReason": null
+          }
+        ]
+      },
+      "renderedChecks": {
+        "ordinary7": true,
+        "overtime14": true
+      },
+      "acceptance": {
+        "status": "PARTIAL",
+        "observation": "The PR #59 UNKNOWN root shape recurred. The app reached one source-only mapped salary issue with one MOM fetch and no plan or concept gap. The only proposed claim gave both deadlines and AUD-01 admitted it. Groq omitted the requested practical steps."
+      }
+    },
+    {
+      "id": "3e",
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "exactPr43QuestionAndPreferences": true,
+      "attemptsRemainingAtStart": 9,
+      "externalFetches": [],
+      "blockedNetwork": 0,
+      "understanding": {
+        "schemaVersion": 2,
+        "rootAuthorities": [
+          "MAS"
+        ],
+        "issueCount": 2
+      },
+      "synthesisPacket": {
+        "passages": 2,
+        "bindings": 0,
+        "estimatedInputTokens": 2145,
+        "requestedIssues": [
+          {
+            "issueId": "issue_b69410d5",
+            "applicationStatus": "UNRESOLVED",
+            "passageCount": 1
+          },
+          {
+            "issueId": "issue_670f8186",
+            "applicationStatus": "UNRESOLVED",
+            "passageCount": 1
+          }
+        ],
+        "syntheticPlanIssue": false
+      },
+      "generationEnums": {
+        "total": 4,
+        "valid": 4
+      },
+      "proposedClaims": [
+        {
+          "id": "c1",
+          "kind": "RULE",
+          "issueId": "issue_b69410d5",
+          "supportIds": [
+            "passage-1"
+          ],
+          "citesCurrentQuestion": true
+        },
+        {
+          "id": "c2",
+          "kind": "RULE",
+          "issueId": "issue_670f8186",
+          "supportIds": [
+            "passage-2"
+          ],
+          "citesCurrentQuestion": true
+        },
+        {
+          "id": "c3",
+          "kind": "LIMITATION",
+          "issueId": "issue_b69410d5",
+          "supportIds": [
+            "passage-1",
+            "passage-2"
+          ],
+          "citesCurrentQuestion": true
+        },
+        {
+          "id": "c4",
+          "kind": "LIMITATION",
+          "issueId": "issue_670f8186",
+          "supportIds": [
+            "passage-2"
+          ],
+          "citesCurrentQuestion": true
+        }
+      ],
+      "verifierEnums": {
+        "support": {
+          "total": 3,
+          "valid": 3
+        },
+        "claimType": {
+          "total": 3,
+          "valid": 3
+        }
+      },
+      "aud01": [
+        {
+          "claimId": "c1",
+          "support": "SUPPORTED",
+          "claimType": "RULE"
+        },
+        {
+          "claimId": "c2",
+          "support": "SUPPORTED",
+          "claimType": "RULE"
+        },
+        {
+          "claimId": "c4",
+          "support": "UNSUPPORTED",
+          "claimType": "RULE"
+        }
+      ],
+      "wallMs": 10974.05,
+      "answerPath": "AI_GROUNDED_SYNTHESIS",
+      "providerStatus": "SUCCEEDED",
+      "sourceMapPath": null,
+      "journals": {
+        "directGroups": 0,
+        "committedDirectGroups": 0,
+        "projectedGroups": 0
+      },
+      "officialCitationCount": 1,
+      "mappedIssues": [
+        {
+          "id": "issue_b69410d5",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "status": "MAPPED",
+          "mappedTopicIds": [
+            "mas-fund-management-exemptions"
+          ]
+        },
+        {
+          "id": "issue_670f8186",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "status": "MAPPED",
+          "mappedTopicIds": [
+            "mas-fund-management-exemptions"
+          ]
+        }
+      ],
+      "admittedIssueEvidence": [
+        {
+          "applicationStatus": "UNRESOLVED",
+          "evidenceStatus": "VERIFIED",
+          "sources": [
+            {
+              "provenance": "LOCAL_STATIC",
+              "reviewedMas": true
+            }
+          ]
+        },
+        {
+          "applicationStatus": "UNRESOLVED",
+          "evidenceStatus": "VERIFIED",
+          "sources": [
+            {
+              "provenance": "LOCAL_STATIC",
+              "reviewedMas": true
+            }
+          ]
+        }
+      ],
+      "gaps": [],
+      "verification": {
+        "providerCalls": 2,
+        "providerAttempts": 2,
+        "semanticVerificationCalls": 1,
+        "claims": [
+          {
+            "id": "c1",
+            "kind": "RULE",
+            "outcome": "ADMITTED",
+            "admittedPassageIds": [
+              "passage-1"
+            ],
+            "semanticSupport": "SUPPORTED",
+            "withheldReason": null
+          },
+          {
+            "id": "c2",
+            "kind": "RULE",
+            "outcome": "ADMITTED",
+            "admittedPassageIds": [
+              "passage-2"
+            ],
+            "semanticSupport": "SUPPORTED",
+            "withheldReason": null
+          },
+          {
+            "id": "c4",
+            "kind": "LIMITATION",
+            "outcome": "WITHHELD",
+            "admittedPassageIds": [],
+            "semanticSupport": "UNSUPPORTED",
+            "withheldReason": "SEMANTIC_VERIFICATION_REJECTED"
+          },
+          {
+            "id": "c3",
+            "kind": "LIMITATION",
+            "outcome": "WITHHELD",
+            "admittedPassageIds": [],
+            "semanticSupport": null,
+            "withheldReason": "CROSS_ISSUE_EVIDENCE"
+          }
+        ]
+      },
+      "renderedChecks": {
+        "cmsLicence": true,
+        "classExemption": true
+      },
+      "acceptance": {
+        "status": "PARTIAL",
+        "observation": "Two issues remained UNRESOLVED and used reviewed local MAS guidance with no routing gaps. Groq rendered both general rules this time. One missing-facts LIMITATION cited evidence from both issues and was withheld before AUD-01. AUD-01 rejected the other limitation, so the answer lacked specific fact requests. No definitive eligibility conclusion rendered."
+      }
+    },
+    {
+      "id": "3a",
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "exactPr43QuestionAndPreferences": true,
+      "attemptsRemainingAtStart": 6,
+      "externalFetches": [],
+      "blockedNetwork": 0,
+      "understanding": {
+        "schemaVersion": 2,
+        "rootAuthorities": [
+          "IRAS"
+        ],
+        "issueCount": 1
+      },
+      "synthesisPacket": {
+        "passages": 6,
+        "bindings": 2,
+        "estimatedInputTokens": 2956,
+        "requestedIssues": [],
+        "syntheticPlanIssue": false
+      },
+      "generationEnums": {
+        "total": 2,
+        "valid": 2
+      },
+      "proposedClaims": [
+        {
+          "id": "c1",
+          "kind": "RULE",
+          "issueId": "whole-query",
+          "supportIds": [
+            "passage-1",
+            "passage-4"
+          ],
+          "citesCurrentQuestion": true
+        },
+        {
+          "id": "c2",
+          "kind": "LIMITATION",
+          "issueId": "whole-query",
+          "supportIds": [
+            "passage-2"
+          ],
+          "citesCurrentQuestion": true
+        }
+      ],
+      "wallMs": 51080.05,
+      "answerPath": "AI_GROUNDED_SYNTHESIS_FALLBACK",
+      "providerStatus": "NOT_ATTEMPTED",
+      "sourceMapPath": "NOT_NEEDED",
+      "journals": {
+        "directGroups": 0,
+        "committedDirectGroups": 0,
+        "projectedGroups": 0
+      },
+      "officialCitationCount": 2,
+      "mappedIssues": [],
+      "admittedIssueEvidence": [],
+      "gaps": [],
+      "verification": null,
+      "renderedChecks": {
+        "regulation27": true,
+        "regulation27DisallowedPhraseOccurrences": 3,
+        "unprefixedExclusionListMatch": false,
+        "renderedExclusionItemCount": 8
+      },
+      "acceptance": {
+        "status": "FAIL",
+        "observation": "The synthesis request returned HTTP 200 with two valid claim kinds. The app returned the admitted local-evidence fallback before AUD-01. The fallback preserved Regulation 27, all eight exclusions, official citations, and registration, use, ownership or hire fact requests. The earlier categorical-denial verifier behavior was not exercised."
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "caseId": "3c",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": null,
+      "estimatedInput": 1987,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1718,
+        "outputTokens": 386,
+        "thinkingTokens": 210
+      },
+      "elapsedMs": 925.12,
+      "limitTpm": 8000,
+      "remainingTpm": 5477,
+      "dispatchOffsetMs": 0
+    },
+    {
+      "attempt": 2,
+      "caseId": "3c",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 5113.61,
+      "estimatedInput": 1780,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1643,
+        "outputTokens": 136,
+        "thinkingTokens": 28
+      },
+      "elapsedMs": 637.94,
+      "limitTpm": 8000,
+      "remainingTpm": 4260,
+      "dispatchOffsetMs": 5113.61
+    },
+    {
+      "attempt": 3,
+      "caseId": "3c",
+      "stage": "claim_verification",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 5112.75,
+      "estimatedInput": 1461,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1332,
+        "outputTokens": 162,
+        "thinkingTokens": 131
+      },
+      "elapsedMs": 629.33,
+      "limitTpm": 8000,
+      "remainingTpm": 3859,
+      "dispatchOffsetMs": 10226.36
+    },
+    {
+      "attempt": 4,
+      "caseId": "3e",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 60378.04,
+      "estimatedInput": 1989,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1722,
+        "outputTokens": 538,
+        "thinkingTokens": 305
+      },
+      "elapsedMs": 1087.38,
+      "limitTpm": 8000,
+      "remainingTpm": 5377,
+      "dispatchOffsetMs": 70604.4
+    },
+    {
+      "attempt": 5,
+      "caseId": "3e",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 5113.12,
+      "estimatedInput": 2145,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1908,
+        "outputTokens": 462,
+        "thinkingTokens": 26
+      },
+      "elapsedMs": 1173.92,
+      "limitTpm": 8000,
+      "remainingTpm": 4386,
+      "dispatchOffsetMs": 75717.52
+    },
+    {
+      "attempt": 6,
+      "caseId": "3e",
+      "stage": "claim_verification",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 5115.79,
+      "estimatedInput": 2274,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1968,
+        "outputTokens": 287,
+        "thinkingTokens": 225
+      },
+      "elapsedMs": 618.59,
+      "limitTpm": 8000,
+      "remainingTpm": 2362,
+      "dispatchOffsetMs": 80833.31
+    },
+    {
+      "attempt": 7,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 60257.23,
+      "estimatedInput": 1981,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 1722,
+        "outputTokens": 309,
+        "cachedInputTokens": 1536,
+        "thinkingTokens": 135
+      },
+      "elapsedMs": 744.2,
+      "limitTpm": 8000,
+      "remainingTpm": 5740,
+      "dispatchOffsetMs": 141090.54
+    },
+    {
+      "attempt": 8,
+      "caseId": "3a",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "schemaFormat": true,
+      "gapMs": 5113.11,
+      "estimatedInput": 2956,
+      "usage": {
+        "provider": "groq",
+        "inputTokens": 2605,
+        "outputTokens": 256,
+        "thinkingTokens": 54
+      },
+      "elapsedMs": 832.56,
+      "limitTpm": 8000,
+      "remainingTpm": 4933,
+      "dispatchOffsetMs": 146203.65
+    }
+  ],
+  "attemptsUsed": 8,
+  "observedMinimumGapMs": 5112.75,
+  "hardStop": null,
+  "finishedAt": "2026-12-10T01:24:34.431Z",
+  "reportedPeakTokensInTrailing60Seconds": 6885,
+  "phase5AcceptanceClosed": false
+}
