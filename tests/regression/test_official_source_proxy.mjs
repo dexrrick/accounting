@@ -301,6 +301,41 @@ assert.equal(assetRequestPassedThrough, true, 'Cloudflare worker passes non-endp
 
 const originalWindow = globalThis.window;
 const originalFetch = globalThis.fetch;
+const rateLimitKeys = [];
+const workerEnv = {
+  ASSETS: { fetch: () => assert.fail('Official-source requests must be handled by the Worker') },
+  OFFICIAL_SOURCE_RATE_LIMITER: {
+    async limit({ key }) {
+      const success = !rateLimitKeys.includes(key);
+      rateLimitKeys.push(key);
+      return { success };
+    }
+  }
+};
+let workerUpstreamRequests = 0;
+globalThis.fetch = async url => {
+  assert.equal(url, irasUrl);
+  workerUpstreamRequests++;
+  return new Response(html, { headers: { 'content-type': 'text/html' } });
+};
+try {
+  const fromIp = ip => endpointRequest(irasUrl, { headers: { 'CF-Connecting-IP': ip } });
+  const allowed = await workerModule.fetch(fromIp('192.0.2.10'), workerEnv);
+  assert.equal(allowed.status, 200);
+  assert.equal((await allowed.json()).body, html);
+  const limited = await workerModule.fetch(fromIp('192.0.2.10'), workerEnv);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('cache-control'), 'no-store');
+  assert.match(limited.headers.get('content-type'), /^application\/json\b/);
+  assert.deepEqual(await limited.json(), { error: { message: 'Official source rate limit exceeded.' } });
+  assert.equal(workerUpstreamRequests, 1, 'a denied request never reaches the upstream');
+  assert.equal((await workerModule.fetch(fromIp('192.0.2.11'), workerEnv)).status, 200);
+  assert.equal((await workerModule.fetch(endpointRequest(irasUrl), workerEnv)).status, 200);
+  assert.deepEqual(rateLimitKeys, ['192.0.2.10', '192.0.2.10', '192.0.2.11', 'unknown']);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
 const routedCalls = [];
 globalThis.window = {};
 globalThis.fetch = async (input, init) => {
