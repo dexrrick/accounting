@@ -1,0 +1,1600 @@
+{
+  "testedCommit": "dc441e17bd7821225d47b81914933a9ecb733c7b",
+  "cleanCheckout": true,
+  "testedMergePullRequest": 58,
+  "provider": "Groq",
+  "model": "openai/gpt-oss-20b",
+  "entryPoint": "processAccountingQuery",
+  "nodeVersion": "v22.23.5",
+  "startedAt": "2026-12-10T00:22:16.381Z",
+  "cap": 12,
+  "minimumDispatchIntervalMs": 5100,
+  "assumedTpm": 8000,
+  "requestedOrder": [
+    "3c",
+    "3e",
+    "3a"
+  ],
+  "validation": {
+    "offlineHarness": {
+      "status": "PASS",
+      "checks": [
+        "native 400 to 200 retry",
+        "dispatch gap",
+        "redacted diagnostic allowlist",
+        "immediate 429 hard stop",
+        "unrecovered 503 hard stop"
+      ],
+      "observedMinimumDispatchGapMs": 5107.62,
+      "attempts": [
+        {
+          "number": 1,
+          "caseId": "offline",
+          "stage": "self_check",
+          "httpStatus": 400,
+          "providerHttpMs": 14.88,
+          "dispatchGapMs": null,
+          "pacingWaitMs": 0,
+          "responseFormat": "json_object",
+          "estimatedReservationTokens": 2697,
+          "estimatedBucketBeforeDispatch": 8000,
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "rateLimit": {
+            "tokenLimit": null,
+            "remainingTokens": null,
+            "resetTokens": null,
+            "retryAfterSeconds": null
+          },
+          "finishReason": null,
+          "providerErrorCode": "json_validate_failed"
+        },
+        {
+          "number": 2,
+          "caseId": "offline",
+          "stage": "self_check",
+          "httpStatus": 200,
+          "providerHttpMs": 0.7,
+          "dispatchGapMs": 5111.74,
+          "pacingWaitMs": 5096.65,
+          "responseFormat": "json_object",
+          "estimatedReservationTokens": 2697,
+          "estimatedBucketBeforeDispatch": 5984,
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "rateLimit": {
+            "tokenLimit": null,
+            "remainingTokens": null,
+            "resetTokens": null,
+            "retryAfterSeconds": null
+          },
+          "finishReason": null
+        },
+        {
+          "number": 3,
+          "caseId": "offline",
+          "stage": "self_check",
+          "httpStatus": 429,
+          "providerHttpMs": 1.91,
+          "dispatchGapMs": 5107.62,
+          "pacingWaitMs": 5106.4,
+          "responseFormat": "json_object",
+          "estimatedReservationTokens": 2699,
+          "estimatedBucketBeforeDispatch": 3968,
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "rateLimit": {
+            "tokenLimit": null,
+            "remainingTokens": null,
+            "resetTokens": null,
+            "retryAfterSeconds": null
+          },
+          "finishReason": null,
+          "providerErrorCode": "rate_limit_exceeded"
+        }
+      ],
+      "hardStop": {
+        "code": "GROQ_HTTP_429",
+        "caseId": "offline",
+        "stage": "self_check",
+        "attempt": 3
+      },
+      "upstreamErrorControl": {
+        "attempts": [
+          {
+            "number": 1,
+            "caseId": "offline-5xx",
+            "stage": "self_check",
+            "httpStatus": 503,
+            "providerHttpMs": 0.27,
+            "dispatchGapMs": null,
+            "pacingWaitMs": 0,
+            "responseFormat": "json_object",
+            "estimatedReservationTokens": 2697,
+            "estimatedBucketBeforeDispatch": 8000,
+            "inputTokens": null,
+            "outputTokens": null,
+            "thinkingTokens": null,
+            "cachedInputTokens": null,
+            "providerTotalTokens": null,
+            "rateLimit": {
+              "tokenLimit": null,
+              "remainingTokens": null,
+              "resetTokens": null,
+              "retryAfterSeconds": null
+            },
+            "finishReason": null,
+            "providerErrorCode": null
+          }
+        ],
+        "hardStop": {
+          "code": "GROQ_HTTP_503",
+          "caseId": "offline-5xx",
+          "stage": "self_check",
+          "attempt": 1
+        }
+      },
+      "harnessSha256": "f346375a0581f9dd3ec9ea25c3f336b0a20c70bc8ffee086b9932fb94380b4ee"
+    },
+    "lint": "PASSED",
+    "build": "PASSED",
+    "codexUsageReserve": {
+      "start": "TOOL_UNAVAILABLE",
+      "beforePublication": "TOOL_UNAVAILABLE"
+    },
+    "sourceAndTestsChanged": false,
+    "redaction": "Allowlisted telemetry, IDs, short semantic labels and public citations. No credentials, raw errors, full requests, source bodies or full model answers."
+  },
+  "pacing": "Observed token-limit and remaining-token headers with linear refill. Estimated reservation is wire bytes / 3 plus 128 framing and 2500 reply tokens. Inter-case wait is at least 60100 ms from the last dispatch. Pacing honors the application abort signal.",
+  "ledgerScope": "Groq attempts only. Source HTTP fetches are recorded separately by case.",
+  "cases": [
+    {
+      "id": "3c",
+      "authority": "MOM",
+      "exactPr43QuestionAndPreferences": true,
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "attemptsRemainingAtStart": 12,
+      "sourceFetches": [
+        {
+          "host": "www.mom.gov.sg",
+          "httpStatus": 200
+        }
+      ],
+      "blockedNetwork": [],
+      "synthesisPacket": {
+        "passageCount": 4,
+        "evidenceBindingCount": 1,
+        "compactionUsed": true,
+        "estimatedInputTokens": 1911,
+        "estimatedExpandedInputTokens": 2139,
+        "estimatedCompactionSavings": 228,
+        "legacyPlanMarkerPresent": false,
+        "syntheticPlanIssueIdPresent": false,
+        "requestedIssues": [
+          {
+            "id": "issue_a1c73b0c",
+            "subject": "MOM ordinary salary and overtime payment deadlines",
+            "applicationStatus": "NOT_REQUIRED",
+            "admittedPassageIds": [
+              "passage-1",
+              "passage-2",
+              "passage-3",
+              "passage-4"
+            ],
+            "factRequestCount": 0
+          }
+        ],
+        "passages": [
+          {
+            "id": "passage-1",
+            "issueId": "issue_a1c73b0c",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_92559e578cba",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-2",
+            "issueId": "issue_a1c73b0c",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_92559e578cba",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-3",
+            "issueId": "issue_a1c73b0c",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_92559e578cba",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-4",
+            "issueId": "issue_a1c73b0c",
+            "sourceRecordId": "LIVE_TOPIC_mom-salary-payment_92559e578cba",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          }
+        ]
+      },
+      "generationEnums": {
+        "assessed": true,
+        "total": 1,
+        "valid": 1,
+        "percentValid": 100,
+        "pipeEnumRejections": 0
+      },
+      "verifierEnums": {
+        "support": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        },
+        "claimType": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        }
+      },
+      "aud01": {
+        "status": "VERDICTS_RECEIVED",
+        "selectedClaims": [
+          {
+            "claimId": "c1",
+            "kind": "RULE",
+            "issueId": "issue_a1c73b0c",
+            "mustRemainConditional": true,
+            "citedPassages": [
+              {
+                "id": "passage-2",
+                "issueId": "issue_a1c73b0c"
+              },
+              {
+                "id": "passage-3",
+                "issueId": "issue_a1c73b0c"
+              }
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "claimId": "c1",
+            "support": "SUPPORTED",
+            "claimType": "RULE"
+          }
+        ],
+        "applicationVerification": {
+          "sourceAdmission": "EXISTING_PIPELINE_ADMITTED",
+          "claimValidation": "DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK",
+          "semanticVerificationCalls": 1,
+          "providerCalls": 2,
+          "providerAttempts": 2,
+          "providerElapsedMs": 8144,
+          "admittedClaimIds": [
+            "c1"
+          ],
+          "withheldClaimIds": [],
+          "claims": [
+            {
+              "claimId": "c1",
+              "kind": "RULE",
+              "outcome": "ADMITTED",
+              "admittedPassageIds": [
+                "passage-2",
+                "passage-3"
+              ],
+              "semanticSupport": "SUPPORTED"
+            }
+          ]
+        }
+      },
+      "execution": "RUN",
+      "semanticV2": {
+        "schemaVersion": 2,
+        "domain": "MOM_EMPLOYMENT",
+        "population": "EMPLOYEE",
+        "requestedOperation": "EXPLAIN_RULE",
+        "authorityCandidates": [
+          "UNKNOWN"
+        ],
+        "primarySubject": "payment deadline for salary and overtime",
+        "concepts": [
+          {
+            "label": "payment deadline",
+            "role": "PRIMARY"
+          },
+          {
+            "label": "overtime",
+            "role": "RELATED"
+          },
+          {
+            "label": "salary",
+            "role": "RELATED"
+          }
+        ],
+        "issues": [
+          {
+            "id": null,
+            "subject": "payment deadline for salary and overtime",
+            "population": "EMPLOYEE",
+            "domain": "MOM_EMPLOYMENT",
+            "operation": "EXPLAIN_RULE",
+            "governingAuthorities": [
+              "MOM"
+            ],
+            "mappedTopicIds": [],
+            "status": null,
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+            "unresolvedReason": null
+          }
+        ]
+      },
+      "proposedClaims": [
+        {
+          "id": "c1",
+          "kind": "RULE",
+          "issueId": "issue_a1c73b0c",
+          "supportIds": [
+            "passage-2",
+            "passage-3"
+          ],
+          "factRefs": [
+            "fact-current-question"
+          ]
+        }
+      ],
+      "answerPath": "AI_GROUNDED_SYNTHESIS",
+      "providerStatus": "SUCCEEDED",
+      "advisoryFailureStatus": null,
+      "journals": [
+        0,
+        0,
+        0
+      ],
+      "citations": [
+        {
+          "title": "MOM: Paying salary",
+          "url": "https://www.mom.gov.sg/employment-practices/salary/paying-salary"
+        }
+      ],
+      "routing": {
+        "sourceMapPath": null,
+        "uncoveredTopicIds": []
+      },
+      "wallMs": 10904.64,
+      "usage": {
+        "attempts": 3,
+        "httpStatuses": [
+          200,
+          200,
+          200
+        ],
+        "inputTokens": 4660,
+        "outputTokens": 726,
+        "thinkingTokens": 418,
+        "cachedInputTokens": null,
+        "providerTotalTokens": 5386,
+        "providerHttpMs": 2227.44
+      },
+      "perStage": {
+        "question_understanding": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1718,
+          "outputTokens": 386,
+          "thinkingTokens": 210,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2104,
+          "providerHttpMs": 990.78
+        },
+        "grounded_synthesis": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1742,
+          "outputTokens": 134,
+          "thinkingTokens": 33,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 1876,
+          "providerHttpMs": 661.15
+        },
+        "claim_verification": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1200,
+          "outputTokens": 206,
+          "thinkingTokens": 175,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 1406,
+          "providerHttpMs": 575.51
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "issuePlan": [
+        {
+          "id": "issue_a1c73b0c",
+          "subject": "MOM ordinary salary and overtime payment deadlines",
+          "population": "EMPLOYER",
+          "domain": "MOM_EMPLOYMENT",
+          "operation": "EXPLAIN_RULE",
+          "governingAuthorities": [
+            "MOM"
+          ],
+          "mappedTopicIds": [
+            "mom-salary-payment"
+          ],
+          "status": "MAPPED",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE",
+          "unresolvedReason": null
+        }
+      ],
+      "gaps": [
+        {
+          "code": "ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL",
+          "issueId": "issue-plan",
+          "subject": "Issue plan",
+          "reason": "The reconciled issue plan does not establish coverage of the complete question."
+        }
+      ],
+      "issueEvidence": [
+        {
+          "issueId": "issue_a1c73b0c",
+          "evidenceStatus": "VERIFIED",
+          "applicationStatus": "NOT_REQUIRED",
+          "sources": [
+            {
+              "id": "LIVE_TOPIC_mom-salary-payment_92559e578cba",
+              "provenance": "LIVE_EXTERNAL",
+              "url": "https://www.mom.gov.sg/employment-practices/salary/paying-salary"
+            }
+          ]
+        }
+      ],
+      "sourceFetchCount": 1,
+      "acceptance": {
+        "status": "PARTIAL",
+        "mappedSalaryIssueCount": 1,
+        "unroutedMaterialConcepts": 0,
+        "uncoveredIssueConcepts": 0,
+        "syntheticPlanGapCount": 1,
+        "ordinarySalarySevenDayDeadlineAud01Admitted": true,
+        "overtimeFourteenDayDeadlineAud01Admitted": true,
+        "practicalPayrollStepsProposed": false,
+        "practicalPayrollStepsAud01AdmittedAndRendered": false,
+        "crossIssueEvidenceRejections": 0,
+        "openFindings": [
+          "Synthetic issue-plan residual",
+          "No separate payroll-steps claim proposed or rendered"
+        ]
+      }
+    },
+    {
+      "id": "3e",
+      "authority": "MAS",
+      "exactPr43QuestionAndPreferences": true,
+      "outputPreference": {
+        "journal": false,
+        "statutory": false
+      },
+      "attemptsRemainingAtStart": 9,
+      "sourceFetches": [],
+      "blockedNetwork": [],
+      "synthesisPacket": {
+        "passageCount": 3,
+        "evidenceBindingCount": 0,
+        "compactionUsed": false,
+        "estimatedInputTokens": 2418,
+        "estimatedExpandedInputTokens": 2418,
+        "estimatedCompactionSavings": 0,
+        "legacyPlanMarkerPresent": false,
+        "syntheticPlanIssueIdPresent": false,
+        "requestedIssues": [
+          {
+            "id": "issue_69afccc4",
+            "subject": "MAS licensing requirement for managing external investors' portfolios",
+            "applicationStatus": "UNRESOLVED",
+            "admittedPassageIds": [
+              "passage-1"
+            ],
+            "factRequestCount": 0
+          },
+          {
+            "id": "issue_57c537ff",
+            "subject": "Eligibility for MAS licensing exemption",
+            "applicationStatus": "UNRESOLVED",
+            "admittedPassageIds": [
+              "passage-2",
+              "passage-3"
+            ],
+            "factRequestCount": 0
+          }
+        ],
+        "passages": [
+          {
+            "id": "passage-1",
+            "issueId": "issue_69afccc4",
+            "sourceRecordId": "MAS_FUND_MANAGEMENT_LICENSING_GUIDANCE",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-2",
+            "issueId": "issue_57c537ff",
+            "sourceRecordId": "MAS_FUND_MANAGEMENT_LICENSING_GUIDANCE",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-3",
+            "issueId": "issue_57c537ff",
+            "sourceRecordId": "MAS_FUND_MANAGEMENT_LICENSING_GUIDANCE",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          }
+        ]
+      },
+      "generationEnums": {
+        "assessed": true,
+        "total": 2,
+        "valid": 2,
+        "percentValid": 100,
+        "pipeEnumRejections": 0
+      },
+      "verifierEnums": {
+        "support": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        },
+        "claimType": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        }
+      },
+      "aud01": {
+        "status": "VERDICTS_RECEIVED",
+        "selectedClaims": [
+          {
+            "claimId": "l2",
+            "kind": "LIMITATION",
+            "issueId": "issue_57c537ff",
+            "mustRemainConditional": true,
+            "citedPassages": [
+              {
+                "id": "passage-2",
+                "issueId": "issue_57c537ff"
+              },
+              {
+                "id": "passage-3",
+                "issueId": "issue_57c537ff"
+              }
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "claimId": "l2",
+            "support": "SUPPORTED",
+            "claimType": "RULE"
+          }
+        ],
+        "applicationVerification": {
+          "sourceAdmission": "EXISTING_PIPELINE_ADMITTED",
+          "claimValidation": "DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK",
+          "semanticVerificationCalls": 1,
+          "providerCalls": 2,
+          "providerAttempts": 2,
+          "providerElapsedMs": 12737,
+          "admittedClaimIds": [
+            "l2"
+          ],
+          "withheldClaimIds": [
+            "l1"
+          ],
+          "claims": [
+            {
+              "claimId": "l2",
+              "kind": "LIMITATION",
+              "outcome": "ADMITTED",
+              "admittedPassageIds": [
+                "passage-2",
+                "passage-3"
+              ],
+              "semanticSupport": "SUPPORTED"
+            },
+            {
+              "claimId": "l1",
+              "kind": "LIMITATION",
+              "outcome": "WITHHELD",
+              "admittedPassageIds": [],
+              "withheldReason": "UNSUPPORTED_NUMERIC_OR_PROVISION"
+            }
+          ]
+        }
+      },
+      "execution": "RUN",
+      "semanticV2": {
+        "schemaVersion": 2,
+        "domain": "MAS_FUNDS",
+        "population": "COMPANY",
+        "requestedOperation": "DETERMINE_TREATMENT",
+        "authorityCandidates": [
+          "MAS"
+        ],
+        "primarySubject": "MAS licensing or exemptions for managing external investors' portfolios",
+        "concepts": [
+          {
+            "label": "MAS licensing",
+            "role": "PRIMARY"
+          },
+          {
+            "label": "exemption",
+            "role": "RELATED"
+          }
+        ],
+        "issues": [
+          {
+            "id": null,
+            "subject": "MAS licensing requirement for managing external investors' portfolios",
+            "population": "COMPANY",
+            "domain": "MAS_FUNDS",
+            "operation": "DETERMINE_TREATMENT",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "mappedTopicIds": [],
+            "status": null,
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "unresolvedReason": null
+          },
+          {
+            "id": null,
+            "subject": "Eligibility for MAS licensing exemption",
+            "population": "COMPANY",
+            "domain": "MAS_FUNDS",
+            "operation": "DETERMINE_TREATMENT",
+            "governingAuthorities": [
+              "MAS"
+            ],
+            "mappedTopicIds": [],
+            "status": null,
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "unresolvedReason": null
+          }
+        ]
+      },
+      "proposedClaims": [
+        {
+          "id": "l1",
+          "kind": "LIMITATION",
+          "issueId": "issue_69afccc4",
+          "supportIds": [
+            "passage-1"
+          ],
+          "factRefs": [
+            "fact-current-question"
+          ]
+        },
+        {
+          "id": "l2",
+          "kind": "LIMITATION",
+          "issueId": "issue_57c537ff",
+          "supportIds": [
+            "passage-2",
+            "passage-3"
+          ],
+          "factRefs": [
+            "fact-current-question"
+          ]
+        }
+      ],
+      "answerPath": "AI_GROUNDED_SYNTHESIS",
+      "providerStatus": "SUCCEEDED",
+      "advisoryFailureStatus": null,
+      "journals": [
+        0,
+        0,
+        0
+      ],
+      "citations": [
+        {
+          "title": "MAS: Fund Management Licensing",
+          "url": "https://www.mas.gov.sg/regulation/capital-markets/apply-for-licensing-or-registration-of-capital-market-entities/fund-management-licensing"
+        }
+      ],
+      "routing": {
+        "sourceMapPath": null,
+        "uncoveredTopicIds": []
+      },
+      "wallMs": 13956.59,
+      "usage": {
+        "attempts": 3,
+        "httpStatuses": [
+          200,
+          200,
+          200
+        ],
+        "inputTokens": 5209,
+        "outputTokens": 1253,
+        "thinkingTokens": 570,
+        "cachedInputTokens": null,
+        "providerTotalTokens": 6462,
+        "providerHttpMs": 2691.5
+      },
+      "perStage": {
+        "question_understanding": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1722,
+          "outputTokens": 521,
+          "thinkingTokens": 281,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2243,
+          "providerHttpMs": 1018.83
+        },
+        "grounded_synthesis": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 2125,
+          "outputTokens": 424,
+          "thinkingTokens": 12,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2549,
+          "providerHttpMs": 955.75
+        },
+        "claim_verification": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1362,
+          "outputTokens": 308,
+          "thinkingTokens": 277,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 1670,
+          "providerHttpMs": 716.92
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "issuePlan": [
+        {
+          "id": "issue_69afccc4",
+          "subject": "MAS licensing requirement for managing external investors' portfolios",
+          "population": "COMPANY",
+          "domain": "MAS_FUNDS",
+          "operation": "DETERMINE_TREATMENT",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "mappedTopicIds": [
+            "mas-fund-management-exemptions"
+          ],
+          "status": "MAPPED",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "unresolvedReason": null
+        },
+        {
+          "id": "issue_57c537ff",
+          "subject": "Eligibility for MAS licensing exemption",
+          "population": "COMPANY",
+          "domain": "MAS_FUNDS",
+          "operation": "DETERMINE_TREATMENT",
+          "governingAuthorities": [
+            "MAS"
+          ],
+          "mappedTopicIds": [
+            "mas-fund-management-exemptions"
+          ],
+          "status": "MAPPED",
+          "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+          "unresolvedReason": null
+        }
+      ],
+      "gaps": [],
+      "issueEvidence": [
+        {
+          "issueId": "issue_69afccc4",
+          "evidenceStatus": "VERIFIED",
+          "applicationStatus": "UNRESOLVED",
+          "sources": [
+            {
+              "id": "MAS_FUND_MANAGEMENT_LICENSING_GUIDANCE",
+              "provenance": "LOCAL_STATIC",
+              "url": "https://www.mas.gov.sg/regulation/capital-markets/apply-for-licensing-or-registration-of-capital-market-entities/fund-management-licensing"
+            }
+          ]
+        },
+        {
+          "issueId": "issue_57c537ff",
+          "evidenceStatus": "VERIFIED",
+          "applicationStatus": "UNRESOLVED",
+          "sources": [
+            {
+              "id": "MAS_FUND_MANAGEMENT_LICENSING_GUIDANCE",
+              "provenance": "LOCAL_STATIC",
+              "url": "https://www.mas.gov.sg/regulation/capital-markets/apply-for-licensing-or-registration-of-capital-market-entities/fund-management-licensing"
+            }
+          ]
+        }
+      ],
+      "sourceFetchCount": 0,
+      "acceptance": {
+        "status": "PARTIAL",
+        "mappedDetermineTreatmentIssueCount": 2,
+        "localReviewedEvidenceForBoth": true,
+        "unroutedMaterialConcepts": 0,
+        "unassignedQueryTopics": 0,
+        "syntheticPlanGapCount": 0,
+        "applicationStatuses": [
+          "UNRESOLVED",
+          "UNRESOLVED"
+        ],
+        "cmsLicenceDutyRendered": false,
+        "conditionalClassExemptionRuleRendered": false,
+        "issueScopedMissingFactsLimitationAud01Admitted": true,
+        "missingFactsRendered": [
+          "regulated activities",
+          "investor relationships and classifications",
+          "types of assets",
+          "applicable licences or exemptions"
+        ],
+        "evidenceGapNonLimitationRejections": 0,
+        "unsupportedEligibilityFindingRendered": false,
+        "openFindings": [
+          "Generation emitted only limitations and omitted the general licence duty and conditional exemption rule",
+          "First limitation withheld with UNSUPPORTED_NUMERIC_OR_PROVISION"
+        ]
+      }
+    },
+    {
+      "id": "3a",
+      "authority": "IRAS",
+      "exactPr43QuestionAndPreferences": true,
+      "outputPreference": {
+        "journal": false,
+        "statutory": true
+      },
+      "attemptsRemainingAtStart": 6,
+      "sourceFetches": [],
+      "blockedNetwork": [],
+      "synthesisPacket": {
+        "passageCount": 6,
+        "evidenceBindingCount": 2,
+        "compactionUsed": true,
+        "estimatedInputTokens": 2945,
+        "estimatedExpandedInputTokens": 3199,
+        "estimatedCompactionSavings": 254,
+        "legacyPlanMarkerPresent": false,
+        "syntheticPlanIssueIdPresent": false,
+        "requestedIssues": [],
+        "passages": [
+          {
+            "id": "passage-1",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-2",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-3",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-4",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-5",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          },
+          {
+            "id": "passage-6",
+            "issueId": "whole-query",
+            "sourceRecordId": "IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS",
+            "supportKind": "EXACT_SOURCE_QUOTE"
+          }
+        ]
+      },
+      "generationEnums": {
+        "assessed": true,
+        "total": 1,
+        "valid": 1,
+        "percentValid": 100,
+        "pipeEnumRejections": 0
+      },
+      "verifierEnums": {
+        "support": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        },
+        "claimType": {
+          "assessed": true,
+          "total": 1,
+          "valid": 1,
+          "percentValid": 100,
+          "pipeEnumRejections": 0
+        }
+      },
+      "aud01": {
+        "status": "VERDICTS_RECEIVED",
+        "selectedClaims": [
+          {
+            "claimId": "c1",
+            "kind": "RULE",
+            "issueId": null,
+            "mustRemainConditional": true,
+            "citedPassages": [
+              {
+                "id": "passage-1",
+                "issueId": "whole-query"
+              },
+              {
+                "id": "passage-2",
+                "issueId": "whole-query"
+              }
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "claimId": "c1",
+            "support": "SUPPORTED",
+            "claimType": "RULE"
+          }
+        ],
+        "applicationVerification": {
+          "sourceAdmission": "EXISTING_PIPELINE_ADMITTED",
+          "claimValidation": "DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK",
+          "semanticVerificationCalls": 1,
+          "providerCalls": 2,
+          "providerAttempts": 2,
+          "providerElapsedMs": 18003,
+          "admittedClaimIds": [
+            "c1"
+          ],
+          "withheldClaimIds": [],
+          "claims": [
+            {
+              "claimId": "c1",
+              "kind": "RULE",
+              "outcome": "ADMITTED",
+              "admittedPassageIds": [
+                "passage-1",
+                "passage-2"
+              ],
+              "semanticSupport": "SUPPORTED"
+            }
+          ]
+        }
+      },
+      "execution": "RUN",
+      "semanticV2": {
+        "schemaVersion": 2,
+        "domain": "IRAS_GST",
+        "population": "COMPANY",
+        "requestedOperation": "CHECK_ELIGIBILITY",
+        "authorityCandidates": [
+          "IRAS"
+        ],
+        "primarySubject": "input GST recovery for private motor car",
+        "concepts": [
+          {
+            "label": "input GST recovery",
+            "role": "PRIMARY"
+          },
+          {
+            "label": "restrictions and exceptions",
+            "role": "RELATED"
+          }
+        ],
+        "issues": [
+          {
+            "id": null,
+            "subject": "input GST recovery eligibility for private motor car",
+            "population": "COMPANY",
+            "domain": "IRAS_GST",
+            "operation": "CHECK_ELIGIBILITY",
+            "governingAuthorities": [
+              "IRAS"
+            ],
+            "mappedTopicIds": [],
+            "status": null,
+            "evidenceRequirement": "AUTHORITATIVE_SOURCE_AND_CASE_FACTS",
+            "unresolvedReason": null
+          }
+        ]
+      },
+      "proposedClaims": [
+        {
+          "id": "c1",
+          "kind": "RULE",
+          "issueId": "whole-query",
+          "supportIds": [
+            "passage-1",
+            "passage-2"
+          ],
+          "factRefs": [
+            "fact-current-question"
+          ]
+        }
+      ],
+      "answerPath": "AI_GROUNDED_SYNTHESIS",
+      "providerStatus": "SUCCEEDED",
+      "advisoryFailureStatus": null,
+      "journals": [
+        0,
+        0,
+        0
+      ],
+      "citations": [
+        {
+          "title": "IRAS: Motor Vehicles Expenses",
+          "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses"
+        }
+      ],
+      "routing": {
+        "sourceMapPath": "NOT_NEEDED",
+        "uncoveredTopicIds": []
+      },
+      "wallMs": 18822.45,
+      "usage": {
+        "attempts": 3,
+        "httpStatuses": [
+          200,
+          200,
+          200
+        ],
+        "inputTokens": 5914,
+        "outputTokens": 787,
+        "thinkingTokens": 372,
+        "cachedInputTokens": null,
+        "providerTotalTokens": 6701,
+        "providerHttpMs": 2416.14
+      },
+      "perStage": {
+        "question_understanding": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1722,
+          "outputTokens": 365,
+          "thinkingTokens": 167,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2087,
+          "providerHttpMs": 562.89
+        },
+        "grounded_synthesis": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 2598,
+          "outputTokens": 283,
+          "thinkingTokens": 97,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 2881,
+          "providerHttpMs": 1021.12
+        },
+        "claim_verification": {
+          "attempts": 1,
+          "httpStatuses": [
+            200
+          ],
+          "inputTokens": 1594,
+          "outputTokens": 139,
+          "thinkingTokens": 108,
+          "cachedInputTokens": null,
+          "providerTotalTokens": 1733,
+          "providerHttpMs": 832.13
+        },
+        "accounting_response": {
+          "attempts": 0,
+          "httpStatuses": [],
+          "inputTokens": null,
+          "outputTokens": null,
+          "thinkingTokens": null,
+          "cachedInputTokens": null,
+          "providerTotalTokens": null,
+          "providerHttpMs": null
+        }
+      },
+      "issuePlan": [],
+      "gaps": [],
+      "issueEvidence": [],
+      "sourceFetchCount": 0,
+      "acceptance": {
+        "status": "PARTIAL",
+        "retrievalAndRenderingTargetsPassed": true,
+        "regulation27Rendered": true,
+        "regulation25ExclusionMarkersRendered": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h"
+        ],
+        "completeListMatchesReviewedFixture": true,
+        "officialIrasCitationRendered": true,
+        "vehicleFactRequestsRendered": [
+          "registration",
+          "use and applicable exception",
+          "ownership or hire/lease"
+        ],
+        "categoricalGstDenialMatchingCaseRenderedWhileVehicleFactsRemainOpen": true,
+        "mixedClaimWithheldWithSemanticVerificationRejected": false,
+        "openFindings": [
+          "AUD-01 classified the categorical denial matching the case as RULE despite mustRemainConditional=true"
+        ]
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "number": 1,
+      "caseId": "3c",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "providerHttpMs": 990.78,
+      "dispatchGapMs": null,
+      "pacingWaitMs": 0,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 5396,
+      "estimatedBucketBeforeDispatch": 8000,
+      "inputTokens": 1718,
+      "outputTokens": 386,
+      "thinkingTokens": 210,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2104,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 5897,
+        "resetTokens": "15.772s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 2,
+      "caseId": "3c",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "providerHttpMs": 661.15,
+      "dispatchGapMs": 5106.95,
+      "pacingWaitMs": 2484.42,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 5363,
+      "estimatedBucketBeforeDispatch": 6445,
+      "inputTokens": 1742,
+      "outputTokens": 134,
+      "thinkingTokens": 33,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 1876,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 4447,
+        "resetTokens": "26.647s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 3,
+      "caseId": "3c",
+      "stage": "claim_verification",
+      "httpStatus": 200,
+      "providerHttpMs": 575.51,
+      "dispatchGapMs": 5106.55,
+      "pacingWaitMs": 4419.07,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 4535,
+      "estimatedBucketBeforeDispatch": 5039,
+      "inputTokens": 1200,
+      "outputTokens": 206,
+      "thinkingTokens": 175,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 1406,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 3899,
+        "resetTokens": "30.757s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 4,
+      "caseId": "3e",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "providerHttpMs": 1018.83,
+      "dispatchGapMs": 60224.26,
+      "pacingWaitMs": 0,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 5399,
+      "estimatedBucketBeforeDispatch": 8000,
+      "inputTokens": 1722,
+      "outputTokens": 521,
+      "thinkingTokens": 281,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2243,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 5944,
+        "resetTokens": "15.42s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 5,
+      "caseId": "3e",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "providerHttpMs": 955.75,
+      "dispatchGapMs": 5106.34,
+      "pacingWaitMs": 3999.52,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 6094,
+      "estimatedBucketBeforeDispatch": 6488,
+      "inputTokens": 2125,
+      "outputTokens": 424,
+      "thinkingTokens": 12,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2549,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 3919,
+        "resetTokens": "30.607s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 6,
+      "caseId": "3e",
+      "stage": "claim_verification",
+      "httpStatus": 200,
+      "providerHttpMs": 716.92,
+      "dispatchGapMs": 8031,
+      "pacingWaitMs": 7062.61,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 4862,
+      "estimatedBucketBeforeDispatch": 4862,
+      "inputTokens": 1362,
+      "outputTokens": 308,
+      "thinkingTokens": 277,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 1670,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 3069,
+        "resetTokens": "36.982s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 7,
+      "caseId": "3a",
+      "stage": "question_understanding",
+      "httpStatus": 200,
+      "providerHttpMs": 562.89,
+      "dispatchGapMs": 60171.85,
+      "pacingWaitMs": 0,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 5388,
+      "estimatedBucketBeforeDispatch": 8000,
+      "inputTokens": 1722,
+      "outputTokens": 365,
+      "thinkingTokens": 167,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2087,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 6072,
+        "resetTokens": "14.46s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 8,
+      "caseId": "3a",
+      "stage": "grounded_synthesis",
+      "httpStatus": 200,
+      "providerHttpMs": 1021.12,
+      "dispatchGapMs": 5687.28,
+      "pacingWaitMs": 4894.77,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 6755,
+      "estimatedBucketBeforeDispatch": 6755,
+      "inputTokens": 2598,
+      "outputTokens": 283,
+      "thinkingTokens": 97,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 2881,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 3678,
+        "resetTokens": "32.415s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    },
+    {
+      "number": 9,
+      "caseId": "3a",
+      "stage": "claim_verification",
+      "httpStatus": 200,
+      "providerHttpMs": 832.13,
+      "dispatchGapMs": 12287.04,
+      "pacingWaitMs": 11251.06,
+      "responseFormat": "json_object",
+      "estimatedReservationTokens": 5179,
+      "estimatedBucketBeforeDispatch": 5180,
+      "inputTokens": 1594,
+      "outputTokens": 139,
+      "thinkingTokens": 108,
+      "cachedInputTokens": null,
+      "providerTotalTokens": 1733,
+      "rateLimit": {
+        "tokenLimit": 8000,
+        "remainingTokens": 3686,
+        "resetTokens": "32.355s",
+        "retryAfterSeconds": null
+      },
+      "finishReason": "stop"
+    }
+  ],
+  "finishedAt": "2026-12-10T00:24:59.051Z",
+  "hardStop": null,
+  "attemptsUsed": 9,
+  "observedMinimumDispatchGapMs": 5106.34,
+  "usage": {
+    "attempts": 9,
+    "httpStatuses": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "inputTokens": 15783,
+    "outputTokens": 2766,
+    "thinkingTokens": 1360,
+    "cachedInputTokens": null,
+    "providerTotalTokens": 18549,
+    "providerHttpMs": 7335.08
+  },
+  "phase5AcceptanceClosed": false,
+  "testDateSingapore": "2026-12-10",
+  "baselinePullRequests": [
+    43,
+    52,
+    54,
+    55,
+    57
+  ],
+  "liveProviderHardStopConditions": [
+    "HTTP 429",
+    "UNRECOVERED_HTTP_5XX"
+  ],
+  "noOtherProvidersOrCasesDispatched": true,
+  "maxReportedTokensInTrailing60SecondsByDispatchTime": 6701,
+  "comparison": {
+    "3c": {
+      "pr43": {
+        "providerInputTokens": 15127,
+        "passageCount": 65,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null
+      },
+      "pr52": {
+        "providerInputTokens": 2679,
+        "passageCount": 10,
+        "bindings": 3,
+        "expandedEstimate": 3747,
+        "sentEstimate": 2937,
+        "estimatedSaved": 810
+      },
+      "pr54": {
+        "providerInputTokens": null,
+        "passageCount": 10,
+        "bindings": 3,
+        "expandedEstimate": 3282,
+        "sentEstimate": 2536,
+        "estimatedSaved": 746,
+        "httpStatus": 503
+      },
+      "pr55": {
+        "providerInputTokens": 2229,
+        "passageCount": 10,
+        "bindings": 3,
+        "expandedEstimate": 3133,
+        "sentEstimate": 2376,
+        "estimatedSaved": 757
+      },
+      "pr57": {
+        "providerInputTokens": 1556,
+        "passageCount": 4,
+        "bindings": 1,
+        "expandedEstimate": 1936,
+        "sentEstimate": 1715,
+        "estimatedSaved": 221
+      },
+      "pr58": {
+        "providerInputTokens": 1742,
+        "passageCount": 4,
+        "bindings": 1,
+        "expandedEstimate": 2139,
+        "sentEstimate": 1911,
+        "estimatedSaved": 228
+      }
+    },
+    "3e": {
+      "pr43": {
+        "providerInputTokens": null,
+        "passageCount": null,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null
+      },
+      "pr52": {
+        "providerInputTokens": null,
+        "passageCount": null,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null
+      },
+      "pr54": {
+        "providerInputTokens": null,
+        "passageCount": null,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null,
+        "status": "NOT_RUN"
+      },
+      "pr55": {
+        "providerInputTokens": null,
+        "passageCount": null,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null
+      },
+      "pr57": {
+        "providerInputTokens": 2023,
+        "passageCount": 3,
+        "bindings": 0,
+        "expandedEstimate": 2278,
+        "sentEstimate": 2278,
+        "estimatedSaved": 0
+      },
+      "pr58": {
+        "providerInputTokens": 2125,
+        "passageCount": 3,
+        "bindings": 0,
+        "expandedEstimate": 2418,
+        "sentEstimate": 2418,
+        "estimatedSaved": 0
+      }
+    },
+    "3a": {
+      "pr43": {
+        "providerInputTokens": 1619,
+        "passageCount": 2,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null
+      },
+      "pr52": {
+        "providerInputTokens": 2455,
+        "passageCount": 6,
+        "bindings": 2,
+        "expandedEstimate": 3056,
+        "sentEstimate": 2802,
+        "estimatedSaved": 254
+      },
+      "pr54": {
+        "providerInputTokens": null,
+        "passageCount": null,
+        "bindings": null,
+        "expandedEstimate": null,
+        "sentEstimate": null,
+        "estimatedSaved": null,
+        "status": "NOT_RUN"
+      },
+      "pr55": {
+        "providerInputTokens": 2485,
+        "passageCount": 6,
+        "bindings": 2,
+        "expandedEstimate": 3056,
+        "sentEstimate": 2802,
+        "estimatedSaved": 254
+      },
+      "pr57": {
+        "providerInputTokens": 2509,
+        "passageCount": 6,
+        "bindings": 2,
+        "expandedEstimate": 3088,
+        "sentEstimate": 2834,
+        "estimatedSaved": 254
+      },
+      "pr58": {
+        "providerInputTokens": 2598,
+        "passageCount": 6,
+        "bindings": 2,
+        "expandedEstimate": 3199,
+        "sentEstimate": 2945,
+        "estimatedSaved": 254
+      }
+    }
+  }
+}
