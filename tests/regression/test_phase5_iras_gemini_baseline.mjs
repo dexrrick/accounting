@@ -67,7 +67,7 @@ const groqCase = JSON.parse(readFileSync(new URL(
 ), 'utf8')).cases.find(row => row.id === '3a');
 const definitiveDenial = 'Therefore, the company cannot recover the input GST on this purchase.';
 
-async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false, replayGroqClaims = false } = {}) {
+async function runCase({ failUnderstanding = false, failSynthesis = false, meaning = interpretation, testQuery = query, expectDiscovery = false, replayGroqClaims = false, replayGeminiDuplicates = false } = {}) {
   const stages = [];
   let mockFailure;
   let groundedContext;
@@ -99,14 +99,15 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
       if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
         stages.push('claim_verification');
         const packet = JSON.parse(prompt);
-        assert.deepEqual(packet.claims.map(item => item.claimId), proposedClaims.map(item => item.id));
+        assert.deepEqual(packet.claims.map(item => item.claimId),
+          replayGeminiDuplicates ? ['mixed-rule'] : proposedClaims.map(item => item.id));
         for (const claim of packet.claims) {
           assert.ok(claim.citedPassages.length, `claim ${claim.claimId} has independently admitted evidence`);
           assert.deepEqual(claim.citedPassages.map(passage => passage.id),
             proposedClaims.find(proposed => proposed.id === claim.claimId).supportIds);
           if (claim.claimId === 'c3') assert.ok(claim.citedFacts.some(fact => fact.id === 'fact-current-question'));
         }
-        if (replayGroqClaims) {
+        if (replayGroqClaims || replayGeminiDuplicates) {
           const mixedRule = packet.claims.find(claim => claim.claimId === 'mixed-rule');
           assert.equal(mixedRule.kind, 'RULE');
           assert.equal(mixedRule.mustRemainConditional, true);
@@ -177,6 +178,15 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
         },
         rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
       ];
+      if (replayGeminiDuplicates) {
+        assert.equal(restriction.id, 'passage-1');
+        proposedClaims = [
+          rule('restriction-first', restriction.completeAdmittedPassage, [restriction]),
+          rule('restriction-repeat', restriction.completeAdmittedPassage, [restriction]),
+          rule('exclusions', exclusions.completeAdmittedPassage, [exclusions]),
+          { ...rule('mixed-rule', definitiveDenial, [restriction]), factRefs: ['fact-current-question'] }
+        ];
+      }
       if (failUnderstanding || meaning === splitInterpretation) {
         proposedClaims.push(
           rule('c2', 'The motor car definition caps carriage at 7 passengers exclusive of the driver and its unladen weight at 3,000 kg. The definition excludes vehicles in the listed categories.', [exclusions]),
@@ -268,6 +278,15 @@ try {
   assert.ok(groq.result.messageText.includes(motorCarList), 'the two-passage rule renders all Regulation 25(1)(a)–(h) exclusions');
   assert.match(groq.result.messageText, /confirm the vehicle registration/);
   assertNoJournalGroups(groq.result);
+
+  const duplicate = await runCase({ replayGeminiDuplicates: true });
+  assert.deepEqual(duplicate.result.synthesisVerification.admittedClaimIds,
+    ['restriction-first', 'restriction-repeat', 'exclusions']);
+  assert.deepEqual(duplicate.result.synthesisVerification.withheldClaimIds, ['mixed-rule']);
+  assert.equal(duplicate.result.messageText.match(/disallowed under Regulation 27/g)?.length, 1);
+  assert.ok(duplicate.result.messageText.includes(motorCarList));
+  assert.ok(!duplicate.result.messageText.includes(definitiveDenial));
+  assertNoJournalGroups(duplicate.result);
 
   const distinctIssue = {
     ...splitInterpretation.issues[1], subject: 'GST reverse charge on imported services', mappedTopicIds: []

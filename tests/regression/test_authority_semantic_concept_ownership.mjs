@@ -590,12 +590,13 @@ try {
   ];
   const splitLicensing = await runBoundedCase({ query: licensingQuestion }, splitLicensingIssues.map(issue), understandingFor({
     ...licensingScope, authorityCandidates: ['MAS'], primarySubject: licensingScope.subject,
-    concepts: ['MAS licensing', 'exemption eligibility'],
+    concepts: ['MAS licensing', 'exemption eligibility', 'fund management', 'fund management activities', 'fund management services'],
     issues: splitLicensingIssues.map(semanticIssue)
   }));
   assert.deepEqual(splitLicensing.requests.map(request => [
     request.issue.id, request.retrievalIntent.requestedConcepts.map(concept => concept.label)
   ]), [['mas-licensing', ['MAS licensing']], ['mas-exemption', ['exemption eligibility']]]);
+  assert.ok(!splitLicensing.result.gaps.some(gap => /^fund management(?: activities| services)?$/i.test(gap.subject)));
   const licensingOnlyQuestion = 'We plan to manage external investors’ portfolios. What is the MAS licence requirement?';
   const licensingOnlyPlan = reconcileQuestionUnderstanding(
     licensingOnlyQuestion, classifyQuestion(licensingOnlyQuestion), licensingUnderstanding

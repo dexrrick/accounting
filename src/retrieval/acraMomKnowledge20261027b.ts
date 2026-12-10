@@ -36,8 +36,9 @@ export function isMomSalaryPeriodPaymentQuestion(query: string): boolean {
     && !/\b(?:acra|iras|income tax|cpf|central provident fund|mas|monetary authority|gst|ifrs|sfrs|accounting|journal|balance sheet)\b/i.test(query);
 }
 
-const ORDINARY_SALARY_DEADLINE_QUOTE = /Within 7 days after the end of the salary period\.?/i;
-const OVERTIME_SALARY_DEADLINE_QUOTE = /For overtime work, within 14 days after the end of the salary period\.?/i;
+// Anchor extraction as well as coverage so the page introduction cannot shadow the deadline bullet.
+const ORDINARY_SALARY_DEADLINE_QUOTE = /^(?:[•◦▪*-]\s*)?Within 7 days after the end of the salary period\s*\.?$/i;
+const OVERTIME_SALARY_DEADLINE_QUOTE = /^(?:[•◦▪*-]\s*)?For overtime work, within 14 days after the end of the salary period\s*\.?$/i;
 
 /** Check the corresponding admitted deadline bullet for a routed pay concept. */
 export function supportMomSalaryPeriodDeadlineConcept(text: string, label: string): boolean | undefined {
@@ -47,10 +48,7 @@ export function supportMomSalaryPeriodDeadlineConcept(text: string, label: strin
     : /^(?:(?:ordinary|regular) )?salary (?:payment )?(?:deadlines?|due dates?)$/.test(concept)
       ? ORDINARY_SALARY_DEADLINE_QUOTE : undefined;
   if (!deadline) return undefined;
-  return text.split(/\r?\n/).some(line => {
-    const quote = line.trim().replace(/^•\s*/, '');
-    return deadline.exec(quote)?.[0] === quote;
-  });
+  return text.split(/\r?\n/).some(line => deadline.test(line.trim()));
 }
 
 type RuleId = 'ACRA_AR_OFFICER_PARTICULARS_20261020' | 'ACRA_ANNUAL_RETURN_FILING_PROCESS'
@@ -564,7 +562,7 @@ export function selectAcraMomKnowledgeQuotes(input: AcraMomKnowledgeRuleRequest)
   if (!rule || !exactOfficialUrl(input.officialUrl, rule.officialUrl) || supportAcraMomKnowledgeRule(input) !== true) return [];
   const htmlInput = /<(?:!doctype|html|head|body|main|article|section|div|p|table|tr|td|li|h[1-6])\b/i.test(input.sourceText);
   const rawText = htmlInput
-    ? (/<table\b/i.test(input.sourceText)
+    ? (rule.id !== 'MOM_SALARY_PERIOD_DEADLINES' && /<table\b/i.test(input.sourceText)
       ? cleanHtmlTextPreservingTableCells(input.sourceText).replace(/\n{2,}/g, ' ').replace(/\s*\|\s*/g, ' ').replace(/[\t ]+/g, ' ').replace(/ *\n */g, '\n').trim()
       : cleanHtmlText(input.sourceText))
     : input.sourceText;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
-import { supportMomAcraMasCoverageRule } from '../../src/retrieval/momAcraMasCoverageRules.ts';
+import { isBoundedMasFundManagementExemptionConcept, supportMomAcraMasCoverageRule } from '../../src/retrieval/momAcraMasCoverageRules.ts';
 import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from '../../src/standards/masReviewedFundManagementGuidance.ts';
 import {
   reconcileQuestionUnderstanding,
@@ -195,11 +195,21 @@ for (const subject of [
   'licensing representative requirements', 'RFMC licensing transition', 'CMS licence application timeline',
   'payment services licensing exemption', 'exempt financial adviser'
 ]) {
+  assert.equal(isBoundedMasFundManagementExemptionConcept(subject), false, subject);
   const unrelatedMasSubject = reconcile(masExemptionQuery, [semanticIssue({
     subject, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'DETERMINE_TREATMENT'
   })]);
   assert.ok(!unrelatedMasSubject.issues.find(issue => issue.subject === subject)?.mappedTopicIds.includes('mas-fund-management-exemptions'),
     'The MAS exemption topic rejects out-of-scope subject: ' + subject);
+}
+
+for (const activity of ['fund management', 'fund management activities', 'fund management services']) {
+  assert.equal(isBoundedMasFundManagementExemptionConcept(activity), false, activity);
+  const activityOnly = reconcile(masExemptionQuery, [semanticIssue({
+    subject: activity, population: 'COMPANY', domain: 'MAS_FUNDS', authority: 'MAS', operation: 'EXPLAIN_RULE'
+  })]);
+  assert.ok(!activityOnly.issues.some(issue => issue.status === 'MAPPED' &&
+    issue.mappedTopicIds.includes('mas-fund-management-exemptions')));
 }
 
 const jointMasQuery = 'What MAS licensing requirements apply to fund management, and what fund management exemptions apply? What facts would you need to assess our position?';
