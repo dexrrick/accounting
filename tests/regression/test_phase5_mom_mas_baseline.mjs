@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
+import { getRequestedQuestionConcepts, reconcileQuestionUnderstanding } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';
 import { defaultSourceCache } from '../../src/retrieval/sourceCache.ts';
+import { supportMomSalaryPeriodDeadlineConcept } from '../../src/retrieval/acraMomKnowledge20261027b.ts';
 import { cleanHtmlText } from '../../src/retrieval/sourceAdapters.ts';
 import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from '../../src/standards/masReviewedFundManagementGuidance.ts';
 
@@ -97,19 +100,48 @@ function licensingClaims(packet) {
 const liveRecheck = JSON.parse(readFileSync(new URL(
   '../../artifacts/phase5-gemini-recheck-20261209-pr51/batch-metrics.json', import.meta.url
 ), 'utf8'));
-function replayLiveInterpretation(testCase, caseId) {
-  const { semanticV2, outputPreference } = liveRecheck.cases.find(row => row.id === caseId);
+function replayLiveInterpretation(testCase, caseId, metrics = liveRecheck) {
+  const { semanticV2, outputPreference } = metrics.cases.find(row => row.id === caseId);
   const original = interpretation(testCase);
   return {
     ...testCase, outputPreference, subject: semanticV2.issues[0].subject,
     interpretation: {
       ...original, ...semanticV2,
-      issues: semanticV2.issues.map((issue, index) => ({ ...original.issues[index], ...issue }))
+      concepts: semanticV2.concepts.map(({ label, concept, role }) => ({ concept: label ?? concept, role })),
+      issues: semanticV2.issues.map(({ id: _id, status: _status, unresolvedReason: _reason, ...issue }, index) =>
+        ({ ...original.issues[index], ...issue }))
     }
   };
 }
 const liveMom = replayLiveInterpretation(mom, '3c');
 const liveMas = replayLiveInterpretation(mas, '3e');
+const readRecheck = provider => JSON.parse(readFileSync(new URL(
+  `../../artifacts/phase5-${provider}-recheck-20261210-pr58/batch-metrics.json`, import.meta.url
+), 'utf8'));
+const pr60 = readRecheck('gemini');
+const pr60Mom = { ...replayLiveInterpretation(mom, '3c', pr60), liveStyle: true };
+const pr60Mas = replayLiveInterpretation(mas, '3e', pr60);
+const pr59Mom = { ...replayLiveInterpretation(mom, '3c', readRecheck('groq')), liveStyle: true };
+
+const separateCoverage = mom.query + ' Separately, who is covered by the Employment Act?';
+assert.ok(getRequestedQuestionConcepts(separateCoverage, pr60Mom.interpretation)
+  .some(concept => concept.label === 'Employment Act provisions'));
+const unrecognizedAsk = mom.query + ' Separately, explain the consequences of a disputed payroll arrangement.';
+assert.equal(reconcileQuestionUnderstanding(unrecognizedAsk, classifyQuestion(unrecognizedAsk),
+  { mode: 'DETERMINISTIC_FALLBACK', assessmentStatus: 'FAILED', failure: 'INVALID_RESPONSE' }
+).issuePlan.hasUnmappedResidual, true);
+
+const liveLead = 'In accordance with the Employment Act, your employer must pay your salary at least once a month and within 7 days after the end of the salary period. There are exceptions for overtime, resignation without notice and other situations.';
+const ordinaryLine = 'Within 7 days after the end of the salary period';
+const overtimeLine = 'For overtime work, within 14 days after the end of the salary period';
+for (const [line, label, otherLine, days] of [
+  [ordinaryLine, 'salary payment deadline', overtimeLine, 7],
+  [overtimeLine, 'overtime payment deadline', ordinaryLine, 14]
+]) {
+  assert.equal(supportMomSalaryPeriodDeadlineConcept(`  ▪ ${line} .  `, label), true);
+  assert.equal(supportMomSalaryPeriodDeadlineConcept(`${liveLead}\n${otherLine}`, label), false);
+  assert.equal(supportMomSalaryPeriodDeadlineConcept(line.replace(`${days} days`, '9 days'), label), false);
+}
 const { semanticV2: groqMasV2, outputPreference: groqMasOutput } = JSON.parse(readFileSync(new URL(
   '../../artifacts/phase5-groq-recheck-20261209-pr53/batch-metrics.json', import.meta.url
 ), 'utf8')).cases.find(row => row.id === '3e');
@@ -137,13 +169,14 @@ const missingDeadlines = [
 ].map(missingDeadline => ({ ...geminiMom, missingDeadline }));
 
 const originalFetch = globalThis.fetch;
-for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missingDeadlines]) {
+for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, pr60Mom, pr60Mas, pr59Mom, ...missingDeadlines]) {
   const isMom = testCase.authority === 'MOM';
   const { missingDeadline } = testCase;
   defaultSourceCache.clear();
   let sourceHtml = isMom
     ? readFileSync(new URL(`../fixtures/statutoryCoverageSources/${mom.sourceFixture}`, import.meta.url), 'utf8')
     : undefined;
+  if (testCase.liveStyle) sourceHtml = `<p>${liveLead}</p>` + sourceHtml;
   if (missingDeadline) {
     sourceHtml = sourceHtml.split('\n').filter(line => !line.includes('<strong>' + missingDeadline.days + ' days</strong>')).join('\n');
   }
@@ -175,9 +208,9 @@ for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missi
           assert.doesNotMatch(user, /issue-plan/, 'framing must not create a synthetic issue in the packet');
           if (isMom) {
             assert.match(system, /practical next steps, give concrete actions in a separate concise APPLICATION or RULE with the same issueId/);
-            assert.match(system, /admitted rules in supportIds and fact-current-question in factRefs/);
+            assert.match(system, /Use only admitted rules in supportIds and fact-current-question in factRefs/);
           } else {
-            assert.match(system, /user asks what facts are needed, use a LIMITATION with the same issueId/);
+            assert.match(system, /applicability is unresolved or the user asks what facts are needed, keep verified general RULE claims and add a separate LIMITATION with the same issueId/);
             assert.match(system, /that issue's admitted passages\. Cite those passages in supportIds and relevant user facts in factRefs/);
             assert.match(system, /Never cite gap-\* IDs in RULE or APPLICATION/);
           }
@@ -222,8 +255,12 @@ for (const testCase of [mom, mas, liveMom, liveMas, groqMas, geminiMom, ...missi
     assert.equal(result.answerPath, 'AI_GROUNDED_SYNTHESIS');
     assert.deepEqual(workstreams.issuePlan.issues.map(issue => [issue.subject, issue.status, issue.mappedTopicIds]),
       (testCase.interpretation || interpretation(testCase)).issues.map(issue =>
-        [issue.subject, 'MAPPED', [isMom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]));
-    if (testCase === liveMom) {
+        [testCase === pr59Mom ? 'MOM ordinary salary and overtime payment deadlines' : issue.subject,
+          'MAPPED', [isMom ? 'mom-salary-payment' : 'mas-fund-management-exemptions']]));
+    if ([liveMom, pr60Mom, pr59Mom].includes(testCase)) {
+      assert.equal(workstreams.issuePlan.issues[0].evidenceRequirement, 'AUTHORITATIVE_SOURCE');
+      assert.equal(workstreams.workstreams[0].issues[0].applicationStatus, 'NOT_REQUIRED');
+      assert.ok(!workstreams.gaps.some(gap => gap.code === 'ISSUE_CONCEPT_UNCOVERED'), JSON.stringify(workstreams.gaps));
       assert.ok(!workstreams.gaps.some(gap => gap.code === 'UNROUTED_MATERIAL_CONCEPT' || gap.issueId === 'issue-plan'),
         JSON.stringify(workstreams.gaps));
     }

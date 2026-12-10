@@ -2083,7 +2083,8 @@ function practicalStepsFollowOnForIssue(query: string, issue: SemanticQuestionIs
   if (issue.operation !== 'EXPLAIN_RULE' || ['ACCOUNTING', 'UNKNOWN'].includes(issue.domain)) return undefined;
   const clauses = queryClauses(query);
   return clauses.find((clause, index) => index > 0 && isPracticalStepsFollowOn(clause) &&
-    semanticConceptMatchesIssueClause(issue.subject, clauses[index - 1], issue.subject) &&
+    (semanticConceptMatchesIssueClause(issue.subject, clauses[index - 1], issue.subject) ||
+      isMomSalaryDeadlineIssue(issue) && isMomSalaryPeriodPaymentQuestion(clauses[index - 1])) &&
     semanticIssueFollowOnCanAttach(query, clauses, index - 1, index, issue.subject));
 }
 
@@ -2101,9 +2102,9 @@ function semanticLabelIsPracticalStepsFraming(
 }
 
 function isMomSalaryDeadlineIssue(issue: SemanticQuestionIssue): boolean {
-  return issue.domain === 'MOM_EMPLOYMENT' && issue.population === 'EMPLOYEE' && issue.operation === 'EXPLAIN_RULE' &&
-    issue.governingAuthorities.length === 1 && issue.governingAuthorities[0] === 'MOM' &&
-    isMomSalaryPeriodPaymentQuestion(issue.subject);
+  return issue.domain === 'MOM_EMPLOYMENT' && ['EMPLOYEE', 'EMPLOYER'].includes(issue.population) &&
+    issue.operation === 'EXPLAIN_RULE' && issue.governingAuthorities.length === 1 &&
+    issue.governingAuthorities[0] === 'MOM' && isMomSalaryPeriodPaymentQuestion(issue.subject);
 }
 
 /** A stated coverage premise is relevant to deadlines but asks for no separate Part IV rule. */
@@ -2112,7 +2113,9 @@ function momSalaryOvertimeCoveragePremise(query: string): string | undefined {
   const premise = clauses.find(clause =>
     /\b(?:is|are) covered (?:by|under)\b[^.!?;]*\bovertime provisions\b/i.test(clause) &&
     !/^(?:what|which|who|when|why|how|is|are|do|does|can|could|would|should|whether)\b/i.test(clause));
-  return premise && isMomSalaryPeriodPaymentQuestion(clauses.filter(clause => clause !== premise).join('. '))
+  const requests = clauses.filter(clause => clause !== premise);
+  return premise && isMomSalaryPeriodPaymentQuestion(requests.join('. ')) && !requests.some(clause =>
+    /\b(?:employment act|part iv|overtime provisions|coverage|covered|eligib\w*)\b/i.test(clause))
     ? premise : undefined;
 }
 
@@ -2123,8 +2126,9 @@ function semanticLabelIsOnlyPayrollContext(
 ): boolean {
   const normalizedLabel = normalizeSemanticAnchorText(label);
   if (!semantic?.issues?.length) return false;
-  if (semantic.issues.length === 1 && isMomSalaryDeadlineIssue(semantic.issues[0])) {
-    if (/^(?:(?:employment act|part iv) )?overtime provisions$/.test(normalizedLabel) &&
+  if (semantic.issues.length === 1 && isMomSalaryDeadlineIssue(semantic.issues[0]) &&
+      independentlyMappedIssueTopicIds(query, semantic.issues[0], 1).includes('mom-salary-payment')) {
+    if (/^(?:employment act(?: provisions)?|(?:(?:employment act|part iv) )?overtime provisions)$/.test(normalizedLabel) &&
         momSalaryOvertimeCoveragePremise(query)) return true;
     // This label restates the mapped payment-deadline topic rather than
     // requesting an additional proposition from the official source.
@@ -2796,6 +2800,12 @@ function canonicalRequestedConcepts(query: string, semantic?: SemanticQuestionIn
       /\b(?:gst|goods\s+and\s+services\s+tax)[-\s]+registered\s+company\b/i.test(query) &&
       !/\b(?:gst\s+registration|register(?:ed)?\s+for\s+gst)\b[^.!?]{0,80}\b(?:requirements?|rules?|obligations?|how|what|when|must|should)\b/i.test(query);
     if (gstRegistrationIsStatusContext) continue;
+    if (/^fund management(?: activities| services)?$/.test(normalized) &&
+        isMasFundManagementLicensingExemptionQuestion(query) &&
+        semantic?.concepts.some(item => item.role !== 'CONTEXT_ONLY' &&
+          isBoundedMasFundManagementExemptionConcept(item.concept)) &&
+        semantic.issues?.some(issue => semanticIssueIsCompatibleWithRoot(issue, query, semantic) &&
+          independentlyMappedIssueTopicIds(query, issue, semantic.issues!.length).includes('mas-fund-management-exemptions'))) continue;
     if (semanticLabelIsPracticalStepsFraming(label, query, semantic) ||
         semanticLabelIsOnlyPayrollContext(label, query, semantic)) continue;
     const ownerScope = semanticOwnerScopeForConceptLabel(label, query, semantic);
@@ -4110,13 +4120,18 @@ function reconcileSemanticIssuePlan(
       const mappedTopicIds = mapping.mappedTopicIds;
       const asksFundManagementCaseFacts = mappedTopicIds.includes('mas-fund-management-exemptions') &&
         /\b(?:what|which)\s+facts\b[^.!?;]{0,90}\b(?:assess|determine|establish|check)\b/i.test(query);
+      // The coverage premise and payroll follow-on can obscure clause alignment for a general deadline ask.
+      const generalSalaryDeadlines = semanticIssues.length === 1 && mappedTopicIds.includes('mom-salary-payment') &&
+        isMomSalaryDeadlineIssue(routedIssue) && momSalaryOvertimeCoveragePremise(query) &&
+        /\b(?:same|different) (?:payment )?(?:deadline|due date)\b/i.test(query) &&
+        !/[\d$]|\b(?:late|timel(?:y|iness)|on time|overdue|compli\w*|how much|amounts?)\b/i.test(query);
       const reconciledIssue = {
         ...routedIssue,
         mappedTopicIds,
         evidenceRequirement: deriveEvidenceRequirement(
           routedIssue.domain,
           routedIssue.operation,
-          asksFundManagementCaseFacts || deriveRequestedIssueSpecificity(query, routedIssue, true)
+          asksFundManagementCaseFacts || !generalSalaryDeadlines && deriveRequestedIssueSpecificity(query, routedIssue, true)
         )
       };
       const unresolvedReason: ReconciledSemanticQuestionIssue['unresolvedReason'] = mappedTopicIds.length > 0
@@ -4299,7 +4314,15 @@ function reconcileSemanticIssuePlan(
     issuesWithRequestedStatutoryParts[0].governingAuthorities.length === 1 &&
     issuesWithRequestedStatutoryParts[0].governingAuthorities[0] === 'IRAS' &&
     issuesWithRequestedStatutoryParts[0].mappedTopicIds.length === mappedWhtTreatyTopicIds.size;
-  const boundedRuleOnlyQuestion = boundedAcraMissingFactsQuestion || boundedWhtTreatyEffectQuestion;
+  const salaryIssue = issuesWithRequestedStatutoryParts[0];
+  const boundedSalaryDeadlineQuestion = issuesWithRequestedStatutoryParts.length === 1 &&
+    salaryIssue.status === 'MAPPED' && isMomSalaryDeadlineIssue(salaryIssue) &&
+    salaryIssue.mappedTopicIds.includes('mom-salary-payment') &&
+    inventory.topics.every(topic => salaryIssue.mappedTopicIds.includes(topic.id) ||
+      salaryIssue.contextualTopicIds?.includes(topic.id)) &&
+    momSalaryOvertimeCoveragePremise(query) &&
+    canBindAdvisoryFramingResiduals(query, issuesWithRequestedStatutoryParts, inventory.unresolvedFragments);
+  const boundedRuleOnlyQuestion = boundedAcraMissingFactsQuestion || boundedWhtTreatyEffectQuestion || Boolean(boundedSalaryDeadlineQuestion);
   return { source: 'TAXONOMY_FALLBACK', issues: issuesWithRequestedStatutoryParts,
     coverageEstablished: boundedRuleOnlyQuestion,
     hasUnmappedResidual: !boundedRuleOnlyQuestion };
