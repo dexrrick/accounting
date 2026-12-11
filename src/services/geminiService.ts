@@ -1,7 +1,7 @@
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
-import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, type ExplicitMonetaryMention } from './transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasAffirmativeCompletedSettlement, hasForeignCurrencyMention, type ExplicitMonetaryMention } from './transactionUnderstandingService';
 import type { AuthorityWorkstreamsResult } from '../types/authorityEvidence';
 import type { SemanticIssueReconciliation } from './semanticQuestionUnderstanding';
 import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenarioParser';
@@ -46,6 +46,7 @@ import {
   hasAffirmativeResetDirective,
   hasConflictingPriorSubject,
   hasExplicitPriorFactReference,
+  hasExplicitSeparateTopicLead,
   isJournalDisplayRequest,
   startsNewAccountingScenario
 } from './conversationBoundary';
@@ -535,13 +536,97 @@ export async function processAccountingQuery(
       }
     }
     const profiler = new RequestProfiler(userInput, profiledModel);
+    let capturedDeterministicScenario: AccountingScenarioState | undefined;
     const operation = () => processAccountingQueryWithinDeadline(
       profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory,
-      outputPreference, diagnostics, journalRecallProposal, deadline.signal
+      outputPreference, diagnostics, journalRecallProposal, deadline.signal,
+      scenario => { capturedDeterministicScenario = structuredClone(scenario); }
     );
-    const response = await raceRequestWithAbort(operation, deadline).catch(error => {
+    const response = await raceRequestWithAbort(operation, deadline).catch(async error => {
+      if (callerSignal?.aborted) throw error;
       if (deadline.timedOut()) {
         profiler.recordTimeout();
+        const currentUserTurn = findCurrentUserTurn(chatHistory, userInput);
+        const journalSignalText = removeNegatedJournalDirectives(userInput);
+        const asksForJournal =
+          outputPreference?.journal === true ||
+          /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalSignalText) ||
+          /\b(?:record|book|post|prepare|show)\b[^.!?;]{0,40}\b(?:journal|double[ -]+entr(?:y|ies)|entries)\b/i.test(journalSignalText);
+        const survivalEligible =
+          outputPreference?.journal !== false &&
+          !currentUserTurn?.images?.length &&
+          asksForJournal;
+        if (survivalEligible) {
+          const scopedPrior = (
+            hasExplicitSeparateTopicLead(userInput) ||
+            hasAffirmativeResetDirective(userInput) ||
+            hasConflictingPriorSubject(userInput, currentScenario)
+          ) ? null : currentScenario;
+          let candidateScenario =
+            capturedDeterministicScenario?.isComplete && (capturedDeterministicScenario.directGroups?.length ?? 0) > 0
+              ? capturedDeterministicScenario
+              : undefined;
+          if (!candidateScenario && !hasForeignCurrencyMention(userInput)) {
+            try {
+              candidateScenario = await parseAccountingQuery(userInput, scopedPrior);
+            } catch {
+              candidateScenario = undefined;
+            }
+          }
+          const candidateGroups = candidateScenario?.directGroups ?? [];
+          const hasValidCompleteBalancedJournal = Boolean(
+            candidateScenario?.isComplete === true &&
+            candidateGroups.length > 0 &&
+            candidateGroups.every(g =>
+              g.isBalanced &&
+              g.totalDebit > 0 &&
+              Math.round(g.totalDebit * 100) === Math.round(g.totalCredit * 100)
+            ) &&
+            validateJournalGroups(candidateGroups, {
+              rawQuery: userInput,
+              hasPriorContextAmount: hasSameTransactionPriorMonetaryEvidence(scopedPrior, candidateScenario, userInput)
+            }).isValid
+          );
+          if (hasValidCompleteBalancedJournal && candidateScenario) {
+            const allDirectDeterministic = candidateGroups.every(g => g.authorityStatus === 'DETERMINISTIC');
+            const sanitizedDirectGroups = candidateGroups.map(g => ({
+              ...g,
+              citations: (g.citations || []).filter(c => !c.authority || c.authority === 'ASC' || /IAS|IFRS|SFRS/i.test(c.standard || c.title || ''))
+            }));
+            const sanitizedScenario: AccountingScenarioState = {
+              ...candidateScenario,
+              directGroups: sanitizedDirectGroups,
+              ...(allDirectDeterministic ? {} : { committedDirectGroups: undefined }),
+              singaporeTaxTreatmentSummary: undefined,
+              regulatoryMandatesSummary: undefined,
+              statutoryAdvisory: undefined,
+              authorityEvidencePresentation: undefined,
+              irasEvidencePresentation: undefined,
+              officialAnswerLinks: undefined
+            };
+            const committableTimeoutJournal = allDirectDeterministic
+              ? createCurrentDeterministicJournalScenario(
+                  userInput,
+                  sanitizedScenario,
+                  standard,
+                  scopedPrior,
+                  chatHistory.filter(m => m.sender === 'user').map(m => m.text)
+                )
+              : undefined;
+            const rendered = renderStructuredOfflineResponse(sanitizedScenario, standard);
+            const messageText = `${rendered.messageText}\n\n### Statutory Advisory Unavailable\n\nOfficial statutory evidence retrieval timed out before the statutory analysis could be verified. The validated double-entry journal above is presented independently from the accounting engine; please retry the statutory question separately if official-source guidance is needed.`;
+            profiler.logSummary();
+            return {
+              ...rendered,
+              ...(committableTimeoutJournal ? { deterministicJournalScenario: committableTimeoutJournal } : {}),
+              messageText,
+              displayFullAnswer: true,
+              answerPath: 'AI_GROUNDED_SYNTHESIS_FALLBACK' as const,
+              advisoryFailureStatus: 'TIMEOUT' as const,
+              scenarioState: sanitizedScenario
+            };
+          }
+        }
         profiler.logSummary();
       }
       throw error;
@@ -564,7 +649,8 @@ async function processAccountingQueryWithinDeadline(
   outputPreference?: OutputPreference,
   diagnostics?: AccountingQueryDiagnostics,
   journalRecallProposal?: AccountingScenarioState,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onDeterministicScenarioCapture?: (scenario: AccountingScenarioState) => void
 ): Promise<GeminiResponse> {
   throwIfRequestAborted(signal);
   let groundedContext: GroundedReasoningContext | undefined;
@@ -590,7 +676,10 @@ async function processAccountingQueryWithinDeadline(
       synthesisHistory = history;
       conversationBoundaryMessageId = history.find(message => message.sender === 'user')?.id;
     },
-    scenario => { deterministicScenario = structuredClone(scenario); },
+    scenario => {
+      deterministicScenario = structuredClone(scenario);
+      onDeterministicScenarioCapture?.(scenario);
+    },
     signal
   );
   throwIfRequestAborted(signal);
@@ -713,15 +802,20 @@ function buildGroundedSynthesisFailureResponse(
   const trustedGroups = snapshotGroups.filter(group => group.authorityStatus === 'DETERMINISTIC');
   const trustedGroupIds = new Set(trustedGroups.map(group => group.id));
   const trustedAccountNames = new Set(trustedGroups.flatMap(group => group.lines.map(line => line.accountName)));
+  const trustedConditionalLineAccounts = new Map<string, string>(
+    snapshotGroups
+      .filter(group => group.authorityStatus === 'CONDITIONAL' && validateJournalGroups([group]).isValid)
+      .flatMap(group => (group.lines || []).map(line => [`${group.id}:${line.id}`, line.accountName] as const))
+  );
   const safeDirectGroups = mergeFallbackGroups(response.scenarioState.directGroups || [],
     deterministicScenario?.directGroups || [], (deterministicScenario?.directGroups || []).filter(group => group.authorityStatus === 'DETERMINISTIC'),
-    trustedGroupIds, trustedAccountNames);
+    trustedGroupIds, trustedAccountNames, false, trustedConditionalLineAccounts);
   const safeCommittedGroups = mergeFallbackGroups(response.scenarioState.committedDirectGroups || [],
     deterministicScenario?.committedDirectGroups || [], (deterministicScenario?.committedDirectGroups || []).filter(group => group.authorityStatus === 'DETERMINISTIC'),
-    trustedGroupIds, trustedAccountNames, true);
+    trustedGroupIds, trustedAccountNames, true, trustedConditionalLineAccounts);
   const safeProjectedGroups = mergeFallbackGroups(response.scenarioState.projectedGroups || [],
     deterministicScenario?.projectedGroups || [], (deterministicScenario?.projectedGroups || []).filter(group => group.authorityStatus === 'DETERMINISTIC'),
-    trustedGroupIds, trustedAccountNames);
+    trustedGroupIds, trustedAccountNames, false, trustedConditionalLineAccounts);
   const engineMissingFields = deterministicScenario?.missingFields || [];
   const currentCompletenessContext = [deterministicScenario?.requestCompletenessContext,
     authorityWorkstreams?.requestCompletenessContext, groundedContext?.requestCompletenessContext]
@@ -917,7 +1011,7 @@ function getUntrustedFallbackScenario(scenario: AccountingScenarioState): Accoun
 
 function mergeFallbackGroups(
   responseGroups: JournalEntryGroup[], snapshotGroups: JournalEntryGroup[], trustedGroups: JournalEntryGroup[], trustedGroupIds: Set<string>,
-  trustedAccountNames: Set<string>, committedOnly = false
+  trustedAccountNames: Set<string>, committedOnly = false, trustedConditionalLineAccounts?: Map<string, string>
 ): JournalEntryGroup[] {
   const preservedTrusted = (committedOnly ? trustedGroups.filter(group => !group.isHypothetical) : trustedGroups)
     .filter(group => group.authorityStatus === 'DETERMINISTIC');
@@ -933,7 +1027,9 @@ function mergeFallbackGroups(
     authorityStatus: group.authorityStatus === 'CONDITIONAL' ? 'CONDITIONAL' as const : 'AI_PROPOSED' as const,
     lines: (group.lines || []).map(line => ({
       ...line,
-      accountName: trustedAccountNames.has(line.accountName) ? line.accountName : 'Unverified proposed account',
+      accountName: trustedAccountNames.has(line.accountName) || trustedConditionalLineAccounts?.get(`${group.id}:${line.id}`) === line.accountName
+        ? line.accountName
+        : 'Unverified proposed account',
       lineExplanation: '',
       foreignCurrency: typeof line.foreignCurrency === 'string' && /^[A-Z]{3}$/.test(line.foreignCurrency) ? line.foreignCurrency : undefined,
       foreignDebit: safeNonNegativeNumber(line.foreignDebit),
@@ -1367,7 +1463,8 @@ async function processAccountingQueryCore(
   let journalRequested = Boolean(outputJournalRequested || asksToRecordSettlement || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
   const deterministicClassification = classifyQuestion(userInput);
   const explicitNewQuestion = /\b(?:new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(userInput) ||
-    hasAffirmativeResetDirective(userInput);
+    hasAffirmativeResetDirective(userInput) ||
+    hasExplicitSeparateTopicLead(userInput);
   const isContextualFollowUp = !explicitNewQuestion &&
     (isShortSemanticFollowUp(userInput, activeScenario) || hasExplicitPriorFactReference(userInput, activeScenario));
   const isPayrollSalaryAmendment = activeScenario?.scenarioType === 'PAYROLL_CPF_SALARY' &&
@@ -1384,16 +1481,25 @@ async function processAccountingQueryCore(
       /^\s*(?:he|she|they|it|i|we|(?:the|our|this)\s+(?:employee|worker|company|business|input\s+gst|gst))\b[\s\S]*\b(?:is|are|was|were|has|have|earns?|receives?|started|aged)\b/i.test(userInput));
   const retainConversationContext = isContextualFollowUp ||
     (!explicitNewQuestion && (isPayrollSalaryAmendment || isFactualClarificationReply));
-  const isBasicBookkeepingTransaction = !hasImages &&
-    (!/[?]/.test(userInput) || journalRequested || outputJournalRequested) &&
-    Boolean(matchBasicTransaction(userInput));
+  const basicTransactionMatch = !hasImages &&
+    (!/[?]/.test(userInput) || journalRequested || outputJournalRequested)
+    ? matchBasicTransaction(userInput)
+    : null;
+  const isBasicBookkeepingTransaction = Boolean(basicTransactionMatch);
+  const standaloneBasicAfterIncompleteScenario = Boolean(
+    activeScenario &&
+    !activeScenario.isComplete &&
+    basicTransactionMatch?.isComplete &&
+    !/settlement|supplier\s+payable|customer\s+receivable/i.test(basicTransactionMatch.transactionTitle || '') &&
+    !retainConversationContext
+  );
   const independentStatutoryRequest = deterministicClassification.intent === 'STATUTORY_ADVISORY' &&
     deterministicClassification.authorities.some(authority => authority !== 'UNKNOWN') &&
     !deterministicClassification.accountingAnalysisRequired && !deterministicClassification.journalEntryRequired &&
     !isBasicBookkeepingTransaction &&
     !journalRequested && !outputJournalRequested && !retainConversationContext;
   const conflictingPriorSubject = !retainConversationContext && hasConflictingPriorSubject(userInput, activeScenario);
-  if (explicitNewQuestion || independentStatutoryRequest || conflictingPriorSubject) {
+  if (explicitNewQuestion || independentStatutoryRequest || conflictingPriorSubject || standaloneBasicAfterIncompleteScenario) {
     const currentUserTurn = [...chatHistory].reverse().find(message =>
       message.sender === 'user' && message.text.trim() === userInput.trim());
     relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
@@ -2337,6 +2443,12 @@ async function processAccountingQueryCore(
   const leaseJournalScope = deterministicScenario.scenarioType === 'LEASE_IFRS16' && deterministicScenario.isComplete &&
     outputPreference?.journal !== false && (journalRequested || defaultLeaseJournalRequested) && !hasSeparateAdvisoryScope &&
     (!authorityEvidencePresentation || accountingOnlyAuthorityPlan || defaultLeaseJournalRequested);
+  const isPureBookkeepingClarification =
+    !irasEvidenceRequired &&
+    !authorityEvidencePresentation &&
+    !independentAdvisoryClause &&
+    !separateStatutoryIssue &&
+    !classification.regulatoryAnalysisRequired;
   if ((journalRequested || leaseJournalScope) && !hasImages) {
     const calculatedDeterministicGroups = !deterministicScenario.directGroups?.length &&
       deterministicScenario.isComplete &&
@@ -2367,12 +2479,22 @@ async function processAccountingQueryCore(
         ? deterministicScenario
         : { ...deterministicScenario, directGroups: groups };
       profiler.recordFirstVisibleResponse();
-      if (leaseJournalScope) {
-        authorityEvidencePresentation = undefined;
+      const pureBookkeepingJournalScope = Boolean(
+        !irasEvidenceRequired &&
+        (!authorityEvidencePresentation || accountingOnlyAuthorityPlan) &&
+        !independentAdvisoryClause &&
+        !separateStatutoryIssue &&
+        !classification.regulatoryAnalysisRequired &&
+        groundedScenario.queryIntent !== 'STATUTORY_ADVISORY' &&
+        groundedScenario.queryIntent !== 'HYBRID'
+      );
+      if (leaseJournalScope || pureBookkeepingJournalScope) {
+        if (leaseJournalScope) authorityEvidencePresentation = undefined;
         const journal = {
           ...groundedScenario,
           singaporeTaxTreatmentSummary: undefined,
-          regulatoryMandatesSummary: undefined
+          regulatoryMandatesSummary: undefined,
+          statutoryAdvisory: undefined
         };
         onDeterministicScenario?.(journal);
         return { ...attachAmendmentProvenance(renderStructuredOfflineResponse(journal, standard)), displayFullAnswer: true };
@@ -2388,8 +2510,14 @@ async function processAccountingQueryCore(
       };
       return attachAmendmentProvenance({
         messageText: `### Clarification Required for Double Entry\n\n${validationClarification.prompt}`,
+        ...(isPureBookkeepingClarification ? { displayFullAnswer: true } : {}),
         scenarioState: {
           ...deterministicScenario,
+          ...(isPureBookkeepingClarification ? {
+            singaporeTaxTreatmentSummary: undefined,
+            regulatoryMandatesSummary: undefined,
+            statutoryAdvisory: undefined
+          } : {}),
           directGroups: [],
           isComplete: false,
           missingFields: [validationClarification]
@@ -2406,7 +2534,18 @@ async function processAccountingQueryCore(
       };
       return {
         messageText: '### Clarification Required for Double Entry\n\n' + clarification.prompt,
-        scenarioState: { ...deterministicScenario, directGroups: [], isComplete: false, missingFields: [clarification] },
+        ...(isPureBookkeepingClarification ? { displayFullAnswer: true } : {}),
+        scenarioState: {
+          ...deterministicScenario,
+          ...(isPureBookkeepingClarification ? {
+            singaporeTaxTreatmentSummary: undefined,
+            regulatoryMandatesSummary: undefined,
+            statutoryAdvisory: undefined
+          } : {}),
+          directGroups: [],
+          isComplete: false,
+          missingFields: [clarification]
+        },
         clarifications: [clarification],
         ...(advisoryFailureStatus ? { advisoryFailureStatus } : {})
       };
@@ -2415,7 +2554,17 @@ async function processAccountingQueryCore(
         !hasExplicitUnresolvedSaleJournal && !authorityEvidencePresentation) {
       return attachAmendmentProvenance({
         messageText: '### Clarification Required for Double Entry\n\n' + deterministicScenario.missingFields.map(f => f.prompt).join('\n'),
-        scenarioState: { ...deterministicScenario, directGroups: [], isComplete: false },
+        ...(isPureBookkeepingClarification ? { displayFullAnswer: true } : {}),
+        scenarioState: {
+          ...deterministicScenario,
+          ...(isPureBookkeepingClarification ? {
+            singaporeTaxTreatmentSummary: undefined,
+            regulatoryMandatesSummary: undefined,
+            statutoryAdvisory: undefined
+          } : {}),
+          directGroups: [],
+          isComplete: false
+        },
         clarifications: deterministicScenario.missingFields
       });
     }
@@ -2433,7 +2582,15 @@ async function processAccountingQueryCore(
     if (irasEvidenceRequired) return attachAmendmentProvenance(await governedOfflineResponse(deterministicScenario));
     return attachAmendmentProvenance({
       messageText: `### Clarification Required\n\n${materialClarification.prompt}`,
-      scenarioState: deterministicScenario,
+      ...(isPureBookkeepingClarification ? { displayFullAnswer: true } : {}),
+      scenarioState: isPureBookkeepingClarification
+        ? {
+            ...deterministicScenario,
+            singaporeTaxTreatmentSummary: undefined,
+            regulatoryMandatesSummary: undefined,
+            statutoryAdvisory: undefined
+          }
+        : deterministicScenario,
       clarifications: [materialClarification]
     });
   }
@@ -3155,13 +3312,14 @@ export function renderStructuredOfflineResponse(
     const currency = parsed.functionalCurrency || 'SGD';
     const equipLine = grp.lines.find(l => l.accountCode === '1500');
     const gstLine = grp.lines.find(l => l.accountCode === '1190');
-    const bankLine = grp.lines.find(l => l.accountCode === '1010');
+    const bankLine = grp.lines.find(l => l.accountCode === '1010' || l.accountCode === '1000');
     const payableLine = grp.lines.find(l => l.accountCode === '2010');
 
     const assetName = equipLine?.accountName.replace(/\s*-\s*Cost.*$/i, '') || 'Equipment';
     const costVal = equipLine?.debit ?? 0;
     const gstVal = gstLine?.debit ?? 0;
     const bankVal = bankLine?.credit ?? 0;
+    const immediatePayLabel = bankLine?.accountCode === '1000' ? 'Immediate Cash Payment' : 'Immediate Bank Transfer';
     const payableVal = payableLine?.credit ?? 0;
     const grossVal = Math.round((costVal + gstVal) * 100) / 100;
 
@@ -3216,7 +3374,7 @@ export function renderStructuredOfflineResponse(
       gstSection +
       `---\n\n` +
       `#### 3. Settlement Breakdown\n` +
-      `* **Immediate Bank Transfer**: **${currency} ${fmt2(bankVal)}**\n` +
+      `* **${immediatePayLabel}**: **${currency} ${fmt2(bankVal)}**\n` +
       `* **Initial Balance on Credit Terms (Trade Payables)**: **${currency} ${fmt2(payableVal)}**\n\n` +
       `---\n\n` +
       `### ${grp.title} (${grp.eventDate})\n\n` +

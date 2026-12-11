@@ -1,0 +1,805 @@
+import assert from 'node:assert/strict';
+import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
+import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
+import { ACCOUNTING_REQUEST_DEADLINE_MS } from '../../src/services/requestDeadline.ts';
+import { validateJournalGroups } from '../../src/verification/journalIntegrity.ts';
+
+console.log('=== RUNNING PHASE 6A BOOKKEEPING LIFECYCLE REGRESSION SUITE ===\n');
+
+const geminiProvider = {
+  activeProvider: 'gemini',
+  gemini: { apiKey: 'offline-test-gemini-key-123456', model: 'gemini-3.5-flash-lite' },
+  azure: {},
+  openai: {}
+};
+
+async function withMockedFetch(handler, fn) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith('https://generativelanguage.googleapis.com/')) {
+      throw new Error(`Unexpected outbound HTTP request in offline test: ${url}`);
+    }
+    return handler(url, init);
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+function emptyGeminiResponse() {
+  return Response.json({
+    candidates: [{ content: { parts: [{ text: '{}' }] } }],
+    usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 5 }
+  });
+}
+
+function assertBalancedGroup(group, label) {
+  assert.ok(group, `${label}: group must exist`);
+  assert.equal(group.isBalanced, true, `${label}: group must be balanced`);
+  assert.ok(group.totalDebit > 0, `${label}: totalDebit must be positive`);
+  assert.equal(
+    Math.round(group.totalDebit * 100),
+    Math.round(group.totalCredit * 100),
+    `${label}: debit cents must equal credit cents`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 1. Full 4-turn Phase 6A lifecycle + incomplete-scenario contamination guard
+// ---------------------------------------------------------------------------
+{
+  const chatHistory = [];
+  let currentScenario = null;
+  let committedScenario = null;
+
+  await withMockedFetch(async () => emptyGeminiResponse(), async () => {
+    // Turn 6a-1: Dated credit purchase of office furniture
+    const q1 = 'On 15/11/2026, a GST-registered company bought office furniture for S$5,000 (exclusive of recoverable 9% GST) on 30-day credit.';
+    chatHistory.push({ id: 'u1', sender: 'user', text: q1 });
+    const r1 = await processAccountingQuery(
+      q1,
+      currentScenario,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      chatHistory,
+      { journal: true, statutory: false }
+    );
+    assert.equal(r1.displayFullAnswer, true, '6a-1 must display full bookkeeping answer');
+    assert.doesNotMatch(r1.messageText, /Statutory evidence unresolved/i);
+    assert.equal(r1.scenarioState.isComplete, true, '6a-1 must complete');
+    assert.equal(r1.scenarioState.directGroups.length, 1);
+    const g1 = r1.scenarioState.directGroups[0];
+    assertBalancedGroup(g1, '6a-1');
+    assert.equal(g1.eventDate, '15/11/2026');
+    assert.equal(g1.lines.find(l => l.accountCode === '1500')?.debit, 5000);
+    assert.equal(g1.lines.find(l => l.accountCode === '1190')?.debit, 450);
+    assert.equal(g1.lines.find(l => l.accountCode === '2010')?.credit, 5450);
+    committedScenario = updateCommittedJournalScenario(committedScenario, r1.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'a1', sender: 'assistant', text: r1.messageText });
+
+    // Turn 6a-2: Partial bank settlement on 25/11/2026
+    const q2 = 'On 25/11/2026, we paid S$2,000 by bank transfer.';
+    chatHistory.push({ id: 'u2', sender: 'user', text: q2 });
+    const r2 = await processAccountingQuery(
+      q2,
+      currentScenario,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      chatHistory,
+      { journal: true, statutory: false }
+    );
+    assert.equal(r2.displayFullAnswer, true, '6a-2 must display full bookkeeping answer');
+    assert.equal(r2.scenarioState.isComplete, true, '6a-2 must complete');
+    assert.equal(r2.scenarioState.directGroups.length, 2, '6a-2 must include initial purchase and partial settlement');
+    const g2 = r2.scenarioState.directGroups[1];
+    assertBalancedGroup(g2, '6a-2');
+    assert.equal(g2.eventDate, '25/11/2026');
+    assert.equal(g2.lines.find(l => l.accountCode === '2010')?.debit, 2000);
+    assert.equal(g2.lines.find(l => l.accountCode === '1010')?.credit, 2000);
+    assert.equal(g2.lines.find(l => l.accountCode === '1010')?.accountName, 'Cash at Bank');
+    assert.equal(r2.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 3,450');
+    committedScenario = updateCommittedJournalScenario(committedScenario, r2.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'a2', sender: 'assistant', text: r2.messageText });
+
+    // Turn 6a-3: Final settlement from cash till on 05/12/2026
+    const q3 = 'On 05/12/2026, we paid the remaining S$3,450 from the cash till.';
+    chatHistory.push({ id: 'u3', sender: 'user', text: q3 });
+    const r3 = await processAccountingQuery(
+      q3,
+      currentScenario,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      chatHistory,
+      { journal: true, statutory: false }
+    );
+    assert.equal(r3.displayFullAnswer, true, '6a-3 must display full bookkeeping answer');
+    assert.equal(r3.scenarioState.isComplete, true, '6a-3 must complete');
+    assert.equal(r3.scenarioState.directGroups.length, 3);
+    const g3 = r3.scenarioState.directGroups[2];
+    assertBalancedGroup(g3, '6a-3');
+    assert.equal(g3.eventDate, '05/12/2026');
+    assert.equal(g3.lines.find(l => l.accountCode === '2010')?.debit, 3450);
+    assert.equal(g3.lines.find(l => l.accountCode === '1000')?.credit, 3450);
+    assert.equal(g3.lines.find(l => l.accountCode === '1000')?.accountName, 'Cash on Hand');
+    // Prior partial bank settlement must remain Cash at Bank (1010)
+    assert.equal(r3.scenarioState.directGroups[1].lines.find(l => l.accountCode === '1010')?.credit, 2000);
+    assert.equal(r3.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 0');
+    committedScenario = updateCommittedJournalScenario(committedScenario, r3.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'a3', sender: 'assistant', text: r3.messageText });
+
+    // Turn 6a-4: Separate monthly office rent by GIRO on 10/12/2026
+    const q4 = 'Separately, we paid monthly office rent of S$3,500 by GIRO on 10/12/2026.';
+    chatHistory.push({ id: 'u4', sender: 'user', text: q4 });
+    const r4 = await processAccountingQuery(
+      q4,
+      currentScenario,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      chatHistory,
+      { journal: true, statutory: false }
+    );
+    assert.equal(r4.displayFullAnswer, true, '6a-4 must display full bookkeeping answer');
+    assert.equal(r4.scenarioState.isComplete, true, '6a-4 must complete as a new transaction');
+    assert.equal(r4.scenarioState.directGroups.length, 1, '6a-4 must not inherit prior furniture groups');
+    const g4 = r4.scenarioState.directGroups[0];
+    assertBalancedGroup(g4, '6a-4');
+    assert.equal(g4.eventDate, '10/12/2026');
+    assert.equal(g4.lines[0].accountName, 'Rent Expense');
+    assert.equal(g4.lines[0].debit, 3500);
+    assert.equal(g4.lines[1].accountCode, '1010');
+    assert.equal(g4.lines[1].accountName, 'Cash at Bank');
+    assert.equal(g4.lines[1].credit, 3500);
+
+    // Contamination guard: incomplete "from the cash till" scenario followed by standalone rent without "Separately,"
+    const incompleteCashTill = await processAccountingQuery(
+      'We paid from the cash till.',
+      null,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      [{ id: 'inc1', sender: 'user', text: 'We paid from the cash till.' }],
+      { journal: true, statutory: false }
+    );
+    assert.equal(incompleteCashTill.scenarioState.isComplete, false);
+    const rentAfterIncomplete = await processAccountingQuery(
+      'We paid monthly office rent of S$3,500 by GIRO on 10/12/2026.',
+      incompleteCashTill.scenarioState,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      [
+        { id: 'inc1', sender: 'user', text: 'We paid from the cash till.' },
+        { id: 'inc1a', sender: 'assistant', text: incompleteCashTill.messageText },
+        { id: 'inc2', sender: 'user', text: 'We paid monthly office rent of S$3,500 by GIRO on 10/12/2026.' }
+      ],
+      { journal: true, statutory: false }
+    );
+    assert.equal(rentAfterIncomplete.scenarioState.isComplete, true, 'standalone rent after incomplete scenario must reset context and complete');
+    assert.equal(rentAfterIncomplete.scenarioState.directGroups.length, 1);
+    assertBalancedGroup(rentAfterIncomplete.scenarioState.directGroups[0], 'rentAfterIncomplete');
+    assert.equal(rentAfterIncomplete.scenarioState.directGroups[0].eventDate, '10/12/2026');
+    assert.equal(rentAfterIncomplete.scenarioState.directGroups[0].lines[0].accountName, 'Rent Expense');
+    assert.equal(rentAfterIncomplete.scenarioState.directGroups[0].lines[1].accountName, 'Cash at Bank');
+    assert.equal(rentAfterIncomplete.scenarioState.directGroups[0].lines[1].credit, 3500);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 2. Unseen sibling 4-turn lifecycle
+// ---------------------------------------------------------------------------
+{
+  const chatHistory = [];
+  let currentScenario = null;
+  let committedScenario = null;
+
+  await withMockedFetch(async () => emptyGeminiResponse(), async () => {
+    const s1 = 'On 03/08/2026, a GST-registered company purchased warehouse machinery for S$12,000 excluding recoverable 9% GST on 60-day credit.';
+    chatHistory.push({ id: 's1', sender: 'user', text: s1 });
+    const r1 = await processAccountingQuery(s1, currentScenario, 'SFRS_I', geminiProvider, 'gemini-3.5-flash-lite', chatHistory, { journal: true, statutory: false });
+    assert.equal(r1.scenarioState.isComplete, true);
+    assertBalancedGroup(r1.scenarioState.directGroups[0], 'sibling-1');
+    assert.equal(r1.scenarioState.directGroups[0].eventDate, '03/08/2026');
+    assert.equal(r1.scenarioState.directGroups[0].lines.find(l => l.accountCode === '1500')?.debit, 12000);
+    assert.equal(r1.scenarioState.directGroups[0].lines.find(l => l.accountCode === '1190')?.debit, 1080);
+    assert.equal(r1.scenarioState.directGroups[0].lines.find(l => l.accountCode === '2010')?.credit, 13080);
+    committedScenario = updateCommittedJournalScenario(committedScenario, r1.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'sa1', sender: 'assistant', text: r1.messageText });
+
+    const s2 = 'On 18/08/2026, we paid S$5,000 via PayNow.';
+    chatHistory.push({ id: 's2', sender: 'user', text: s2 });
+    const r2 = await processAccountingQuery(s2, currentScenario, 'SFRS_I', geminiProvider, 'gemini-3.5-flash-lite', chatHistory, { journal: true, statutory: false });
+    assert.equal(r2.scenarioState.isComplete, true);
+    assert.equal(r2.scenarioState.directGroups.length, 2);
+    assertBalancedGroup(r2.scenarioState.directGroups[1], 'sibling-2');
+    assert.equal(r2.scenarioState.directGroups[1].eventDate, '18/08/2026');
+    assert.equal(r2.scenarioState.directGroups[1].lines.find(l => l.accountCode === '2010')?.debit, 5000);
+    assert.equal(r2.scenarioState.directGroups[1].lines.find(l => l.accountCode === '1010')?.credit, 5000);
+    assert.equal(r2.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 8,080');
+    committedScenario = updateCommittedJournalScenario(committedScenario, r2.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'sa2', sender: 'assistant', text: r2.messageText });
+
+    const s3 = 'On 01/09/2026, we paid the remaining balance from petty cash.';
+    chatHistory.push({ id: 's3', sender: 'user', text: s3 });
+    const r3 = await processAccountingQuery(s3, currentScenario, 'SFRS_I', geminiProvider, 'gemini-3.5-flash-lite', chatHistory, { journal: true, statutory: false });
+    assert.equal(r3.scenarioState.isComplete, true);
+    assert.equal(r3.scenarioState.directGroups.length, 3);
+    assertBalancedGroup(r3.scenarioState.directGroups[2], 'sibling-3');
+    assert.equal(r3.scenarioState.directGroups[2].eventDate, '01/09/2026');
+    assert.equal(r3.scenarioState.directGroups[2].lines.find(l => l.accountCode === '2010')?.debit, 8080);
+    assert.equal(r3.scenarioState.directGroups[2].lines.find(l => l.accountCode === '1000')?.credit, 8080);
+    assert.equal(r3.scenarioState.directGroups[2].lines.find(l => l.accountCode === '1000')?.accountName, 'Cash on Hand');
+    assert.equal(r3.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 0');
+    committedScenario = updateCommittedJournalScenario(committedScenario, r3.scenarioState, 'SFRS_I');
+    currentScenario = committedScenario;
+    chatHistory.push({ id: 'sa3', sender: 'assistant', text: r3.messageText });
+
+    const s4 = 'Separately, we paid monthly office utilities of S$1,800 by cheque on 04/09/2026.';
+    chatHistory.push({ id: 's4', sender: 'user', text: s4 });
+    const r4 = await processAccountingQuery(s4, currentScenario, 'SFRS_I', geminiProvider, 'gemini-3.5-flash-lite', chatHistory, { journal: true, statutory: false });
+    assert.equal(r4.scenarioState.isComplete, true);
+    assert.equal(r4.scenarioState.directGroups.length, 1);
+    assertBalancedGroup(r4.scenarioState.directGroups[0], 'sibling-4');
+    assert.equal(r4.scenarioState.directGroups[0].eventDate, '04/09/2026');
+    assert.equal(r4.scenarioState.directGroups[0].lines[0].accountName, 'Utilities Expense');
+    assert.equal(r4.scenarioState.directGroups[0].lines[0].debit, 1800);
+    assert.equal(r4.scenarioState.directGroups[0].lines[1].accountCode, '1010');
+    assert.equal(r4.scenarioState.directGroups[0].lines[1].credit, 1800);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 3. Commercial vehicles + Singapore GST Reg 27 negative controls
+// ---------------------------------------------------------------------------
+{
+  const van = await parseAccountingQuery(
+    'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer.',
+    null
+  );
+  assert.equal(van.isComplete, true, '6g commercial delivery van must complete');
+  assertBalancedGroup(van.directGroups[0], '6g-van');
+  assert.equal(van.directGroups[0].eventDate, '01/10/2026');
+  assert.equal(van.directGroups[0].lines.find(l => l.accountCode === '1500')?.debit, 60000);
+  assert.match(van.directGroups[0].lines.find(l => l.accountCode === '1500')?.accountName || '', /Motor Vehicles/);
+  assert.equal(van.directGroups[0].lines.find(l => l.accountCode === '1190')?.debit, 5400);
+  assert.equal(van.directGroups[0].lines.find(l => l.accountCode === '1010')?.credit, 65400);
+  assert.equal(van.directGroups[0].lines.some(l => l.accountCode === '2010'), false, 'full immediate payment leaves zero Trade Payables');
+
+  const forkliftGiro = await parseAccountingQuery(
+    'On 12/10/2026, a GST-registered company purchased a forklift for S$40,000 plus recoverable 9% GST via GIRO.',
+    null
+  );
+  assert.equal(forkliftGiro.isComplete, true, 'forklift via GIRO must complete');
+  assertBalancedGroup(forkliftGiro.directGroups[0], 'forklift-giro');
+  assert.equal(forkliftGiro.directGroups[0].lines.find(l => l.accountCode === '1500')?.debit, 40000);
+  assert.equal(forkliftGiro.directGroups[0].lines.find(l => l.accountCode === '1190')?.debit, 3600);
+  assert.equal(forkliftGiro.directGroups[0].lines.find(l => l.accountCode === '1010')?.credit, 43600);
+  assert.equal(forkliftGiro.directGroups[0].lines.some(l => l.accountCode === '2010'), false);
+
+  const forkliftReversed = await parseAccountingQuery(
+    'On 12/10/2026, a GST-registered company paid S$40,000 plus 9% GST by bank transfer for a forklift.',
+    null
+  );
+  assert.equal(forkliftReversed.isComplete, true, 'reversed paid-for-forklift phrasing must complete');
+  assertBalancedGroup(forkliftReversed.directGroups[0], 'forklift-reversed');
+  assert.equal(forkliftReversed.directGroups[0].lines.find(l => l.accountCode === '1500')?.debit, 40000);
+  assert.equal(forkliftReversed.directGroups[0].lines.find(l => l.accountCode === '1190')?.debit, 3600);
+  assert.equal(forkliftReversed.directGroups[0].lines.find(l => l.accountCode === '1010')?.credit, 43600);
+  assert.equal(forkliftReversed.directGroups[0].lines.some(l => l.accountCode === '2010'), false);
+
+  // Reg 27 negative control: ambiguous private motor car must fail closed with no 1190 line
+  const privateCarAmbiguous = await parseAccountingQuery(
+    'On 15/10/2026, a GST-registered company purchased a private motor car for SGD 120,000 (exclusive of 9% GST) paid by bank transfer.',
+    null
+  );
+  assert.equal(privateCarAmbiguous.isComplete, false, 'private motor car without Reg 25(1) / non-recoverable confirmation must fail closed');
+  assert.deepEqual(privateCarAmbiguous.directGroups, []);
+  const recovField = privateCarAmbiguous.missingFields.find(f => f.fieldKey === 'gstRecoverability');
+  assert.ok(recovField, 'must push gstRecoverability missingField');
+  assert.match(recovField.prompt, /Reg\s*27/i);
+  assert.match(recovField.prompt, /Reg\s*25\(1\)/i);
+
+  // Explicit non-recoverable private motor car capitalises SGD 130,800 into 1500 with no 1190 line
+  const privateCarNonRecov = await parseAccountingQuery(
+    'On 15/10/2026, a GST-registered company purchased a private motor car for SGD 120,000 (exclusive of non-recoverable 9% GST) paid by bank transfer.',
+    null
+  );
+  assert.equal(privateCarNonRecov.isComplete, true, 'explicit non-recoverable private motor car must complete');
+  assertBalancedGroup(privateCarNonRecov.directGroups[0], 'private-car-non-recov');
+  assert.equal(privateCarNonRecov.directGroups[0].lines.find(l => l.accountCode === '1500')?.debit, 130800);
+  assert.equal(privateCarNonRecov.directGroups[0].lines.some(l => l.accountCode === '1190'), false);
+  assert.equal(privateCarNonRecov.directGroups[0].lines.find(l => l.accountCode === '1010')?.credit, 130800);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Mixed-query internal-deadline timeout survival + abort/statutory controls
+// ---------------------------------------------------------------------------
+{
+  const originalNow = Date.now;
+  try {
+    // 4a. 6g van + input GST question timing out on internal deadline -> journal survives
+    let vanTimeoutCalls = 0;
+    const vanRes = await withMockedFetch(async () => {
+      if (++vanTimeoutCalls >= 1) {
+        Date.now = () => originalNow() + ACCOUNTING_REQUEST_DEADLINE_MS + 1_000;
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      try {
+        return await processAccountingQuery(
+          'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer. Can the company claim the input GST?',
+          null,
+          'SFRS_I',
+          geminiProvider,
+          'gemini-3.5-flash-lite',
+          [],
+          { journal: true, statutory: true }
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+    assert.equal(vanRes.advisoryFailureStatus, 'TIMEOUT');
+    assert.notEqual(vanRes.providerStatus, 'FAILED');
+    assert.equal(vanRes.deterministicJournalScenario, undefined);
+    assert.equal(vanRes.displayFullAnswer, true);
+    assert.equal(vanRes.scenarioState.singaporeTaxTreatmentSummary, undefined);
+    assert.equal(vanRes.scenarioState.regulatoryMandatesSummary, undefined);
+    assert.equal(vanRes.scenarioState.directGroups.length, 1);
+    assertBalancedGroup(vanRes.scenarioState.directGroups[0], '6g-timeout-survival');
+    assert.equal(vanRes.scenarioState.directGroups[0].eventDate, '01/10/2026');
+    assert.equal(validateJournalGroups(vanRes.scenarioState.directGroups, {
+      rawQuery: 'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer. Can the company claim the input GST?'
+    }).isValid, true);
+    assert.match(vanRes.messageText, /### Statutory Advisory Unavailable/);
+
+    // 4b. Unseen mixed server + capital allowances query timing out -> journal survives with date preserved
+    let serverTimeoutCalls = 0;
+    const serverQuery = 'On 08/10/2026, our company bought a computer server for SGD 15,000 paid by bank transfer. Can we claim Section 19A capital allowances?';
+    const serverRes = await withMockedFetch(async () => {
+      if (++serverTimeoutCalls >= 1) {
+        Date.now = () => originalNow() + ACCOUNTING_REQUEST_DEADLINE_MS + 1_000;
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      try {
+        return await processAccountingQuery(
+          serverQuery,
+          null,
+          'SFRS_I',
+          geminiProvider,
+          'gemini-3.5-flash-lite',
+          [],
+          { journal: true, statutory: true }
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+    assert.equal(serverRes.advisoryFailureStatus, 'TIMEOUT');
+    assert.notEqual(serverRes.providerStatus, 'FAILED');
+    assert.equal(serverRes.deterministicJournalScenario, undefined, 'conditional BUSINESS_EQUIPMENT_ACQUISITION journal must not be prematurely committed');
+    assert.equal(serverRes.displayFullAnswer, true);
+    assert.equal(serverRes.scenarioState.singaporeTaxTreatmentSummary, undefined);
+    assert.equal(serverRes.scenarioState.regulatoryMandatesSummary, undefined);
+    assert.equal(serverRes.scenarioState.directGroups.length, 1);
+    assertBalancedGroup(serverRes.scenarioState.directGroups[0], 'server-timeout-survival');
+    assert.equal(serverRes.scenarioState.directGroups[0].eventDate, '08/10/2026');
+    assert.equal(serverRes.scenarioState.directGroups[0].lines[0].debit, 15000);
+    assert.equal(serverRes.scenarioState.directGroups[0].lines[1].accountCode, '1010');
+    assert.equal(validateJournalGroups(serverRes.scenarioState.directGroups, { rawQuery: serverQuery }).isValid, true);
+    assert.match(serverRes.messageText, /### Statutory Advisory Unavailable/);
+
+    // 4b-det. Deterministic mixed server + capital allowances query timing out -> deterministicJournalScenario populated
+    let serverDetCalls = 0;
+    const serverDetQuery = 'On 08/10/2026, a GST-registered company bought a computer server for SGD 15,000 (exclusive of recoverable 9% GST) paid by bank transfer. Can we claim Section 19A capital allowances?';
+    const serverDetRes = await withMockedFetch(async () => {
+      if (++serverDetCalls >= 1) {
+        Date.now = () => originalNow() + ACCOUNTING_REQUEST_DEADLINE_MS + 1_000;
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      try {
+        return await processAccountingQuery(
+          serverDetQuery,
+          null,
+          'SFRS_I',
+          geminiProvider,
+          'gemini-3.5-flash-lite',
+          [],
+          { journal: true, statutory: true }
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+    assert.equal(serverDetRes.advisoryFailureStatus, 'TIMEOUT');
+    assert.notEqual(serverDetRes.providerStatus, 'FAILED');
+    assert.equal(serverDetRes.deterministicJournalScenario?.directGroups?.length, 1);
+    assertBalancedGroup(serverDetRes.deterministicJournalScenario.directGroups[0], 'server-det-timeout-survival');
+    assert.equal(serverDetRes.deterministicJournalScenario.directGroups[0].eventDate, '08/10/2026');
+
+    // 4c. Negative control: callerController.abort() STILL rejects with AbortError
+    const callerController = new AbortController();
+    await withMockedFetch(async (_url, init) => new Promise((_, reject) => {
+      const abort = () => {
+        const err = new Error('caller aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      if (init?.signal?.aborted) abort();
+      else {
+        init?.signal?.addEventListener('abort', abort, { once: true });
+        setTimeout(() => callerController.abort(), 5);
+      }
+    }), async () => {
+      await assert.rejects(
+        processAccountingQuery(
+          serverQuery,
+          null,
+          'SFRS_I',
+          geminiProvider,
+          'gemini-3.5-flash-lite',
+          [],
+          { journal: true, statutory: true },
+          undefined,
+          undefined,
+          callerController.signal
+        ),
+        error => error.name === 'AbortError'
+      );
+    });
+
+    // 4d. Negative control: pure statutory GST question produces 0 journals and does not fabricate a journal on timeout
+    let pureStatCalls = 0;
+    await withMockedFetch(async () => {
+      if (++pureStatCalls >= 1) {
+        Date.now = () => originalNow() + ACCOUNTING_REQUEST_DEADLINE_MS + 1_000;
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      try {
+        await assert.rejects(
+          processAccountingQuery(
+            'Can a GST-registered company claim input GST on a private motor car?',
+            null,
+            'SFRS_I',
+            geminiProvider,
+            'gemini-3.5-flash-lite'
+          ),
+          error => error.name === 'RequestTimeoutError'
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+    const originalFetch = globalThis.fetch;
+    let pureStatOffline;
+    globalThis.fetch = async input => {
+      const url = String(input);
+      if (!url.startsWith('https://www.iras.gov.sg/') && !url.startsWith('https://iras.gov.sg/')) {
+        throw new Error(`Unexpected outbound HTTP request in pure statutory control: ${url}`);
+      }
+      return new Response('Offline test stub', { status: 503 });
+    };
+    try {
+      pureStatOffline = await processAccountingQuery(
+        'Can a GST-registered company claim input GST on a private motor car?',
+        null,
+        'SFRS_I'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.equal(pureStatOffline.scenarioState.directGroups?.length || 0, 0, 'pure statutory GST question produces 0 journals');
+  } finally {
+    Date.now = originalNow;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Pure bookkeeping clarification survival under configured Gemini provider
+// ---------------------------------------------------------------------------
+{
+  const clarificationQuery = 'On 15/11/2026, our company bought office furniture for S$5,000 with 9% GST on 30-day credit.';
+  await withMockedFetch(async () => emptyGeminiResponse(), async () => {
+    const res = await processAccountingQuery(
+      clarificationQuery,
+      null,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      [{ id: 'c1', sender: 'user', text: clarificationQuery }],
+      { journal: true, statutory: false }
+    );
+    assert.equal(res.displayFullAnswer, true, 'pure bookkeeping clarification must display full answer');
+    assert.match(res.messageText, /### Clarification Required for Double Entry/);
+    assert.doesNotMatch(res.messageText, /Statutory evidence unresolved/i);
+    assert.equal(res.scenarioState.directGroups.length, 0);
+    assert.equal(res.scenarioState.isComplete, false);
+    assert.equal(res.scenarioState.singaporeTaxTreatmentSummary, undefined);
+    assert.equal(res.scenarioState.regulatoryMandatesSummary, undefined);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. Exact un-hinted Phase 6A 4-turn lifecycle (CONDITIONAL Turn 1 + cash-till
+//    settlement with no dollar figure) in BOTH journal-only & default-chat
+// ---------------------------------------------------------------------------
+{
+  const makeInterpretationPayload = (subject) => ({
+    schemaVersion: 2,
+    jurisdiction: ['Singapore'],
+    authorityCandidates: ['ACCOUNTING_STANDARDS'],
+    contextualAuthorities: [],
+    domain: 'ACCOUNTING',
+    population: 'COMPANY',
+    primarySubject: subject,
+    concepts: [{ concept: 'journal entry', role: 'PRIMARY' }],
+    requestedOperation: 'PREPARE_JOURNAL',
+    factsExplicitlyProvided: [],
+    confidence: 0.95,
+    issues: [{
+      subject,
+      population: 'COMPANY',
+      domain: 'ACCOUNTING',
+      governingAuthorities: ['ACCOUNTING_STANDARDS'],
+      contextualAuthorities: [],
+      operation: 'PREPARE_JOURNAL',
+      mappedTopicIds: [],
+      evidenceRequirement: 'CASE_FACTS',
+      confidence: 0.95
+    }]
+  });
+
+  const geminiJsonOrSse = (url, payload) => {
+    const body = {
+      candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+      usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 15 }
+    };
+    if (url.includes(':streamGenerateContent')) {
+      return new Response(`data: ${JSON.stringify(body)}\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' }
+      });
+    }
+    return Response.json(body);
+  };
+
+  for (const mode of [
+    { label: 'journal-only', outputPreference: { journal: true, statutory: false } },
+    { label: 'default-chat', outputPreference: undefined }
+  ]) {
+    const chatHistory = [];
+    let currentScenario = null;
+
+    await withMockedFetch(async (url, init) => {
+      if (mode.outputPreference) return emptyGeminiResponse();
+      const req = JSON.parse(init?.body || '{}');
+      const prompt = req.contents?.at(-1)?.parts?.map(p => p.text || '').join('\n') || '';
+      if (prompt.includes('Interpret this question:')) {
+        return geminiJsonOrSse(url, makeInterpretationPayload('office furniture and rent journal'));
+      }
+      if (prompt.includes('extract structured economic facts')) {
+        if (prompt.includes('25/11/2026')) {
+          return geminiJsonOrSse(url, {
+            reportingEntity: { type: 'company' },
+            counterparty: { role: 'supplier' },
+            transactionType: 'debt_settlement',
+            instrument: 'cash_at_bank',
+            ownershipContext: 'not_applicable',
+            paymentStatus: 'paid',
+            amount: 2000,
+            currency: { value: 'SGD', source: 'explicit', confidence: 0.95 },
+            transactionDate: '25/11/2026',
+            jurisdiction: 'SG',
+            factsMissing: [],
+            assumptions: [],
+            confidence: 0.95,
+            followUpAnalysis: {
+              eventType: 'partial_settlement',
+              isFollowUp: true,
+              targetOutstandingAccount: 'Trade Payables',
+              settlementAmount: 2000,
+              remainingReceivableOrPayable: 3450,
+              settlementAccount: 'cash_at_bank',
+              isHypothetical: false,
+              explanation: 'Partial payment by bank transfer'
+            }
+          });
+        }
+        if (prompt.includes('cash till')) {
+          return geminiJsonOrSse(url, {
+            reportingEntity: { type: 'company' },
+            counterparty: { role: 'supplier' },
+            transactionType: 'debt_settlement',
+            instrument: 'cash_at_bank',
+            ownershipContext: 'not_applicable',
+            paymentStatus: 'paid',
+            amount: null,
+            currency: { value: 'SGD', source: 'context_inference', confidence: 0.9 },
+            transactionDate: '05/12/2026',
+            jurisdiction: 'SG',
+            factsMissing: [],
+            assumptions: [],
+            confidence: 0.95,
+            followUpAnalysis: {
+              eventType: 'settlement',
+              isFollowUp: true,
+              targetOutstandingAccount: 'Trade Payables',
+              settlementAmount: null,
+              remainingReceivableOrPayable: 0,
+              settlementAccount: null,
+              isHypothetical: false,
+              explanation: 'Remaining balance settled'
+            }
+          });
+        }
+        if (prompt.includes('office rent')) {
+          return geminiJsonOrSse(url, {
+            reportingEntity: { type: 'company' },
+            counterparty: { role: 'supplier' },
+            transactionType: 'expense_payment',
+            instrument: 'cash_at_bank',
+            ownershipContext: 'not_applicable',
+            paymentStatus: 'paid',
+            amount: 3500,
+            currency: { value: 'SGD', source: 'explicit', confidence: 0.95 },
+            transactionDate: '10/12/2026',
+            jurisdiction: 'SG',
+            factsMissing: [],
+            assumptions: [],
+            confidence: 0.95
+          });
+        }
+        return geminiJsonOrSse(url, {
+          reportingEntity: { type: 'company' },
+          counterparty: { role: 'supplier' },
+          transactionType: 'asset_purchase',
+          instrument: 'property_plant_equipment',
+          ownershipContext: 'not_applicable',
+          paymentStatus: 'unpaid',
+          amount: 5000,
+          currency: { value: 'SGD', source: 'explicit', confidence: 0.95 },
+          transactionDate: '15/11/2026',
+          jurisdiction: 'SG',
+          factsMissing: [],
+          assumptions: [],
+          confidence: 0.95
+        });
+      }
+      // Mock journal response intentionally proposing wrong Cash at Bank on settlement
+      return geminiJsonOrSse(url, {
+        transactionNature: 'Settlement of Trade Payables',
+        treatment: 'Recognise settlement via bank transfer.',
+        directGroups: [{
+          id: 'ai-wrong-bank-1',
+          eventDate: '05/12/2026',
+          title: 'Settlement of Trade Payables',
+          summary: 'Settled via bank transfer',
+          lines: [
+            { id: 'l1', accountCode: '2010', accountName: 'Trade Payables', category: 'LIABILITY', debit: 3450, credit: 0 },
+            { id: 'l2', accountCode: '1010', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 3450 }
+          ]
+        }]
+      });
+    }, async () => {
+      // Turn 1: CONDITIONAL "before 9% GST"
+      const q1 = 'On 15/11/2026, a GST-registered company bought office furniture for S$5,000 (before 9% GST) on 30-day credit.';
+      chatHistory.push({ id: `${mode.label}-u1`, sender: 'user', text: q1 });
+      const r1 = await processAccountingQuery(
+        q1,
+        currentScenario,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        chatHistory,
+        mode.outputPreference
+      );
+      assert.equal(r1.scenarioState.directGroups.length, 1, `${mode.label} Turn 1: 1 group`);
+      const g1 = r1.scenarioState.directGroups[0];
+      assertBalancedGroup(g1, `${mode.label}-turn1`);
+      assert.equal(g1.eventDate, '15/11/2026');
+      assert.equal(g1.authorityStatus, 'CONDITIONAL', `${mode.label} Turn 1: authorityStatus must be CONDITIONAL`);
+      assert.equal(g1.lines.find(l => l.accountCode === '1500')?.debit, 5000);
+      assert.match(g1.lines.find(l => l.accountCode === '1500')?.accountName || '', /Furniture & Fixtures/);
+      assert.equal(g1.lines.find(l => l.accountCode === '1190')?.debit, 450);
+      assert.match(g1.lines.find(l => l.accountCode === '1190')?.accountName || '', /GST Input Tax/);
+      assert.equal(g1.lines.find(l => l.accountCode === '2010')?.credit, 5450);
+      assert.match(g1.lines.find(l => l.accountCode === '2010')?.accountName || '', /Trade Payables/);
+      // UI-equivalent state carry-forward across turns (even when CONDITIONAL is not committed)
+      currentScenario = r1.scenarioState;
+      chatHistory.push({ id: `${mode.label}-a1`, sender: 'assistant', text: r1.messageText });
+
+      // Turn 2: Partial bank settlement on 25/11/2026
+      const q2 = 'On 25/11/2026, we paid S$2,000 by bank transfer.';
+      chatHistory.push({ id: `${mode.label}-u2`, sender: 'user', text: q2 });
+      const r2 = await processAccountingQuery(
+        q2,
+        currentScenario,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        chatHistory,
+        mode.outputPreference
+      );
+      assert.equal(r2.scenarioState.directGroups.length, 2, `${mode.label} Turn 2: 2 groups`);
+      assert.equal(r2.scenarioState.directGroups[0].eventDate, '15/11/2026');
+      const g2 = r2.scenarioState.directGroups[1];
+      assertBalancedGroup(g2, `${mode.label}-turn2`);
+      assert.equal(g2.eventDate, '25/11/2026');
+      assert.equal(g2.lines.find(l => l.accountCode === '2010')?.debit, 2000);
+      assert.equal(g2.lines.find(l => l.accountCode === '1010')?.credit, 2000);
+      assert.equal(g2.lines.find(l => l.accountCode === '1010')?.accountName, 'Cash at Bank');
+      assert.equal(r2.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 3,450');
+      currentScenario = r2.scenarioState;
+      chatHistory.push({ id: `${mode.label}-a2`, sender: 'assistant', text: r2.messageText });
+
+      // Turn 3: Final settlement from cash till with NO dollar figure
+      const q3 = 'We settled the remaining balance from the cash till on 05/12/2026.';
+      chatHistory.push({ id: `${mode.label}-u3`, sender: 'user', text: q3 });
+      const r3 = await processAccountingQuery(
+        q3,
+        currentScenario,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        chatHistory,
+        mode.outputPreference
+      );
+      assert.equal(r3.scenarioState.directGroups.length, 3, `${mode.label} Turn 3: 3 groups`);
+      assert.equal(r3.scenarioState.directGroups[0].eventDate, '15/11/2026');
+      assert.equal(r3.scenarioState.directGroups[1].eventDate, '25/11/2026');
+      assert.equal(r3.scenarioState.directGroups[1].lines.find(l => l.accountCode === '1010')?.credit, 2000);
+      const g3 = r3.scenarioState.directGroups[2];
+      assertBalancedGroup(g3, `${mode.label}-turn3`);
+      assert.equal(g3.eventDate, '05/12/2026');
+      assert.equal(g3.lines.find(l => l.accountCode === '2010')?.debit, 3450);
+      assert.equal(g3.lines.find(l => l.accountCode === '1000')?.credit, 3450);
+      assert.equal(g3.lines.find(l => l.accountCode === '1000')?.accountName, 'Cash on Hand');
+      assert.equal(r3.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 0');
+      assert.doesNotMatch(g3.summary || '', /via bank transfer/i);
+      for (const line of g3.lines) {
+        assert.doesNotMatch(line.lineExplanation || '', /via bank transfer/i);
+      }
+      currentScenario = r3.scenarioState;
+      chatHistory.push({ id: `${mode.label}-a3`, sender: 'assistant', text: r3.messageText });
+
+      // Turn 4: Separate office rent by GIRO on 10/12/2026
+      const q4 = 'Separately, we paid monthly office rent of S$3,500 by GIRO on 10/12/2026.';
+      chatHistory.push({ id: `${mode.label}-u4`, sender: 'user', text: q4 });
+      const r4 = await processAccountingQuery(
+        q4,
+        currentScenario,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        chatHistory,
+        mode.outputPreference
+      );
+      assert.equal(r4.scenarioState.directGroups.length, 1, `${mode.label} Turn 4: clean single group`);
+      const g4 = r4.scenarioState.directGroups[0];
+      assertBalancedGroup(g4, `${mode.label}-turn4`);
+      assert.equal(g4.eventDate, '10/12/2026');
+      assert.equal(g4.lines[0].accountName, 'Rent Expense');
+      assert.equal(g4.lines[0].debit, 3500);
+      assert.equal(g4.lines[1].accountCode, '1010');
+      assert.equal(g4.lines[1].accountName, 'Cash at Bank');
+      assert.equal(g4.lines[1].credit, 3500);
+    });
+  }
+}
+
+console.log('PASS | Phase 6A bookkeeping lifecycle, Reg 27, multi-turn boundary, and timeout survival passed');

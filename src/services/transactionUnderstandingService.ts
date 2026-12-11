@@ -850,7 +850,13 @@ export function validateAndNormalizeUnderstanding(
       targetOutstandingAccount: raw.followUpAnalysis.targetOutstandingAccount || undefined,
       settlementAmount: typeof raw.followUpAnalysis.settlementAmount === 'number' ? raw.followUpAnalysis.settlementAmount : undefined,
       remainingReceivableOrPayable: typeof raw.followUpAnalysis.remainingReceivableOrPayable === 'number' ? raw.followUpAnalysis.remainingReceivableOrPayable : undefined,
-      settlementAccount: raw.followUpAnalysis.settlementAccount || 'cash_at_bank',
+      settlementAccount: (typeof raw.followUpAnalysis.settlementAccount === 'string' && raw.followUpAnalysis.settlementAccount.trim())
+        ? raw.followUpAnalysis.settlementAccount.trim()
+        : (userQuery &&
+           /\b(?:cash\s+till|petty\s+cash|cash\s+on\s+hand|cash\s+in\s+hand|cash\s+box|cash\s+register|physical\s+cash|in\s+cash|by\s+cash|with\s+cash|using\s+cash|from\s+(?:the\s+)?cash|paid\s+cash|cash\s+payment)\b/i.test(userQuery) &&
+           !/\b(?:bank\s+transfer|wire\s+transfer|giro|paynow|cheque|check|bank\s+account|from\s+(?:the\s+)?bank|by\s+bank|via\s+bank|online\s+banking|fast\s+transfer|ibanking)\b/i.test(userQuery)
+            ? 'cash_on_hand'
+            : 'cash_at_bank'),
       isHypothetical: isHypo,
       explanation: raw.followUpAnalysis.explanation || ''
     } : undefined
@@ -1091,6 +1097,10 @@ export class DeterministicSemanticExtractor {
           currency: settlementCurrency.value || undefined
         };
 
+        const hasPhysicalCashCue = /\b(?:cash\s+till|petty\s+cash|cash\s+on\s+hand|cash\s+in\s+hand|cash\s+box|cash\s+register|physical\s+cash|in\s+cash|by\s+cash|with\s+cash|using\s+cash|from\s+(?:the\s+)?cash|paid\s+cash|cash\s+payment)\b/i.test(settlementText);
+        const hasBankRailCue = /\b(?:bank\s+transfer|wire\s+transfer|giro|paynow|cheque|check|bank\s+account|from\s+(?:the\s+)?bank|by\s+bank|via\s+bank|online\s+banking|fast\s+transfer|ibanking)\b/i.test(settlementText);
+        const resolvedSettlementAccount = hasPhysicalCashCue && !hasBankRailCue ? 'cash_on_hand' : 'cash_at_bank';
+
         followUpAnalysis = {
           eventType: 'settlement',
           isFollowUp: true,
@@ -1098,7 +1108,7 @@ export class DeterministicSemanticExtractor {
           targetTransactionId,
           targetOutstandingAccount: targetRole ? `${targetRole} balance` : undefined,
           settlementAmount,
-          settlementAccount: 'cash_at_bank',
+          settlementAccount: resolvedSettlementAccount,
           isHypothetical,
           explanation: `Settlement action for ${targetRole || 'counterparty'} ${targetNature.toLowerCase()}`
         };

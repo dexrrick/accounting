@@ -249,6 +249,14 @@ export function hasAffirmativeResetDirective(query: string): boolean {
   return false;
 }
 
+/** Detects a leading explicit topic/transaction boundary cue unless it still references a prior open obligation. */
+export function hasExplicitSeparateTopicLead(query: string): boolean {
+  const hasLead = /^\s*(?:separately|on\s+a\s+separate\s+note|as\s+a\s+separate\s+(?:matter|item|transaction|event)|in\s+a\s+separate\s+(?:matter|transaction|event)|turning\s+to\s+a\s+(?:separate|different|new)\s+(?:matter|transaction|topic))(?=\s*(?:[,:;—–-]|\b(?:we|i|our|the|a|an|on|in|as|for|company|entity)\b|\d))/i.test(query);
+  if (!hasLead) return false;
+  const referencesPriorOpenObligation = /\b(?:(?:the|our|their|my)\s+(?:remaining|outstanding|unpaid|prior|previous|earlier|same|above)\s+(?:balance|payable|receivable|invoice|bill|purchase|transaction|asset|liability|obligation|amount|sum)|(?:that|this)\s+(?:invoice|payable|receivable|purchase|balance|transaction|bill|obligation|asset))\b/i.test(query);
+  return !referencesPriorOpenObligation;
+}
+
 function matchesCompatibleExplicitPriorReference(
   text: string,
   currentScenario?: AccountingScenarioState | null
@@ -534,11 +542,13 @@ export function assessConversationRelation(
   const isShortFactReply = wordCount <= 4 || /^(?:sgd|usd|eur|s\$|\$)?\s*[\d,]+(?:\.\d+)?\s*(?:k|m|million|thousand)?$/i.test(q);
   const { transactionActions, affirmativeActions } = analyzeTransactionActions(q);
   const continuationSignal = /\b(what if|instead|then|also|same|above|that|this|these|those|it|they|discussed|mentioned|settle|settlement|recover|show|repeat|clarif)/i.test(q) ||
+    /\b(?:(?:the\s+)?(?:remaining|outstanding|unpaid)\s+(?:balance|amount|payable|receivable)|the\s+balance)\b/i.test(q) ||
     /\b(?:not\s+(?:\S+\s+){1,5}but|rather\s+than|actually|i\s+mean|correction)\b/i.test(q) ||
     /\b(?:suppose(?:\s+that)?|assuming(?:\s+that)?|if\s+(?:i|we|they|the\s+company|our\s+company))\b/i.test(qForConditionals) ||
     (transactionActions.length > 0 && affirmativeActions.length === 0);
   const explicitNewSignal = /\b(new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(q) ||
-    hasAffirmativeResetDirective(query);
+    hasAffirmativeResetDirective(query) ||
+    hasExplicitSeparateTopicLead(query);
 
   if (explicitNewSignal) return 'NEW';
   if (hasConflictingPriorSubject(query, relationScenario)) return 'AMBIGUOUS';
@@ -570,7 +580,7 @@ export function startsNewAccountingScenario(
   if (!currentScenario && !context?.underlyingTransaction) return false;
 
   if (isDeferredTaxInquiry(query)) return true;
-  if (hasAffirmativeResetDirective(query)) return true;
+  if (hasAffirmativeResetDirective(query) || hasExplicitSeparateTopicLead(query)) return true;
 
   const q = query.toLowerCase();
   const activeDomains = resolveActiveScenarioDomains(currentScenario, context);

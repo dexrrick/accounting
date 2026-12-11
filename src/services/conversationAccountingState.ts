@@ -840,16 +840,19 @@ export function calculateAccountingDelta(
   const effectiveSettledOnReceivable = settlementAmount;
   const resultingBalance = Math.max(0, Math.round((previousBalance - settlementAmount) * 100) / 100);
 
+  const isCashOnHand = eventAnalysis.settlementAccount === 'cash_on_hand';
   const isReceivable = targetBalance.nature === 'RECEIVABLE' || targetBalance.category === 'ASSET';
   const lines: JournalLine[] = isReceivable ? [
     {
-      id: 'l-settle-bank',
-      accountCode: '1010',
-      accountName: 'Cash at Bank (Current Account)',
+      id: isCashOnHand ? 'l-settle-cash' : 'l-settle-bank',
+      accountCode: isCashOnHand ? '1000' : '1010',
+      accountName: isCashOnHand ? 'Cash' : 'Cash at Bank (Current Account)',
       category: 'ASSET',
       debit: settlementAmount,
       credit: 0,
-      lineExplanation: `Receipt of settlement funds into company bank account (${currency} ${settlementAmount.toFixed(2)})`
+      lineExplanation: isCashOnHand
+        ? `Receipt of settlement funds in physical cash (${currency} ${settlementAmount.toFixed(2)})`
+        : `Receipt of settlement funds into company bank account (${currency} ${settlementAmount.toFixed(2)})`
     },
     {
       id: 'l-settle-receivable',
@@ -871,18 +874,20 @@ export function calculateAccountingDelta(
       lineExplanation: `Settlement and derecognition of outstanding ${targetBalance.accountName}`
     },
     {
-      id: 'l-settle-bank',
-      accountCode: '1010',
-      accountName: 'Cash at Bank (Current Account)',
+      id: isCashOnHand ? 'l-settle-cash' : 'l-settle-bank',
+      accountCode: isCashOnHand ? '1000' : '1010',
+      accountName: isCashOnHand ? 'Cash' : 'Cash at Bank (Current Account)',
       category: 'ASSET',
       debit: 0,
       credit: settlementAmount,
-      lineExplanation: `Disbursement of settlement funds from company bank account (${currency} ${settlementAmount.toFixed(2)})`
+      lineExplanation: isCashOnHand
+        ? `Disbursement of settlement funds from physical cash (${currency} ${settlementAmount.toFixed(2)})`
+        : `Disbursement of settlement funds from company bank account (${currency} ${settlementAmount.toFixed(2)})`
     }
   ];
 
   const prefix = eventAnalysis.isHypothetical ? 'Hypothetical' : 'Subsequent';
-  const explanation = `${prefix} settlement of outstanding ${targetBalance.accountName} via bank transfer. ` +
+  const explanation = `${prefix} settlement of outstanding ${targetBalance.accountName} ${isCashOnHand ? 'in physical cash' : 'via bank transfer'}. ` +
     (targetBalance.counterpartyRole === 'shareholder' && targetBalance.nature === 'RECEIVABLE'
       ? 'Share Capital is not credited again because it was recognized on allotment. '
       : '') +

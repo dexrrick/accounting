@@ -13,6 +13,7 @@ import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel'
 import { defaultCitationVerifier } from '../verification/citationVerifier';
 import { appendStatutorySourceFooter, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { formatSingaporeDate } from '../utils/dateUtils';
+import { extractExplicitTransactionDate } from './basicTransactions';
 import {
   extractAccountingContext,
   calculateAccountingDelta,
@@ -234,11 +235,21 @@ export function assembleDeterministicResponse(
     deterministicScenario?.authorityStatus === 'DETERMINISTIC'
   );
 
+  const deterministicAlreadyComputedSettlement = Boolean(
+    hasAuthoritativeDeterministicEntries &&
+    deterministicScenario?.isComplete &&
+    deterministicScenario.directGroups!.some(
+      group =>
+        (group.id.startsWith('grp-equip-settle') || group.id.startsWith('grp-settle-')) &&
+        !(currentScenario?.directGroups || []).some(prior => prior.id === group.id)
+    )
+  );
+
   // Never let a model fill a settlement gap with a generic journal.  A
   // settlement is permissible only when the committed state contains one
   // resolvable outstanding balance.  This check deliberately happens before
   // accepting either deterministic fallback groups or AI-supplied groups.
-  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement) {
+  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement && !deterministicAlreadyComputedSettlement) {
     if (!settlementDelta?.resultingAccountingEvent) {
       const baseState = currentScenario || deterministicScenario;
       const clarification = 'I cannot post a settlement journal because the payment does not match one outstanding balance, or it exceeds that balance. Please identify the original transaction, confirm the settlement amount, and explain any excess.';
@@ -268,13 +279,16 @@ export function assembleDeterministicResponse(
     }
   }
 
-  if (hasAuthoritativeDeterministicEntries && (!isSettlementFollowUp || !settlementDelta?.resultingAccountingEvent)) {
+  if (hasAuthoritativeDeterministicEntries && (!isSettlementFollowUp || !settlementDelta?.resultingAccountingEvent || deterministicAlreadyComputedSettlement)) {
     // Deterministic engine calculations strictly govern
     directGroups = deterministicScenario!.directGroups!.map(grp => ({
       ...grp,
       authorityStatus: grp.authorityStatus || authorityStatus
     }));
     committedDirectGroups = directGroups.filter(g => !g.isHypothetical);
+    if (deterministicAlreadyComputedSettlement && deterministicScenario?.projectedGroups?.length) {
+      projectedGroups = deterministicScenario.projectedGroups;
+    }
   } else if (
     followUp &&
     (followUp.eventType === 'settlement' || followUp.eventType === 'partial_settlement')
@@ -284,12 +298,13 @@ export function assembleDeterministicResponse(
       const isHypo = Boolean(delta.isHypothetical);
       const totalDebit = Math.round(delta.journalLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100;
       const totalCredit = Math.round(delta.journalLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100;
+      const explicitSettlementDate = extractExplicitTransactionDate(userInput).date;
       const settlementGroup: JournalEntryGroup = {
         id: `grp-followup-settlement-${priorCommittedGroups.length + 1}`,
         transactionId: delta.resultingAccountingEvent.transactionId,
         targetTransactionId: delta.resultingAccountingEvent.targetTransactionId,
         isHypothetical: isHypo,
-        eventDate: formatSingaporeDate(new Date()),
+        eventDate: explicitSettlementDate ? formatSingaporeDate(explicitSettlementDate) : formatSingaporeDate(new Date()),
         title: `${isHypo ? 'Hypothetical ' : ''}Settlement of ${delta.balanceUpdates[0].accountName}`,
         summary: delta.explanation,
         lines: delta.journalLines,
@@ -828,7 +843,12 @@ export function assembleDeterministicResponse(
   let isHypoScenario = Boolean(currentScenario?.isHypothetical);
   let resolvedAmount: number | undefined = undefined;
 
-  if (followUp && (followUp.eventType === 'settlement' || followUp.eventType === 'partial_settlement')) {
+  if (deterministicAlreadyComputedSettlement && deterministicScenario?.actualEvents?.length) {
+    isHypoScenario = Boolean(deterministicScenario.isHypothetical);
+    resolvedAmount = deterministicScenario.amount;
+    finalActualEvents = deterministicScenario.actualEvents;
+    finalAccountingEvents = deterministicScenario.accountingEvents || [...deterministicScenario.actualEvents];
+  } else if (followUp && (followUp.eventType === 'settlement' || followUp.eventType === 'partial_settlement')) {
     const delta = settlementDelta;
     if (delta && delta.resultingAccountingEvent) {
       isHypoScenario = Boolean(delta.isHypothetical);
