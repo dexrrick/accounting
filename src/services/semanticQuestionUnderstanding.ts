@@ -537,7 +537,7 @@ const GST_FILING_SUBJECT_WORDS = new Set([
 
 const CPF_DUE_DATE_SUBJECT_WORDS = new Set([
   'cpf', 'contribution', 'contributions', 'legal', 'due', 'date', 'dates', 'late', 'payment', 'payments', 'enforcement',
-  'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'employer', 'employers', 'last', 'day',
+  'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'interest', 'arrears', 'penalty', 'penalties', 'employer', 'employers', 'last', 'day',
   'calendar', 'month', 'and', 'or', 'a', 'an', 'the', 'for', 'of', 'to', 'by', 'after', 'following'
 ]);
 
@@ -621,12 +621,13 @@ function hasBoundedCpfDueDateIssue(
   independentlyRecognizedTopicIds: ReadonlySet<string>
 ): boolean {
   const words = normalizedSubjectWords(subject);
-  return domain === 'CPF_PAYROLL' && population === 'EMPLOYER' && operation === 'FILING_REQUIREMENT' &&
+  return domain === 'CPF_PAYROLL' && population === 'EMPLOYER' && (operation === 'FILING_REQUIREMENT' ||
+    operation === 'EXPLAIN_RULE' && /\b(?:interest|arrears|penalt\w*)\b/i.test(query)) &&
     governingAuthorities.length === 1 && governingAuthorities[0] === 'CPF' &&
     independentlyRecognizedTopicIds.has('cpf-contribution-due-dates') &&
     hasOnlyBoundedSubjectWords(subject, CPF_DUE_DATE_SUBJECT_WORDS) &&
     words.includes('cpf') && words.some(word => word === 'contribution' || word === 'contributions') &&
-    words.some(word => ['due', 'date', 'dates', 'deadline', 'deadlines', 'payment', 'payments', 'remit', 'remittance'].includes(word)) &&
+    words.some(word => ['due', 'date', 'dates', 'deadline', 'deadlines', 'payment', 'payments', 'remit', 'remittance', 'interest', 'arrears', 'penalty'].includes(word)) &&
     /\b(?:cpf|central provident fund)\b/i.test(query) &&
     /\b(?:due|deadline|date|payment|pay|remit|remittance)\b/i.test(query);
 }
@@ -686,6 +687,9 @@ function resolveIssueTopicIds(
     ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY'].includes(operation) &&
     (independentlyRecognizedTopicIds.has('cpf-employee-coverage') || independentlyRecognizedTopicIds.has('cpf-contribution-computation')) &&
     !/\b(?:what rate|which rate|percentage|rate table|rate schedule|calculate|compute|how much|amount payable)\b/i.test(query);
+  const contextualizeWhtTreaty = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
+    independentlyRecognizedTopicIds.has('iras-wht-treaty-relief') &&
+    subjectTopicIds.includes('iras-wht-treaty-relief');
   const contextualizeCpfRates = (bindRecognizedCpfDueDateTopic && !hasCpfRateOrAmountOutcome(query, subject)) || generalCpfFamily;
   const contextualizeMasLfmc = bindRecognizedMasClassExemptionTopic && issueCount === 1 &&
     independentlyRecognizedTopicIds.has('mas-lfmc') && !hasSeparateMasLfmcLicensingAsk(query);
@@ -736,6 +740,7 @@ function resolveIssueTopicIds(
     !(topic.id === 'iras-gst-filing-deadlines' && hasBoundedGstFilingSubject(subject) && !bindRecognizedGstFilingTopic) &&
     !(topic.id === 'mas-fund-management-exemptions' && !bindRecognizedMasClassExemptionTopic) &&
     !(contextualizeCpfRates && topic.id === 'cpf_contribution_rates') &&
+    !(contextualizeWhtTreaty && topic.id === 'iras-double-tax-agreements') &&
     !(bindMomSalaryPeriodDeadlines && ['mom_overtime', 'mom-part-iv-overtime'].includes(topic.id)) &&
     !(reportingRegimeContext && ['mas-lfmc', 'mas-vcfm'].includes(topic.id)) &&
     !(contextualizeMasVcfm && topic.id === 'mas-vcfm'));
@@ -748,6 +753,7 @@ function resolveIssueTopicIds(
     contextualTopicIds: [
       ...(officerConfirmationOnly && independentlyRecognizedTopicIds.has('acra_annual-returns') ? ['acra_annual-returns'] : []),
       ...(contextualizeCpfRates && independentlyRecognizedTopicIds.has('cpf_contribution_rates') ? ['cpf_contribution_rates'] : []),
+      ...(contextualizeWhtTreaty && independentlyRecognizedTopicIds.has('iras-double-tax-agreements') ? ['iras-double-tax-agreements'] : []),
       ...(contextualizeMasLfmc ? ['mas-lfmc'] : []),
       ...(bindMomSalaryPeriodDeadlines
         ? ['mom_overtime', 'mom-part-iv-overtime'].filter(id => independentlyRecognizedTopicIds.has(id)) : []),
@@ -3424,7 +3430,7 @@ function refineTaxonomyRuleIntent(
       [...topicIds].every(topicId => ['cpf-contribution-due-dates', 'cpf_contribution_rates'].includes(topicId)) &&
       /\bcpf\b/i.test(query) && /\bcontributions?\b/i.test(query) &&
       /\b(?:due date|deadline|when (?:are|is)|by when)\b/i.test(query) &&
-      /\b(?:14th|fourteenth)\b/i.test(query) && !hasCpfRateOrAmountOutcome(query, '') &&
+      /\b(?:14th|fourteenth|late[- ]payment|interest|arrears|penalt\w*)\b/i.test(query) && !hasCpfRateOrAmountOutcome(query, '') &&
       !/\b(?:historical|historic|which law|rules? applied|applicable law|effective during|as of)\b/i.test(query);
     if (asksCpfContributionDueDateAndEnforcement) {
       const dueDateIssue = makeRuleIssue('CPF contribution due dates and late-payment enforcement cut-off', 'EMPLOYER');
@@ -3791,6 +3797,12 @@ function refineTaxonomyRuleIntent(
   }
 
   if (issue.domain === 'MAS_FUNDS') {
+    const licensingComparison = topicIds.has('mas-lfmc') && topicIds.has('mas-vcfm') &&
+      [...topicIds].every(id => ['mas-lfmc', 'mas-vcfm', 'mas-cms-licence'].includes(id)) &&
+      /\b(?:differ\w*|compar\w*|versus|vs\.?|simplified)\b/i.test(query);
+    if (licensingComparison) {
+      return makeRuleIssue('VCFM and LFMC fund management licensing comparison', 'COMPANY');
+    }
     const describesLfmcDirectorRoleTransition = /\bdirector\b/i.test(text) &&
       /\bexecutive\b/i.test(text) && /\bnon[- ]executive\b/i.test(text) &&
       /\b(?:take|takes|taking|move|moves|moving|change|changes|changing|become|becomes|becoming)\b/i.test(text);

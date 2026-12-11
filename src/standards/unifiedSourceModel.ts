@@ -10,6 +10,7 @@ import { defaultSourceVersioningManager } from './sourceVersioning';
 import { hasVerifiedSourceUrlProvenance, isAskGovSingaporeUrl } from './approvedSourceRegistry';
 import { IRAS_SOURCE_MAP_DEFINITIONS, SINGAPORE_COVERAGE_REGISTRY } from './coverageRegistry';
 import { IRAS_REVIEWED_GST_GUIDANCE } from './irasReviewedGstGuidance';
+import { REVIEWED_STATUTORY_GUIDANCE } from './reviewedStatutoryGuidance';
 import { MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE } from './masReviewedFundManagementGuidance';
 
 export type SourceStatus = 'VERIFIED' | 'NEEDS_REVIEW' | 'HISTORICAL';
@@ -70,6 +71,8 @@ export interface AuthoritativeSourceRecord {
   sourceMapScope?: 'STANDARD' | 'FRAMEWORK' | 'TOPIC';
   retrievalHints?: string[];
   relatedTopicIds?: string[];
+  /** A reviewed excerpt only ranks for its own topics when a canonical scope is available. */
+  requiresTopicMatch?: true;
   /** Verifies URL identity/reachability only; it does not verify page claims or standard paragraphs. */
   urlVerificationStatus?: 'VERIFIED' | 'CANDIDATE' | 'REJECTED';
   urlVerifiedDate?: string;
@@ -324,7 +327,7 @@ export function buildUnifiedSourceRegistry(
     UNIFIED_SOURCE_REGISTRY[key] = record;
   }
 
-  for (const guidance of [...IRAS_REVIEWED_GST_GUIDANCE, MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE]) {
+  for (const guidance of [...IRAS_REVIEWED_GST_GUIDANCE, MAS_REVIEWED_FUND_MANAGEMENT_GUIDANCE, ...REVIEWED_STATUTORY_GUIDANCE]) {
     const provisionHash = defaultSourceVersioningManager.computeSourceHash(guidance);
     UNIFIED_SOURCE_REGISTRY[guidance.id] = {
       ...guidance,

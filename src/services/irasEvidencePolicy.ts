@@ -1,3 +1,4 @@
+import { IRAS_WHT_CASE_FACTS, hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
   AccountingScenarioState,
   AccountingStandard,
@@ -1047,6 +1048,23 @@ export function renderIrasEvidenceResponse(
       };
     }
   }
+  const whtScope = (context.authorityIssue?.issue.mappedTopicIds || context.classification.topicIds).some(isIrasWhtTopic);
+  if (whtScope) {
+    const deadlines = quality.eligibleRecords.flatMap(record => {
+      if (record.authority !== 'IRAS' || record.sourceAuthority !== 'IRAS') return [];
+      const quote = selectIrasWhtDeadlineQuote(record.sourceText, record.officialSourceUrl);
+      return quote && !verification.accepted.some(claim => claim.recordId === record.id && claim.quote.includes(quote))
+        ? [{ kind: 'RULE', text: quote, quote, recordId: record.id }] : [];
+    });
+    const selected = verifyEvidenceClaims(deadlines, quality.eligibleRecords, verificationOptions);
+    verification = {
+      accepted: [...selected.accepted, ...verification.accepted].filter(claim =>
+        !hasUnqualifiedCorporateWhtRate(claim.text) ||
+        claim.supportKind === 'EXACT_SOURCE_QUOTE' && isIrasWhtCompanyRatePassage(claim.quote, claim.canonicalUrl)
+      ),
+      rejected: [...verification.rejected, ...selected.rejected]
+    };
+  }
   const presentationClaims = verification.accepted.filter(claim => {
     if (!isGovernmentEmploymentDtrPassage(claim.text)) return true;
     const record = quality.eligibleRecords.find(item => item.id === claim.recordId);
@@ -1089,7 +1107,8 @@ export function renderIrasEvidenceResponse(
   const applicationConclusions = !validatedGeneralRuleForRendering && quality.uncoveredTopicIds.length === 0
     ? evaluateIrasApplications(query, quality.eligibleRecords, quality.targetDate)
     : [];
-  const missingFacts = validatedGeneralRuleForRendering ? []
+  const missingFacts = validatedGeneralRuleForRendering
+    ? context.missingFacts.filter(fact => whtScope && fact === IRAS_WHT_CASE_FACTS)
     : [...new Set([...context.missingFacts, ...quality.missingFacts])];
   const hasCompleteGeneralRuleAnswer = validatedGeneralExplainRule &&
     (quality.status === 'LOCAL_SUFFICIENT' || quality.status === 'RETRIEVED_SUFFICIENT') &&

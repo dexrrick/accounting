@@ -73,7 +73,7 @@ function ruleFor(input: Pick<CoverageRuleRequest, 'authority' | 'topicId' | 'que
   }
   if (input.authority === 'CPF' && input.topicId === 'cpf-contribution-due-dates' &&
       /\bcpf\b/i.test(text) && /\b(?:contribution|contributions)\b/i.test(text) &&
-      /\b(?:when|due|deadline|date|pay|payment|remit|remittance)\b/i.test(input.query)) {
+      /\b(?:when|due|deadline|date|pay|payment|remit|remittance|interest|arrears|penalt\w*)\b/i.test(input.query)) {
     return 'CPF_DUE_DATE';
   }
   if (input.authority === 'CPF' && ['cpf_contribution_rates', 'cpf-pr-contribution-rates'].includes(input.topicId) &&
@@ -286,7 +286,7 @@ export function supportIrasCpfCoverageRule(input: CoverageRuleRequest): boolean 
   if (!rule) return undefined;
   if (isOutOfScope(input.query)) return false;
   if (rule === 'IRAS_GST_FILING' && !/\b(?:gst|goods and services tax|filing)\b/i.test(input.subject)) return false;
-  if (rule === 'CPF_DUE_DATE' && !/\bcpf\b.{0,70}\b(?:contribution|payment|due)\b/i.test(input.subject)) return false;
+  if (rule === 'CPF_DUE_DATE' && !/\b(?:due|deadlines?|remittance|contributions?|payment|interest|enforcement|arrears|penalt\w*)\b/i.test(input.subject)) return false;
   if (rule === 'CPF_RATE_FACTORS' && !/\bcpf\b.{0,70}\b(?:rate|contribution|factor)\b/i.test(input.subject)) return false;
   const completeSourceProof = provesRule(rule, input.sourceText, input.query);
   if (rule === 'CPF_DUE_DATE' && isCpfEnforcementUrl(input.officialUrl)) {
@@ -350,7 +350,8 @@ export function selectIrasCpfCoverageQuotes(input: CoverageRuleRequest): string[
 }
 
 function expectedSource(rule: CoverageRule, source: AuthorityPresentedSource): boolean {
-  if (source.provenance !== 'LIVE_EXTERNAL' || source.validTo) return false;
+  if (source.validTo || source.provenance !== 'LIVE_EXTERNAL' &&
+      !(rule === 'CPF_DUE_DATE' && source.provenance === 'LOCAL_STATIC')) return false;
   if (rule === 'IRAS_GST_FILING') return isExactOfficialUrl(source.officialUrl, IRAS_GST_URL);
   if (rule === 'CPF_DUE_DATE') return isExactOfficialUrl(source.officialUrl, CPF_DUE_DATE_URL) ||
     isExactOfficialUrl(source.officialUrl, CPF_ENFORCEMENT_URL);
@@ -371,7 +372,7 @@ function evidenceText(rule: CoverageRule, query: string): string {
 }
 
 function matchingDocumentClaims(rule: CoverageRule, source: AuthorityPresentedSource, issueId: string, query: string): boolean {
-  return groupExactIssueClaimsByDocument(source, issueId).some(group => {
+  return groupExactIssueClaimsByDocument(source, issueId, rule === 'CPF_DUE_DATE').some(group => {
     const claimTexts = group.map(claim => claim.text);
     const claimText = claimTexts.join('\n');
     if (rule === 'CPF_DUE_DATE' && isCpfEnforcementUrl(source.officialUrl)) {
@@ -406,9 +407,14 @@ export function getIrasCpfCoverageEvidence(
       !stream.issues.some(item => item.id === issue.id && item.evidenceStatus === 'VERIFIED')) return undefined;
   for (const source of stream.sources) {
     if (!expectedSource(rule, source) || !matchingDocumentClaims(rule, source, issue.id, query)) continue;
-    const text = rule === 'CPF_DUE_DATE' && isCpfEnforcementUrl(source.officialUrl)
-      ? `${evidenceText(rule, query)} Late-payment interest is 1.5% per month from the day after the due date, subject to a minimum amount of $5.`
-      : evidenceText(rule, query);
+    const enforcementSource = rule === 'CPF_DUE_DATE' && isCpfEnforcementUrl(source.officialUrl);
+    const includesInterest = rule === 'CPF_DUE_DATE' &&
+      (enforcementSource || /\b(?:interest|late[- ]payment|arrears|penalt\w*)\b/i.test(query));
+    const interest = includesInterest
+      ? ' CPF Board charges late-payment interest at 1.5% per month from the day after the due date' : '';
+    const text = evidenceText(rule, query) + interest + (includesInterest
+      ? enforcementSource ? ', subject to a minimum amount of $5.' : '.'
+      : '');
     return { authority, text, title: source.title, officialUrl: source.officialUrl! };
   }
   return undefined;

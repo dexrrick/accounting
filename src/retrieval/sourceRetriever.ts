@@ -70,6 +70,10 @@ export function isAnswerGroundingEligibleSource(
     (record.sourceStatus as string) !== 'REJECTED';
 }
 
+export function matchesSourceRetrievalTopics(record: AuthoritativeSourceRecord, topicIds?: readonly string[]): boolean {
+  return !record.requiresTopicMatch || !topicIds?.length || topicIds.some(id => record.relatedTopicIds?.includes(id));
+}
+
 /**
  * Deterministic In-Memory Source Retriever.
  * Extensible for future vector or external API integrations without breaking consumers.
@@ -195,6 +199,7 @@ export class InMemorySourceRetriever implements ISourceRetriever {
     const hasDomainHint = Boolean(domain && domain !== 'GENERAL');
 
     for (const record of this.getCurrentSources()) {
+      if (!matchesSourceRetrievalTopics(record, retrievalQuery.topicIds)) continue;
       if (!isAnswerGroundingEligibleSource(record, this.versioningManager, {
         targetDate: effectiveTargetDate,
         referenceDate: retrievalQuery.referenceDate,

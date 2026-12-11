@@ -1,5 +1,6 @@
+import { UNIFIED_SOURCE_REGISTRY } from '../standards/unifiedSourceModel';
 import type { AuthorityWorkstreamResult, AuthorityWorkstreamsResult, AuthorityOverallStatus } from '../types/authorityEvidence';
-import type { AuthorityEvidenceStatus, AuthorityApplicationStatus } from '../types/authorityEvidence';
+import type { AuthorityEvidenceGap, AuthorityEvidenceStatus, AuthorityApplicationStatus } from '../types/authorityEvidence';
 import type { SemanticAuthority } from '../services/semanticQuestionUnderstanding';
 import type { VerifiedEvidenceClaim } from '../verification/claimEvidenceVerifier';
 import type { AuthoritativeSourceRecord, VerifiedDocumentBinding } from '../standards/unifiedSourceModel';
@@ -14,6 +15,7 @@ export interface AuthorityPresentedClaim {
   supportKind: VerifiedEvidenceClaim['supportKind'];
   sourceBinding?: VerifiedDocumentBinding;
   fetchedSourceBinding?: FetchedSourceBinding;
+  reviewedSourceRecordId?: string;
   sourceAdmissionOptions?: VerifiedEvidenceClaim['sourceAdmissionOptions'];
   issueIds: string[];
   provenance: AuthoritativeSourceRecord['provenance'];
@@ -54,14 +56,21 @@ function canonicalizeClaimTextForComparison(text: string): string {
 /** Keep complete-rule premises inside one verified document revision and issue. */
 export function groupExactIssueClaimsByDocument(
   source: AuthorityPresentedSource,
-  issueId: string
+  issueId: string,
+  includeReviewed = false
 ): AuthorityPresentedClaim[][] {
   const groups = new Map<string, AuthorityPresentedClaim[]>();
   for (const claim of source.claims) {
     if (!claim.issueIds.includes(issueId) || claim.supportKind !== 'EXACT_SOURCE_QUOTE' ||
-        claim.provenance !== 'LIVE_EXTERNAL' || claim.validTo) continue;
+        claim.validTo) continue;
     let key: string;
-    if (claim.sourceBinding !== undefined) {
+    if (includeReviewed && source.provenance === 'LOCAL_STATIC' && claim.provenance === 'LOCAL_STATIC' && claim.reviewedSourceRecordId) {
+      const record = UNIFIED_SOURCE_REGISTRY[claim.reviewedSourceRecordId];
+      if (record?.provenance !== 'LOCAL_STATIC' || record.officialSourceUrl !== source.officialUrl ||
+          !canonicalizeClaimTextForComparison(record.sourceText).includes(canonicalizeClaimTextForComparison(claim.text))) continue;
+      key = JSON.stringify(['REVIEWED', record.id]);
+    } else if (claim.provenance !== 'LIVE_EXTERNAL') continue;
+    else if (claim.sourceBinding !== undefined) {
       const binding = validFormalSourceBinding(claim.sourceBinding);
       if (!binding) continue;
       key = JSON.stringify(['FORMAL', binding.recordId, binding.documentHash.toLowerCase(), binding.versionId]);
@@ -155,6 +164,7 @@ export interface AuthorityEvidencePresentation {
   applicationStatus: AuthorityApplicationStatus;
   workstreams: AuthorityPresentedWorkstream[];
   gaps: string[];
+  requestCoverageNotice?: string;
 }
 
 function authorityLabel(authority: SemanticAuthority): string {
@@ -213,6 +223,11 @@ function freezeOwnedPresentation<T>(value: T): T {
 
 function gapLabel(subject: string, reason: string): string {
   return `${subject}: ${reason}`;
+}
+
+export function authorityEvidenceGapText(gap: AuthorityEvidenceGap): string {
+  return ['EMPTY_ISSUE_PLAN', 'ISSUE_PLAN_COVERAGE_UNESTABLISHED', 'ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL'].includes(gap.code)
+    ? gap.reason : gapLabel(gap.subject, gap.reason);
 }
 
 function userFacingPlanGap(issue: AuthorityWorkstreamsResult['issuePlan']['issues'][number]): string {
@@ -361,6 +376,8 @@ function buildWorkstream(stream: AuthorityWorkstreamResult): AuthorityPresentedW
           supportKind: verifiedClaim.supportKind,
           ...(verifiedClaim.sourceBinding ? { sourceBinding: structuredClone(verifiedClaim.sourceBinding) } : {}),
           ...(fetchedBinding ? { fetchedSourceBinding: structuredClone(fetchedBinding) } : {}),
+          ...(verifiedClaim.supportKind === 'EXACT_SOURCE_QUOTE' && source.provenance === 'LOCAL_STATIC'
+            ? { reviewedSourceRecordId: source.id } : {}),
           ...(verifiedClaim.sourceAdmissionOptions ? { sourceAdmissionOptions: structuredClone(verifiedClaim.sourceAdmissionOptions) } : {}),
           issueIds: [],
           provenance: source.provenance,
@@ -387,6 +404,8 @@ function buildWorkstream(stream: AuthorityWorkstreamResult): AuthorityPresentedW
           supportKind: verifiedClaim.supportKind,
           ...(verifiedClaim.sourceBinding ? { sourceBinding: structuredClone(verifiedClaim.sourceBinding) } : {}),
           ...(fetchedBinding ? { fetchedSourceBinding: structuredClone(fetchedBinding) } : {}),
+          ...(verifiedClaim.supportKind === 'EXACT_SOURCE_QUOTE' && source.provenance === 'LOCAL_STATIC'
+            ? { reviewedSourceRecordId: source.id } : {}),
           ...(verifiedClaim.sourceAdmissionOptions ? { sourceAdmissionOptions: structuredClone(verifiedClaim.sourceAdmissionOptions) } : {}),
           issueIds: [issue.issueId],
           provenance: source.provenance,
@@ -428,7 +447,9 @@ export function createAuthorityEvidencePresentation(result: AuthorityWorkstreams
   const status = overallStatus(result);
   const evidenceStatus: AuthorityEvidenceStatus = status === 'INSUFFICIENT' ? 'INSUFFICIENT' : 'VERIFIED';
   const applicationStatus = result.applicationStatus;
-  const issueGaps = result.gaps.map(gap => gapLabel(gap.subject, gap.reason));
+  const coverageNotice = result.gaps.find(gap => gap.code === 'ISSUE_PLAN_COVERAGE_UNESTABLISHED' ||
+    gap.code === 'ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL');
+  const issueGaps = result.gaps.map(authorityEvidenceGapText);
   const planGaps = result.issuePlan.issues
     .filter(issue => issue.status !== 'MAPPED')
     .map(userFacingPlanGap);
@@ -442,7 +463,8 @@ export function createAuthorityEvidencePresentation(result: AuthorityWorkstreams
     evidenceStatus,
     applicationStatus,
     workstreams,
-    gaps: [...new Set(gaps)]
+    gaps: [...new Set(gaps)],
+    ...(coverageNotice ? { requestCoverageNotice: coverageNotice.reason } : {})
   };
   const frozen = freezeOwnedPresentation(presentation);
   if (requestCompletenessContext) trustedPresentations.add(frozen as object);

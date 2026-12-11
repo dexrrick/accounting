@@ -3,7 +3,8 @@ import type { SharedDocumentAdmissionOptions } from '../standards/sharedDocument
 import {
   type ISourceRetriever,
   type SourceRetrievalQuery,
-  isAnswerGroundingEligibleSource
+  isAnswerGroundingEligibleSource,
+  matchesSourceRetrievalTopics
 } from './sourceRetriever';
 import { CompositeSourceRetriever, defaultCompositeSourceRetriever } from './compositeSourceRetriever';
 import { ProvisionChunker, defaultProvisionChunker, type VerifiedChunk } from './provisionChunker';
@@ -195,7 +196,10 @@ export class AdvancedSourceRetriever implements ISourceRetriever {
         includeHistorical: retrievalQuery.includeHistorical
       },
       lexicalMatches,
-      (id) => this.compositeRetriever.getSourceById(id)
+      (id) => {
+        const record = this.compositeRetriever.getSourceById(id);
+        return record && matchesSourceRetrievalTopics(record, retrievalQuery.topicIds) ? record : undefined;
+      }
     );
     recorder.stopTimer('fusion');
 

@@ -1,3 +1,5 @@
+import { getDefaultOfficialSourceFetch } from '../retrieval/officialSourceTransport';
+import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
   AccountingStandard,
   AccountingScenarioState,
@@ -429,6 +431,9 @@ export interface MappedFallbackOptions {
   journalRequested?: boolean;
   hasImages?: boolean;
   webRetriever?: ControlledWebRetriever;
+  /** Shared raw transport results. Topic validation runs separately for each issue. */
+  officialPageRequests?: Map<string, Promise<ControlledFetchResult>>;
+  discoveryFetch?: ControlledFetchOptions['customFetch'];
   fetchOptions?: Omit<ControlledFetchOptions, 'topicValidation'>;
   discoveryAdapter?: OfficialSourceDiscoveryAdapter;
   officialDomainSearchAdapter?: OfficialDomainSearchAdapter;
@@ -453,6 +458,25 @@ export interface MappedFallbackOptions {
   /** Validated issue-local IRAS rule intent; the original user query remains unchanged. */
   authorityIssue?: GroundedReasoningContext['authorityIssue'];
   signal?: AbortSignal;
+}
+
+/** One discovery allowance and one page cache per advisory request. */
+export function createOfficialSourceRequestOptions(options: MappedFallbackOptions = {}): MappedFallbackOptions {
+  const transport = options.fetchOptions?.customFetch ?? getDefaultOfficialSourceFetch();
+  if (!transport) return options;
+  // Discovery is speculative and can fan out over many scopes. Limit its
+  // outbound requests without taking away another issue's reviewed pointers.
+  let remainingDiscoveryFetches = 5;
+  return {
+    ...options,
+    officialPageRequests: new Map(),
+    fetchOptions: { ...options.fetchOptions, customFetch: transport },
+    discoveryFetch: (url, init) => {
+      if (remainingDiscoveryFetches <= 0) return Promise.reject(new Error('Official-source discovery limit reached.'));
+      remainingDiscoveryFetches--;
+      return transport(url, init);
+    }
+  };
 }
 
 function topicMatchesEvidenceScope(topic: SingaporeCoverageTopic, scope?: AuthorityEvidenceScope): boolean {
@@ -1761,7 +1785,21 @@ export async function resolveMappedOfficialSourceFallback(
 ): Promise<{ records: AuthoritativeSourceRecord[]; trace: SourceMapFallbackTrace; provisionalTopics: MappedCoverageTopic[]; documentContexts?: AuthorityAdmittedDocumentContext[] }> {
   throwIfRequestAborted(options.signal);
   const webRetriever = options.webRetriever || defaultControlledWebRetriever;
-  const discoveryAdapter = options.discoveryAdapter || getDefaultDiscoveryAdapter(webRetriever, options.fetchOptions);
+  const pageRequests = options.officialPageRequests || new Map<string, Promise<ControlledFetchResult>>();
+  const fetchOptions = options.fetchOptions;
+  const fetchPage = (url: string, mode: 'text' | 'document' = 'text'): Promise<ControlledFetchResult> => {
+    const key = `${mode}:${url}`;
+    let pending = pageRequests.get(key);
+    if (!pending) {
+      pending = mode === 'document' ? webRetriever.fetchOfficialDocument(url, fetchOptions)
+        : webRetriever.fetchOfficialSource(url, fetchOptions);
+      pageRequests.set(key, pending);
+    }
+    return pending;
+  };
+  const discoveryFetchOptions = options.discoveryFetch
+    ? { ...fetchOptions, customFetch: options.discoveryFetch } : fetchOptions;
+  const discoveryAdapter = options.discoveryAdapter || getDefaultDiscoveryAdapter(webRetriever, discoveryFetchOptions);
   const scopedTopicIds = options.evidenceScope
     ? topicIds.filter(id => options.evidenceScope!.topicIds.includes(id))
     : topicIds;
@@ -2001,7 +2039,7 @@ export async function resolveMappedOfficialSourceFallback(
         && item.topicIds.includes(topic.id) && item.url === candidateUrl && item.documentKind === 'PDF');
       if ((topic.id === 'mas-regulatory-reporting' && [MAS_VCFM_TOOLKIT_URL, lfmcToolkitUrl].includes(candidateUrl)) || knowledgePdf) {
         const isLfmc = candidateUrl === lfmcToolkitUrl;
-        const document = await webRetriever.fetchOfficialDocument(candidateUrl, options.fetchOptions);
+        const document = await fetchPage(candidateUrl, 'document');
         throwIfRequestAborted(options.signal);
         retainFetchedHtmlContext(candidateUrl, document);
         if (document.status === 'SUCCESS') {
@@ -2077,7 +2115,7 @@ export async function resolveMappedOfficialSourceFallback(
         // pass only its exact selected visible passages through the ordinary
         // topic validator. The raw response hash, final URL, and retrieval
         // metadata remain attached to the fetched document.
-        const document = await webRetriever.fetchOfficialDocument(candidateUrl, options.fetchOptions);
+        const document = await fetchPage(candidateUrl, 'document');
         throwIfRequestAborted(options.signal);
         retainFetchedHtmlContext(candidateUrl, document);
         const rawTitle = document.content?.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1];
@@ -2122,7 +2160,7 @@ export async function resolveMappedOfficialSourceFallback(
         // generic paragraph extractor excludes their containers. Select only
         // a complete, contradiction-checked rule from visible native markup;
         // then run the usual identity/body validation on those exact passages.
-        const document = await webRetriever.fetchOfficialDocument(candidateUrl, options.fetchOptions);
+        const document = await fetchPage(candidateUrl, 'document');
         throwIfRequestAborted(options.signal);
         retainFetchedHtmlContext(candidateUrl, document);
         const quotes = document.status === 'SUCCESS' && document.content
@@ -2144,10 +2182,25 @@ export async function resolveMappedOfficialSourceFallback(
             error: checked.isValid ? undefined : checked.reason };
         } else result = { ...document, status: 'TOPIC_MISMATCH', error: 'Native source cards do not establish the complete requested rule and publisher identity.' };
       } else {
-        result = await webRetriever.fetchOfficialSource(candidateUrl, {
-          ...options.fetchOptions,
-          topicValidation: expectation
-        });
+        if (options.webRetriever) {
+          result = await webRetriever.fetchOfficialSource(candidateUrl, {
+            ...fetchOptions,
+            topicValidation: expectation
+          });
+        } else {
+          const raw = await fetchPage(candidateUrl);
+          const contentType = raw.contentType?.toLowerCase() || '';
+          const isTextPage = contentType.includes('text/html') || contentType.includes('text/plain');
+          const checked = raw.status === 'SUCCESS' && raw.content && isTextPage
+            ? defaultExternalSourceValidator.validateTopicContent(raw.content, expectation) : undefined;
+          result = checked ? { ...raw, pageTitle: checked.pageTitle,
+            status: checked.isValid ? 'SUCCESS' : 'TOPIC_MISMATCH',
+            topicMatched: checked.isValid, titleMatched: checked.isValid, contentMatched: checked.isValid,
+            error: checked.reason }
+            : raw.status === 'SUCCESS' && !isTextPage
+              ? { ...raw, status: 'INVALID_CONTENT', error: 'Topic-verified source must return HTML or plain text.' }
+              : raw;
+        }
         throwIfRequestAborted(options.signal);
         retainFetchedHtmlContext(candidateUrl, result);
       }
@@ -2343,7 +2396,12 @@ export async function resolveMappedOfficialSourceFallback(
         topic.id === 'iras-gst-input-tax' ? legacyExcerpt : undefined].filter(Boolean))].join('\n\n')
       : '';
     // Preserve prior concept context alongside complete same-document premises.
-    const excerpt = (completeExpansionPassage.length <= 12_000 ? completeExpansionPassage : '') || legacyExcerpt;
+    const whtDeadline = selectIrasWhtDeadlineQuote(contentValidation.substantiveText || '', result.finalUrl);
+    const reservedLength = whtDeadline ? whtDeadline.length + 2 : 0;
+    const selectedExcerpt = (completeExpansionPassage.length <= 12_000 - reservedLength ? completeExpansionPassage : '') || legacyExcerpt;
+    const excerpt = whtDeadline && !selectedExcerpt.includes(whtDeadline)
+      ? `${whtDeadline}\n\n${selectedExcerpt}`
+      : selectedExcerpt;
     const requiredContentPresent = containsRequiredContentTermsInOneBlock(contentValidation.substantiveText || '', requiredContentTerms) &&
       containsRequiredContentTermsInOneBlock(excerpt, requiredContentTerms);
     const excerptTopicMatches = expectation.topicTerms.filter(term => matchesTopicContentTerm(
@@ -2783,7 +2841,7 @@ export async function resolveMappedOfficialSourceFallback(
     const expectedPointers = work?.pointers || [];
     const declaredSourceUrls = expectedPointers.map(pointer => pointer.officialSourceUrl)
       .filter((url): url is string => Boolean(url));
-    const officialDomainSearchAdapter = options.officialDomainSearchAdapter || getDefaultOfficialDomainSearchAdapter(webRetriever, options.fetchOptions);
+    const officialDomainSearchAdapter = options.officialDomainSearchAdapter || getDefaultOfficialDomainSearchAdapter(webRetriever, discoveryFetchOptions);
     const searchRequest: OfficialSourceDiscoveryRequest = {
       query: scopedDiscoveryQuery,
       scopeQuery: query,
@@ -3219,12 +3277,15 @@ export async function buildGroundedReasoningContext(
   const fallbackTopicIds = [...new Set([...normalFallbackTopicIds, ...registeredTopicsForUncoveredProvisionalScope])];
   const needsAuthorityFallback = Boolean(irasPolicy && localQuality &&
     (localQuality.status === 'INSUFFICIENT' || localQuality.uncoveredTopicIds.length > 0));
+  const requestRetrieval = retrievalOptions.officialPageRequests
+    ? retrievalOptions : createOfficialSourceRequestOptions(retrievalOptions);
   const mappedFallback = await resolveMappedOfficialSourceFallback(fallbackTopicIds, userInput, retriever, {
-    ...retrievalOptions,
+    ...requestRetrieval,
     ...(retrievalOptions.signal ? {
       fetchOptions: {
-        ...retrievalOptions.fetchOptions,
-        signal: retrievalOptions.signal,
+        ...requestRetrieval.fetchOptions,
+        signal: retrievalOptions.fetchOptions?.signal && retrievalOptions.fetchOptions.signal !== retrievalOptions.signal
+          ? AbortSignal.any([retrievalOptions.signal, retrievalOptions.fetchOptions.signal]) : retrievalOptions.signal,
         timeoutMs: getRequestTimeoutMs(retrievalOptions.signal, retrievalOptions.fetchOptions?.timeoutMs ?? 3000)
       }
     } : {}),
@@ -3235,6 +3296,14 @@ export async function buildGroundedReasoningContext(
       ? localQuality.uncoveredTopicIds.length === 0 && (localQuality.uncoveredConcepts?.length || 0) === 0 &&
         localQuality.eligibleRecords.length > 0
       : false
+  }).catch(() => {
+    throwIfRequestAborted(retrievalOptions.signal);
+    return { records: [], provisionalTopics: [], documentContexts: undefined, trace: {
+      path: 'MAPPED_SOURCE_REJECTED' as const, sourceMapIds: [], selectedRecordIds: [], finalVerifiedUrls: [],
+      candidateOnly: false, attempts: [], stages: [
+        { stage: 'MAPPED_SOURCE' as const, status: 'EXHAUSTED' as const, reason: 'Live official-source retrieval was unavailable.' }
+      ]
+    } };
   });
   throwIfRequestAborted(retrievalOptions.signal);
   const allRetrieved = [...contextualLocalRetrieved, ...mappedFallback.records];
@@ -3271,6 +3340,10 @@ export async function buildGroundedReasoningContext(
   // 4. Facts, Missing Facts, and Assumptions
   const userFacts = extractUserFacts(userInput, relevantScenario, semanticUnderstanding);
   const missingFacts = [...classification.missingFacts];
+  if (!retrievalOptions.evidenceScope && evidenceTopicIds.some(isIrasWhtTopic) &&
+      evidenceTopicIds.some(id => id.startsWith('iras-withholding-tax') || id === 'iras-wht-treaty-relief')) {
+    missingFacts.push(IRAS_WHT_CASE_FACTS);
+  }
 
   const isTransactionQuery =
     classification.intent === 'TRANSACTION' ||

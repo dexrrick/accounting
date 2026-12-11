@@ -44,9 +44,9 @@ function sickLeaveWorkstream({
 
 function presentation({
   status, evidenceStatus = status === 'INSUFFICIENT' ? 'INSUFFICIENT' : 'VERIFIED',
-  applicationStatus = 'NOT_REQUIRED', workstreams, gaps = []
+  applicationStatus = 'NOT_REQUIRED', workstreams, gaps = [], requestCoverageNotice
 }) {
-  return { query, status, evidenceStatus, applicationStatus, workstreams, gaps };
+  return { query, status, evidenceStatus, applicationStatus, workstreams, gaps, requestCoverageNotice };
 }
 
 const completeGeneral = presentation({
@@ -60,12 +60,14 @@ assert.doesNotMatch(completeGeneralText, /Whole-question status: The resolved ma
 
 const coverageOnly = presentation({
   status: 'INSUFFICIENT', evidenceStatus: 'INSUFFICIENT', workstreams: [sickLeaveWorkstream()],
-  gaps: ['Issue plan: The reconciled issue plan does not establish coverage of the complete question.']
+  gaps: ['Verified sources may cover only part of the question.'],
+  requestCoverageNotice: 'Verified sources may cover only part of the question.'
 });
 const coverageOnlyText = renderAuthorityEvidenceResponseText(coverageOnly, false);
 assert.equal(coverageOnly.status, 'INSUFFICIENT', 'Rendering never upgrades whole-question status.');
 assert.match(coverageOnlyText, /General statutory guidance:\*\* Verified for all listed issues/);
 assert.match(coverageOnlyText, /full request coverage unconfirmed/);
+assert.doesNotMatch(coverageOnlyText, /Issue plan:/i);
 assert.doesNotMatch(coverageOnlyText, /Evidence is incomplete for one or more material issues/,
   'An unperformed whole-request assessment is distinct from a missing statutory premise.');
 assert.match(renderAuthorityEvidenceResponseText({ ...coverageOnly,

@@ -55,7 +55,7 @@ function requestedFinalSalaryScenario(query: string): FinalSalaryScenario | unde
   if (/\b(?:serve\w*|after serving)\b[^.!?]{0,55}\b(?:full|required|contractual)?\s*notice(?:\s+period)?\b/i.test(query) ||
       /\b(?:full|required|contractual)\s+notice(?:\s+period)?\b/i.test(query)) scenarios.add('SERVED_NOTICE');
   if (/\bwithout\s+notice\b|\bno\s+notice\b/i.test(query)) scenarios.add('WITHOUT_NOTICE');
-  if (/\b(?:employer\s+(?:termination|dismissal|terminat\w*|dismiss\w*)|termination\s+by\s+(?:the\s+)?employer|dismissal)\b/i.test(query)) {
+  if (/\b(?:employer\s+(?:termination|dismissal|terminat\w*|dismiss\w*|ends?\s+(?:the|an?|their)\s+(?:employment\s+)?contract)|termination\s+by\s+(?:the\s+)?employer|dismissal)\b/i.test(query)) {
     scenarios.add('EMPLOYER_TERMINATION');
   }
   return scenarios.size === 1 ? [...scenarios][0] : undefined;

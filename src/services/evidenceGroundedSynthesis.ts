@@ -1,3 +1,5 @@
+import { authorityEvidenceGapText } from '../utils/authorityEvidencePresentation';
+import { hasUnqualifiedCorporateWhtRate, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
   AccountingScenarioState,
   AccountingStandard,
@@ -798,7 +800,7 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
   }
   for (const gap of input.workstreams?.gaps || []) {
     if (gap.issueId === PLAN_GAP_ISSUE_ID) {
-      add(`${gap.subject}: ${gap.reason}`);
+      add(authorityEvidenceGapText(gap));
       continue;
     }
     if (gap.code === 'MISSING_FACT') add(gap.reason, gap.issueId, undefined, 'FACT_REQUEST');
@@ -807,6 +809,7 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
   }
   for (const issue of issues) {
     if (issue.applicationStatus === 'UNRESOLVED') {
+      for (const fact of issue.factRequests || []) add(fact, issue.issueId, undefined, 'FACT_REQUEST');
       add(`Applicability remains unresolved for ${issue.subject}.`, issue.issueId,
         `Applicability remains unresolved for ${issue.subject} under ${issue.governingAuthority}.`);
     }
@@ -1977,6 +1980,11 @@ function validateBundle(
     if (!reason && kind === 'LIMITATION' && !claim.supportIds.length && !claim.factRefs.length) {
       reason = 'MISSING_LIMITATION_BASIS';
     }
+    if (!reason && hasUnqualifiedCorporateWhtRate(text) &&
+        packet.passages.some(passage => claim.supportIds.includes(passage.id) &&
+          passage.recordAuthority === 'IRAS' && passage.canonicalUrl?.includes('/taxes/withholding-tax/'))) {
+      reason = 'UNSUPPORTED_NUMERIC_OR_PROVISION';
+    }
     if (!reason && !isExactValidatedJournalSummary(claim, packet) && unsupportedNumericAssertion(claim, packet)) {
       reason = 'UNSUPPORTED_NUMERIC_OR_PROVISION';
     }
@@ -2372,12 +2380,28 @@ export async function tryGenerateGroundedSynthesis(
   if (!finalClaims.length) {
     throw new Error('Evidence-grounded synthesis produced no supportable claims.');
   }
+  // Preserve the admitted general deadline even when synthesis focuses on
+  // another WHT concept. Render the existing verified sentence and its citation.
+  const retainedDeadlineIssues = new Set<string>();
+  for (const passage of packet.passages) {
+    const quote = selectIrasWhtDeadlineQuote(passage.verifiedQuote, passage.canonicalUrl);
+    if (!quote || passage.supportKind !== 'EXACT_SOURCE_QUOTE' || passage.needsSemanticSupport ||
+        retainedDeadlineIssues.has(passage.issueId)) continue;
+    retainedDeadlineIssues.add(passage.issueId);
+    if (finalClaims.some(claim => applicationIssueId(claim, packet) === passage.issueId &&
+        claim.kind === 'RULE' && /\b15\s*th of the second month\b/i.test(claim.text))) continue;
+    finalClaims.push({ id: `verified-wht-deadline-${passage.id}`, kind: 'RULE',
+      text: quote.replace(/15\s+th/i, '15th').replace(/\s+\.$/, '.'),
+      supportIds: [passage.id], factRefs: [], issueId: passage.issueId });
+  }
   for (const claim of finalClaims) {
     claim.issueId = applicationIssueId(claim, packet);
   }
   const issueLimitations = addUncoveredIssueLimitations(packet, finalClaims);
   const rendered = renderSynthesis(finalClaims, packet, withheldReasons.size, issueLimitations);
-  const verificationClaims: GroundedSynthesisClaimVerification[] = [...initial.claims, ...initial.invalidClaims.map(item => item.claim)]
+  const verificationClaims: GroundedSynthesisClaimVerification[] = [
+    ...initial.claims, ...initial.invalidClaims.map(item => item.claim), ...finalClaims
+  ]
     .filter((claim, index, all) => all.findIndex(candidate => candidate.id === claim.id) === index)
     .map(claim => {
       const withheldReason = withheldReasons.get(claim.id);

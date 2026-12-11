@@ -123,16 +123,16 @@ function recognizedRule(input: Pick<CoverageRuleRequest, 'authority' | 'topicId'
   }
 
   if (input.authority === 'ACRA' && ['acra_small_company', 'acra_audit-requirements'].includes(input.topicId)
-    && /\b(?:audit|auditor)\b/i.test(query) && /\b(?:small company|audit exemption|audit exempt|exempt from audit)\b/i.test(query)
+    && /\b(?:audit|auditor)\b/i.test(query) && /\b(?:small[- ](?:private )?(?:company|subsidiary)|audit exemption|audit exempt|exempt from audit)\b/i.test(query)
     && /\b(?:audit|small company|exemption)\b/i.test(subject)) {
     return 'ACRA_SMALL_COMPANY';
   }
 
-  if (input.authority === 'MAS' && input.topicId === 'mas-vcfm'
+  if (input.authority === 'MAS' && ['mas-vcfm', 'mas-lfmc'].includes(input.topicId)
     && /\b(?:vcfm|venture capital fund manager|venture capital funds?|vc funds?)\b/i.test(query)
     && /\b(?:what|which|how|differ|difference|explain|mean|regime|simplified|criteria|eligible|apply|licen[cs]e|path)\b/i.test(query)
-    && /\b(?:vcfm|venture capital)\b/i.test(subject)) {
-    if (/\b(?:portfolio percentage|portfolio composition|qualifying investments|investment threshold|fund size|number of investors|detailed eligibility|quantitative criteria)\b/i.test(query)) {
+    && /\b(?:vcfm|venture capital|lfmc|licensed fund management company)\b/i.test(subject)) {
+    if (/\b(?:portfolio percentage|portfolio composition|qualifying investments|investment threshold|fund size|number of investors|detailed eligibility|quantitative criteria|toolkit|checklist)\b/i.test(query)) {
       return undefined;
     }
     return 'MAS_VCFM';
@@ -393,7 +393,7 @@ function paragraphsForRule(rule: CoverageRule, text: string): string[] {
   }
   if (rule === 'MAS_VCFM') {
     const route = contiguousSourceSpan(source,
-      /if your company solely manages venture capital funds/i,
+      /if your company wishes to conduct fund management activities/i,
       /appendix 4 of the aforementioned guidelines\s*\.?/i);
     return [route].filter((item): item is string => Boolean(item));
   }
@@ -429,7 +429,7 @@ export function selectMomAcraMasCoverageQuotes(input: CoverageRuleRequest): stri
 }
 
 function expectedSource(authority: CoverageAuthority, source: AuthorityPresentedSource): boolean {
-  if (source.provenance !== 'LIVE_EXTERNAL' || source.validTo) return false;
+  if (!['LIVE_EXTERNAL', 'LOCAL_STATIC'].includes(source.provenance) || source.validTo) return false;
   const expectedUrl = authority === 'MOM' ? MOM_SALARY_URL : authority === 'ACRA' ? ACRA_AUDIT_URL : MAS_LICENSING_URL;
   try {
     const url = new URL(source.officialUrl || '');
@@ -454,7 +454,7 @@ function answerText(rule: CoverageRule): string {
     return 'ACRA’s small-company audit exemption generally requires a company to be private in the financial year and meet at least 2 of 3 size criteria for the immediate past two consecutive financial years: annual revenue of S$10 million or less, total assets of S$10 million or less, and 50 or fewer full-time employees at financial-year end. A newly incorporated company (less than two years old) has a current-financial-year route. For a group company, both the company itself and the whole group, including foreign entities, must meet at least 2 criteria for the immediate past two consecutive financial years. Once a company qualifies, it remains qualified in later financial years unless it ceases to be private or does not meet at least 2 of the 3 size criteria for the immediate past two consecutive financial years. Once a group qualifies as a small group, it remains qualified in subsequent financial years until it does not meet at least 2 of the 3 size criteria for the immediate past two consecutive financial years. The exemption applies to financial years beginning on or after 01/07/2015 and does not remove financial-statement filing duties. Actual eligibility depends on the company and group facts.';
   }
   if (rule === 'MAS_VCFM') {
-    return 'At a high level, MAS describes a VCFM as an LFMC that operates under a simplified VCFM regime. A company that solely manages venture capital funds may apply to use this route. MAS says VCFMs follow simplified admission criteria; the cited page points to Appendix 4 but does not give a full side-by-side comparison or its detailed criteria. The route requires an application and is not automatic eligibility. MAS also considers the business model and risks, risk and compliance controls, track record and expertise, fitness and propriety, minimum financial requirements, and dedicated secure office arrangements; check Appendix 4 before deciding whether a particular manager qualifies.';
+    return 'At a high level, MAS generally requires companies conducting regulated fund management to hold a capital markets services (CMS) licence as a licensed fund management company (LFMC). MAS describes a VCFM as an LFMC operating under the simplified VCFM regime. A company that solely manages venture capital funds may apply to use this route. MAS says VCFMs follow simplified admission criteria; the cited page points to Appendix 4 but does not give a full side-by-side comparison or its detailed criteria. The route requires an application and is not automatic eligibility. MAS also considers the business model and risks, risk and compliance controls, track record and expertise, fitness and propriety, minimum financial requirements, and dedicated secure office arrangements; check Appendix 4 before deciding whether a particular manager qualifies.';
   }
   return 'A fund manager does not become exempt merely because it manages assets for a related corporation or family member. MAS says a company operating under an existing class exemption does not require a licence, and gives related-corporation or family assets, certain immovable-asset pools, and certain non-capital-markets-product pools for accredited or institutional investors as examples that may be eligible. The specific exemption conditions under section 99 of the SFA and paragraph 5 of the Regulations must be checked before concluding that a particular manager is exempt.';
 }
@@ -479,7 +479,7 @@ export function getMomAcraMasCoverageEvidence(
 
   for (const source of stream.sources) {
     if (!expectedSource(expected.authority, source) || source.officialUrl !== expected.sourceUrl) continue;
-    const provesBoundClaims = groupExactIssueClaimsByDocument(source, issue.id)
+    const provesBoundClaims = groupExactIssueClaimsByDocument(source, issue.id, true)
       .some(group => proves(rule, group.map(claim => claim.text).join('\n\n')));
     if (provesBoundClaims) {
       return { authority: expected.authority, text: answerText(rule), title: source.title, officialUrl: source.officialUrl! };

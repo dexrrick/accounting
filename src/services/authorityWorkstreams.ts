@@ -1,3 +1,4 @@
+import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type { StatutoryAuthority, QueryDomain } from '../types/accounting';
 import type {
   AuthorityApplicationStatus,
@@ -85,6 +86,7 @@ import {
 } from '../verification/claimEvidenceVerifier';
 import {
   buildGroundedReasoningContext,
+  createOfficialSourceRequestOptions,
   provisionalAuthorityIssueTopic,
   resolveMappedOfficialSourceFallback,
   type MappedFallbackOptions,
@@ -1126,7 +1128,17 @@ function defaultLocalProvider(authority: SemanticAuthority, retriever: ISourceRe
         maxResults: 40,
         referenceDate
       });
-      return { candidates, trace: getDefaultTrace(candidates.length > 0) };
+      // These excerpts were reviewed for particular rule families. The
+      // publisher's overview cannot substitute for a different legal query
+      // merely because the registry topic covers both.
+      const scopedCandidates = candidates.filter(record => {
+        const topicIds = record.id === 'MOM_REVIEWED_SALARY_PAYMENT' ? ['mom-salary-payment']
+          : record.id === 'MAS_REVIEWED_VCFM_LICENSING' ? ['mas-vcfm', 'mas-lfmc'] : [];
+        return topicIds.length === 0 || topicIds.some(topicId => request.retrievalIntent.topicIds.includes(topicId) &&
+          supportMomAcraMasCoverageRule({ authority, topicId, query: request.originalQuery,
+            subject: request.issue.subject, sourceText: record.sourceText, referenceDate }) === true);
+      });
+      return { candidates: scopedCandidates, trace: getDefaultTrace(scopedCandidates.length > 0) };
     }
   };
 }
@@ -1186,38 +1198,44 @@ function defaultOfficialStatutoryProvider(
       const scope = issueScope(request.issue, plan,
         request.retrievalIntent.topicIds, request.retrievalIntent.requestedConcepts);
       if (!scope) return local;
-      const signal = options.signal || options.groundingOptions?.signal;
-      const fetchOptions = options.groundingOptions?.fetchOptions;
-      const fetched = await resolveMappedOfficialSourceFallback(
-        request.retrievalIntent.topicIds, request.originalQuery, retriever, {
-          ...options.groundingOptions,
-          ...(signal ? {
-            signal,
-            fetchOptions: {
-              ...fetchOptions,
+      try {
+        const signal = options.signal;
+        const fetchOptions = options.groundingOptions?.fetchOptions;
+        const fetched = await resolveMappedOfficialSourceFallback(
+          request.retrievalIntent.topicIds, request.originalQuery, retriever, {
+            ...options.groundingOptions,
+            ...(signal ? {
               signal,
-              timeoutMs: getRequestTimeoutMs(signal, fetchOptions?.timeoutMs ?? 3000)
-            }
-          } : {}),
-          referenceDate,
-          authorityLevelDiscovery: true,
-          allowTransientAuthorityIssueDiscovery: !(authority === 'MOM' &&
-            request.retrievalIntent.topicIds.includes('mom-salary-payment') &&
-            isMomSalaryPeriodPaymentQuestion(request.originalQuery)) &&
-            issueMatchesValidatedSemanticUnderstanding(request.issue, understanding, request.originalQuery),
-          localEvidenceAdequate: false,
-          evidenceScope: scope,
-          // Injected first-party transports stay under the same shared allowlist.
-          localOnly: false
-        }
-      );
-      throwIfRequestAborted(signal);
-      return {
-        candidates: [...local.candidates, ...fetched.records],
-        documentContexts: fetched.documentContexts,
-        trace: mapSourceMapTrace(fetched.trace),
-        evidenceQualityTrace: fetched.trace
-      };
+              fetchOptions: {
+                ...fetchOptions,
+                signal: fetchOptions?.signal && fetchOptions.signal !== signal
+                  ? AbortSignal.any([signal, fetchOptions.signal]) : signal,
+                timeoutMs: getRequestTimeoutMs(signal, fetchOptions?.timeoutMs ?? 3000)
+              }
+            } : {}),
+            referenceDate,
+            authorityLevelDiscovery: true,
+            allowTransientAuthorityIssueDiscovery: !(authority === 'MOM' &&
+              request.retrievalIntent.topicIds.includes('mom-salary-payment') &&
+              isMomSalaryPeriodPaymentQuestion(request.originalQuery)) &&
+              issueMatchesValidatedSemanticUnderstanding(request.issue, understanding, request.originalQuery),
+            localEvidenceAdequate: false,
+            evidenceScope: scope,
+            // Injected first-party transports stay under the same shared allowlist.
+            localOnly: false
+          }
+        );
+        throwIfRequestAborted(signal);
+        return {
+          candidates: [...local.candidates, ...fetched.records],
+          documentContexts: fetched.documentContexts,
+          trace: mapSourceMapTrace(fetched.trace),
+          evidenceQualityTrace: fetched.trace
+        };
+      } catch {
+        throwIfRequestAborted(options.signal);
+        return local;
+      }
     }
   };
 }
@@ -1250,9 +1268,9 @@ function defaultIrasProvider(
           authorityIssue: validatedIrasAuthorityIssue(request.issue, request.retrievalIntent.requestedConcepts, understanding, query),
           fetchOptions: {
             ...options.groundingOptions?.fetchOptions,
-            signal: options.signal || options.groundingOptions?.fetchOptions?.signal
+            signal: options.groundingOptions?.fetchOptions?.signal
           },
-          signal: options.signal || options.groundingOptions?.signal
+          signal: options.signal
         }
       );
       const quality = groundingContext.evidenceQuality;
@@ -1650,7 +1668,7 @@ function practicalRuleIssueTextSupport(
   if (topic.id === 'mas-vcfm-branch-approval' && expansionSupport !== true) return false;
   // Incomplete evidence may still establish an older, narrower rule. Only a
   // complete expansion proof supplements scope support; contradiction vetoes it.
-  const coverageSupport = (expansionSupport === true ? true : undefined) ?? supportIrasCpfCoverageRule(coverageRequest) ??
+  const coverageSupport = (expansionSupport === true ? true : undefined) ?? supportIrasCpfCoverageRule({ ...coverageRequest, officialUrl: record?.officialSourceUrl }) ??
     supportMomAcraMasCoverageRule(coverageRequest);
   if (coverageSupport !== undefined) {
     const topicAuthority = topic.authorities[0] as SemanticAuthority | undefined;
@@ -2503,20 +2521,45 @@ function isAcraAnnualReturnApplicationIntent(query: string, operation: string): 
       isBoundedAcraAnnualReturnMissingFactsQuestion(query));
 }
 
+function isWhtIssue(issue: ReconciledSemanticQuestionIssue, authority: SemanticAuthority): boolean {
+  return authority === 'IRAS' && issue.mappedTopicIds.some(isIrasWhtTopic);
+}
+
 function applicationForIssue(
   query: string,
   issue: ReconciledSemanticQuestionIssue,
   authority: SemanticAuthority,
   candidateIssues: ReconciledSemanticQuestionIssue[]
-): { status: AuthorityApplicationStatus; reason?: string } {
+): { status: AuthorityApplicationStatus; reason?: string; requiredFacts?: string } {
   if (isAcraAnnualReturnDeadlineIssue(query, authority, issue, candidateIssues) &&
       isAcraAnnualReturnApplicationIntent(query, issue.operation)) {
     const application = applyAcraAnnualReturnDeadline(query);
     return { status: application.applicationStatus, reason: application.applicationReason };
   }
+  const scope = { authority, query, subject: issue.subject, sourceText: '' };
+  const currentRule = issue.mappedTopicIds.some(topicId =>
+    supportMomAcraMasCoverageRule({ ...scope, topicId }) !== undefined);
+  if (currentRule && authority === 'MOM' && issue.mappedTopicIds.includes('mom-salary-payment')) {
+    return { status: 'UNRESOLVED', requiredFacts: 'Confirm Employment Act coverage, the last day of employment, why employment ended, whether notice was served and whether tax clearance applies.' };
+  }
+  if (authority === 'ACRA' && issue.mappedTopicIds.includes('acra_small_company')) {
+    return { status: 'UNRESOLVED', requiredFacts: 'Confirm private-company status, incorporation date and financial years, revenue, assets and full-time headcount, including consolidated figures if the company is part of a group, before reaching a case-specific conclusion.' };
+  }
+  if (currentRule && authority === 'MAS' && issue.mappedTopicIds.includes('mas-vcfm')) {
+    return { status: 'UNRESOLVED', requiredFacts: 'Confirm what funds and activities the manager will undertake, whether it will manage only venture capital funds, and the applicable MAS admission criteria.' };
+  }
+  if (authority === 'CPF' && issue.mappedTopicIds.includes('cpf-contribution-due-dates')) {
+    return { status: 'UNRESOLVED', requiredFacts: 'Confirm the contribution month, when payment was made and the amount outstanding to assess any late-payment interest.' };
+  }
   const needsCaseFacts = issue.evidenceRequirement === 'CASE_FACTS' ||
     issue.evidenceRequirement === 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS' ||
     issue.evidenceRequirement === 'UNRESOLVED' && ['DETERMINE_TREATMENT', 'CHECK_ELIGIBILITY', 'CALCULATE', 'PREPARE_JOURNAL'].includes(issue.operation);
+  const whtApplicability = isWhtIssue(issue, authority) && issue.mappedTopicIds.some(id =>
+    !['iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(id));
+  if (whtApplicability && (needsCaseFacts || issue.mappedTopicIds.includes('iras-wht-filing-payment-due-date') ||
+      /\b(?:filing|deadline|when to file|payment date)\b/i.test(issue.subject))) {
+    return { status: 'UNRESOLVED', requiredFacts: IRAS_WHT_CASE_FACTS };
+  }
   if (!needsCaseFacts) return { status: 'NOT_REQUIRED' };
   return {
     status: 'UNRESOLVED',
@@ -2650,7 +2693,8 @@ async function evaluateIssue(
     sourceSections: plannedIssue.sourceSections,
     lifecycle,
     applicationStatus: application.status,
-    ...(application.reason ? { applicationReason: application.reason } : {})
+    ...(application.requiredFacts ? { applicationReason: application.requiredFacts, factRequests: [application.requiredFacts] }
+      : application.reason ? { applicationReason: application.reason } : {})
   };
   const gaps: AuthorityEvidenceGap[] = [];
   if (issue.status !== 'MAPPED' || !mapped) {
@@ -2806,6 +2850,7 @@ async function evaluateIssue(
     concepts,
     originalQuery: query
   };
+  const whtIssue = isWhtIssue(issue, plan.authority);
   const sourceRuleClaims = providerResult.claims === undefined
     ? ruleClaimsForRecords(admitted, claimScope) : [];
   const selectedPracticalRuleClaims = practicalCoverageRuleClaimsForRecords(admitted, claimScope);
@@ -2863,6 +2908,11 @@ async function evaluateIssue(
   const verifiedClaims = cpfRateScheduleUnverified ? [] : acceptedClaims.filter(claim => {
     const record = admitted.find(item => item.id === claim.recordId);
     if (!record) return false;
+    if (whtIssue) {
+      if (hasUnqualifiedCorporateWhtRate(claim.quote) &&
+          !isIrasWhtCompanyRatePassage(claim.quote, record.officialSourceUrl)) return false;
+      if (claim.quote === selectIrasWhtDeadlineQuote(record.sourceText, record.officialSourceUrl)) return true;
+    }
     for (const topic of evidenceTopics) {
       const expansionText = completeExpansionClaimText(claim, acceptedClaims, record, topic, query, issue.subject);
       if (expansionText) return practicalRuleIssueTextSupport(expansionText, query, issue, topic) === true;
@@ -3022,6 +3072,10 @@ export async function buildAuthorityWorkstreams(
   );
   const retriever = options.retriever || defaultAdvancedSourceRetriever;
   const internalPlans = toInternalPlan(issuePlan);
+  const requestOptions: AuthorityWorkstreamOptions = {
+    ...options,
+    groundingOptions: createOfficialSourceRequestOptions(options.groundingOptions)
+  };
   const candidateIssues = [...new Map(issuePlan.issues
     // Taxonomy residuals remain visible as plan gaps but do not compete with
     // validated semantic issues for ownership of a descriptive concept.
@@ -3036,18 +3090,20 @@ export async function buildAuthorityWorkstreams(
   const topLevelGaps: AuthorityEvidenceGap[] = [];
 
   if (issuePlan.issues.length === 0) {
-    topLevelGaps.push({ issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Issue plan', operation: 'OTHER',
-      stage: 'requested', code: 'EMPTY_ISSUE_PLAN', reason: 'No material issues were supplied for evidence retrieval.' });
+    topLevelGaps.push({ issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Question coverage', operation: 'OTHER',
+      stage: 'requested', code: 'EMPTY_ISSUE_PLAN', reason: 'No part of the question could be matched to official guidance.' });
   }
   if (!issuePlan.coverageEstablished || issuePlan.hasUnmappedResidual) {
-    topLevelGaps.push({ issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Issue plan', operation: 'OTHER',
+    topLevelGaps.push({ issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Question coverage', operation: 'OTHER',
       stage: 'covered', code: issuePlan.hasUnmappedResidual ? 'ISSUE_PLAN_HAS_UNMAPPED_RESIDUAL' : 'ISSUE_PLAN_COVERAGE_UNESTABLISHED',
-      reason: 'The reconciled issue plan does not establish coverage of the complete question.' });
+      reason: issuePlan.hasUnmappedResidual
+        ? 'Some requested topics could not be matched to official guidance.'
+        : 'Verified sources may cover only part of the question.' });
   }
 
   for (const plan of internalPlans) {
     const results = await Promise.all(plan.issuePlans.map(issuePlanItem => evaluateIssue(
-      query, plan, issuePlanItem, options, retriever, understanding, referenceDate, candidateIssues,
+      query, plan, issuePlanItem, requestOptions, retriever, understanding, referenceDate, candidateIssues,
       issuePlan.issues, acraCandidateIssues
     )));
     throwIfRequestAborted(options.signal);
