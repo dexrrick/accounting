@@ -1066,7 +1066,7 @@ async function parseAccountingQueryCore(
         const settledBal = delta?.balanceUpdates?.[0]
           ? activeConvContext.outstandingBalances.find(b => b.accountName === delta.balanceUpdates[0].accountName)
           : undefined;
-        const mentionsOwnExpenseOrNewTx = /\b(?:rent|rental|utilities|electricity|water\s+bill|office\s+supplies|stationery|insurance|deposit|payroll|salar(?:y|ies)|wages?|cpf|income\s+tax|corporate\s+tax|iras|dividend|equipment|machinery|laptop|software|vehicle|loan\s+drawdown|borrowed)\b/i.test(query);
+        const mentionsOwnExpenseOrNewTx = /\b(?:rent|rental|utilities|electricity|water\s+bill|office\s+supplies|stationery|insurance|deposit|payroll|salar(?:y|ies)|wages?|cpf|income\s+tax|corporate\s+tax|iras|dividend|equipment|machinery|furniture|fittings|fixtures|plant|laptop|server|printer|software|vehicle|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|loan\s+drawdown|borrowed)\b/i.test(query);
         const matchesSettledRoleOrAccount = Boolean(
           settledBal && (
             !settledBal.counterpartyRole ||
@@ -2714,7 +2714,7 @@ async function parseAccountingQueryCore(
       'i'
     ).test(text);
     const hasExclusive = new RegExp(
-      `\\b(?:exclusive\\s+of${gstQualifier}\\s+gst|excl\\.?(?:\\s+of)?${gstQualifier}\\s+gst|gst[-\\s]?exclusive|ex[-\\s]?gst|before\\s+gst|(?:\\+|plus)\\s*(?:\\d+(?:\\.\\d+)?\\s*%\\s*)?(?:(?:non[-\\s]?)?(?:recoverable|claimable)\\s+)?(?:input\\s+)?gst|subject\\s+to\\s+\\d+(?:\\.\\d+)?\\s*%\\s*(?:(?:non[-\\s]?)?(?:recoverable|claimable)\\s+)?(?:input\\s+)?gst)\\b`,
+      `(?:\\b(?:exclusive\\s+of${gstQualifier}\\s+gst|excl\\.?(?:\\s+of)?${gstQualifier}\\s+gst|excluding${gstQualifier}\\s+gst|net\\s+of${gstQualifier}\\s+gst|gst[-\\s]?exclusive|ex[-\\s]?gst|before${gstQualifier}\\s+gst|plus${gstQualifier}\\s+gst|subject\\s+to${gstQualifier}\\s+gst)\\b|(?:^|\\s)\\+\\s*(?:(?:non[-\\s]?)?(?:recoverable|claimable)|irrecoverable|unrecoverable|blocked)?\\s*(?:\\d+(?:\\.\\d+)?\\s*%\\s*)?(?:(?:non[-\\s]?)?(?:recoverable|claimable)|irrecoverable|unrecoverable|blocked)?\\s*(?:input\\s+)?gst\\b)`,
       'i'
     ).test(text);
     if (hasInclusive && hasExclusive) return 'conflict';
@@ -2779,6 +2779,12 @@ async function parseAccountingQueryCore(
       upfrontText: upfrontClauses.join(' ; '),
       settlementText: settlementClauses.join(' ; ')
     };
+  };
+
+  const isPrivateMotorCarPurchase = (text: string): boolean => {
+    const isPrivateCar = /\b(?:private\s+(?:motor\s+)?car|passenger\s+(?:motor\s+)?car|motor\s+car|company\s+car|director(?:'s|’s)?\s+car|sedan|saloon|suv|mpv|coupe|hatchback|s[-\s]?plate\s+(?:car|vehicle))\b/i.test(text);
+    const isCommercialGoodsVehicle = /\b(?:commercial\s+(?:delivery\s+)?(?:van|vehicle)|delivery\s+van|goods\s+vehicle|cargo\s+van|panel\s+van|lorr(?:y|ies)|truck|forklift|bus|prime\s+mover|tipper|pickup\s+truck)\b/i.test(text);
+    return isPrivateCar && !isCommercialGoodsVehicle;
   };
 
   const resolveInputGstRecoverability = (
@@ -2879,8 +2885,8 @@ async function parseAccountingQueryCore(
 
   const looksLikeNewPurchaseTransaction =
     !/\b(?:what\s+if|suppose|assuming|instead|change|update|revise|amend)\b/i.test(query) && (
-      /\b(?:another|separate|different)\s+(?:purchase|acquisition|machine|machinery|equipment|asset|transaction)\b/i.test(query) ||
-      /\b(?:a|an)\s+new\s+(?:purchase|acquisition|machine|machinery|equipment|asset|transaction)\b/i.test(query) ||
+      /\b(?:another|separate|different)\s+(?:purchase|acquisition|machine|machinery|equipment|furniture|fittings|fixtures|plant|server|printer|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|asset|transaction)\b/i.test(query) ||
+      /\b(?:a|an)\s+new\s+(?:purchase|acquisition|machine|machinery|equipment|furniture|fittings|fixtures|plant|server|printer|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|asset|transaction)\b/i.test(query) ||
       (/(?:^|[.!?;]\s*)(?:on\s+[^,]+,\s*)?(?:a\s+|an\s+)?(?:(?:non[-\s]?)?gst[-\s]?registered\s+)?(?:company|entity|business|firm|we)\s+(?:purchas(?:es?|ed)|bought|acquir(?:es?|ed))\b/i.test(query) &&
         !/\b(?:same|above|earlier|previous|prior|that|this)\b/i.test(query))
     );
@@ -3768,45 +3774,76 @@ async function parseAccountingQueryCore(
   // SCENARIO 0B: ASSET PURCHASE WITH TRADE DISCOUNT, GST, CASH & CREDIT TERMS
   // e.g. "purchases office equipment with a list price of SGD 20,000 (exclusive of 9% GST). The vendor grants a 10% trade discount..."
   // =========================================================================
+  const standaloneBasicMatch = matchBasicTransaction(query);
+  const isStandaloneNonSettlementBasic = Boolean(
+    standaloneBasicMatch?.isComplete &&
+    !/settlement|supplier\s+payable|customer\s+receivable/i.test(standaloneBasicMatch.transactionTitle || '')
+  );
+
   const isFollowUpOnDiscount = currentScenario?.scenarioType === 'ASSET_PURCHASE_DISCOUNT' &&
     Boolean(currentScenario.isComplete) &&
     !startsNewAccountingScenario(query, currentScenario) &&
     !looksLikeNewPurchaseTransaction &&
-    (q.includes('discount') || q.includes('cash') || q.includes('bank') || q.includes('price') || q.includes('pay') || q.includes('paid') || q.includes('settle') || q.includes('what if') || q.includes('change') || q.includes('how about') || q.includes('why') || q.includes('explain') || q.includes('compound') || q.includes('depreciation') || q.includes('amend') || q.includes('revise') || q.includes('update') || q.includes('correct') || q.includes('actually') || q.includes('instead') || q.includes('cost') || q.includes('amount') || q.includes('gst') || q.includes('recoverable') || q.includes('claimable') || q.includes('irrecoverable') || q.includes('taxable') || q.includes('exempt') || q.includes('blocked'));
+    !isStandaloneNonSettlementBasic &&
+    (q.includes('discount') || q.includes('cash') || q.includes('bank') || q.includes('giro') || q.includes('paynow') || q.includes('cheque') || q.includes('check') || q.includes('till') || q.includes('petty') || q.includes('transfer') || q.includes('remit') || q.includes('balance') || q.includes('price') || q.includes('pay') || q.includes('paid') || q.includes('settle') || q.includes('what if') || q.includes('change') || q.includes('how about') || q.includes('why') || q.includes('explain') || q.includes('compound') || q.includes('depreciation') || q.includes('amend') || q.includes('revise') || q.includes('update') || q.includes('correct') || q.includes('actually') || q.includes('instead') || q.includes('cost') || q.includes('amount') || q.includes('gst') || q.includes('recoverable') || q.includes('claimable') || q.includes('irrecoverable') || q.includes('taxable') || q.includes('exempt') || q.includes('blocked'));
+
+  const hasGeneralCreditCue = /\b(?:credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|on\s+account|\d+\s*[-–]?\s*days?\s+credit)\b/i.test(query);
+  const hasExplicitPctGstCue =
+    /\b\d+(?:\.\d+)?\s*%\s*(?:(?:non[-\s]?)?(?:recoverable|claimable)|irrecoverable|unrecoverable|blocked)?\s*(?:input\s+)?gst\b/i.test(query) ||
+    /\bgst\s*(?:at|of|rate)?\s*\d+(?:\.\d+)?\s*%/i.test(query);
+  const hasGeneralPpeDisallowedCue = /\b(?:trade[-\s]?in|dispos\w*|sold|sale\s+of|lease|leased|leas\w*|depreciat\w*|impair\w*|revalu\w*)\b/i.test(query);
+  const hasGeneralPpeAcquisitionVerb =
+    q.includes('purchas') || q.includes('bought') || q.includes('acquir') ||
+    (/\bpaid\b/i.test(query) && hasExplicitPctGstCue);
+  const hasGeneralPpeNoun = /\b(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+car|private\s+car|sedan|saloon|suv)\b/i.test(query);
 
   const isAssetPurchaseWithDiscount =
     isFollowUpOnDiscount ||
     (((q.includes('purchas') || q.includes('bought') || q.includes('acquir')) &&
       (q.includes('discount') || q.includes('list price') || q.includes('credit terms')) &&
-      (q.includes('equipment') || q.includes('furniture') || q.includes('machinery') || q.includes('computer') || q.includes('asset') || q.includes('inventory'))));
+      (q.includes('equipment') || q.includes('furniture') || q.includes('machinery') || q.includes('computer') || q.includes('asset') || q.includes('inventory')))) ||
+    (!hasGeneralPpeDisallowedCue &&
+      hasGeneralPpeAcquisitionVerb &&
+      (hasGeneralCreditCue || hasExplicitPctGstCue) &&
+      hasGeneralPpeNoun);
 
   if (isAssetPurchaseWithDiscount) {
     const canInheritDiscount = Boolean(isFollowUpOnDiscount && currentScenario?.isComplete);
+    const sourcePriorGroups = canInheritDiscount
+      ? (currentScenario?.committedDirectGroups?.length
+          ? currentScenario.committedDirectGroups
+          : (currentScenario?.directGroups || []))
+      : [];
     const missingFields: MissingFieldInfo[] = [];
 
     // 1. Asset Name
     let assetTitle = 'Equipment';
-    if (canInheritDiscount && currentScenario?.transactionTitle) {
-      if (currentScenario.transactionTitle.includes('Office Equipment')) assetTitle = 'Office Equipment';
-      else if (currentScenario.transactionTitle.includes('Machinery')) assetTitle = 'Machinery';
-      else if (currentScenario.transactionTitle.includes('Furniture')) assetTitle = 'Furniture & Fixtures';
-      else if (currentScenario.transactionTitle.includes('Computer')) assetTitle = 'Computer Equipment';
-      else if (currentScenario.transactionTitle.includes('Motor Vehicles')) assetTitle = 'Motor Vehicles';
+    const priorAssetLabel = `${currentScenario?.transactionTitle || ''} ${sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1500')?.accountName || ''}`;
+    if (canInheritDiscount && priorAssetLabel.trim()) {
+      if (priorAssetLabel.includes('Office Equipment')) assetTitle = 'Office Equipment';
+      else if (priorAssetLabel.includes('Machinery')) assetTitle = 'Machinery';
+      else if (priorAssetLabel.includes('Furniture & Fixtures') || priorAssetLabel.includes('Furniture')) assetTitle = 'Furniture & Fixtures';
+      else if (priorAssetLabel.includes('Computer Equipment') || priorAssetLabel.includes('Computer')) assetTitle = 'Computer Equipment';
+      else if (priorAssetLabel.includes('Motor Vehicles')) assetTitle = 'Motor Vehicles';
     }
-    if (q.includes('office equipment')) assetTitle = 'Office Equipment';
-    else if (q.includes('machinery')) assetTitle = 'Machinery';
-    else if (q.includes('furniture')) assetTitle = 'Furniture & Fixtures';
-    else if (q.includes('computer')) assetTitle = 'Computer Equipment';
-    else if (q.includes('vehicle')) assetTitle = 'Motor Vehicles';
+    if (/\boffice\s+equipment\b/i.test(query)) assetTitle = 'Office Equipment';
+    else if (/\b(?:computer|laptop|server|printer)\b/i.test(query)) assetTitle = 'Computer Equipment';
+    else if (/\b(?:machinery|machine|plant)\b/i.test(query)) assetTitle = 'Machinery';
+    else if (/\b(?:furniture|fittings|fixtures)\b/i.test(query)) assetTitle = 'Furniture & Fixtures';
+    else if (/\b(?:van|truck|lorr(?:y|ies)|forklift|bus|motor\s+vehicle|vehicle|car|sedan|saloon|suv)\b/i.test(query)) assetTitle = 'Motor Vehicles';
 
     // 2. List Price
     let listPrice: number | undefined;
     if (canInheritDiscount) {
-      listPrice = extractParamNumber(currentScenario, 'List Price');
+      listPrice = extractParamNumber(currentScenario, 'List Price') ??
+        sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1500' && l.debit > 0)?.debit;
     }
     const listPriceMatch =
       query.match(/(?:list\s*price|catalogue\s*price|purchase\s*price)\s*(?:of|is|was|at|to|=|:|should\s+be)?\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
-      query.match(/(?:purchas\w*|bought|acquir\w*)[^.\n]*?\b(?:for|at)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i);
+      query.match(/(?:purchas\w*|bought|acquir\w*)[^.\n]*?\b(?:for|at)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
+      (!canInheritDiscount
+        ? query.match(/\bpaid\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?(?:\s*(?:\+|plus|before|incl\.?|excl\.?|exclusive|inclusive)[^.\n]*?\bgst\b)[^.\n]*?\bfor\s+(?:a|an|the)?\s*(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+car|private\s+car|sedan|saloon|suv)\b/i)
+        : null);
     if (listPriceMatch?.[1]) {
       const parsedVal = parseAmountToken(listPriceMatch[1], listPriceMatch[2]);
       if (Number.isFinite(parsedVal) && parsedVal > 0) listPrice = parsedVal;
@@ -3887,8 +3924,10 @@ async function parseAccountingQueryCore(
       if (labelRateMatch?.[1]) {
         gstRate = parseFloat(labelRateMatch[1]) / 100;
       } else {
-        const priorGst = extractParamNumber(currentScenario, 'Input GST');
-        const priorNetCost = extractParamNumber(currentScenario, 'Net Capitalized Cost');
+        const priorGst = extractParamNumber(currentScenario, 'Input GST') ??
+          sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1190' && l.debit > 0)?.debit;
+        const priorNetCost = extractParamNumber(currentScenario, 'Net Capitalized Cost') ??
+          sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1500' && l.debit > 0)?.debit;
         if (priorGst !== undefined && priorNetCost && priorNetCost > 0) {
           gstRate = round2((priorGst / priorNetCost) * 100) / 100;
         } else {
@@ -3926,6 +3965,7 @@ async function parseAccountingQueryCore(
         const priorListParam = currentScenario?.keyParameters?.find(p => p.label.includes('List Price'));
         if (priorListParam?.label.includes('Incl.')) gstPriceBasis = 'inclusive';
         else if (priorListParam?.label.includes('Excl.')) gstPriceBasis = 'exclusive';
+        else if (sourcePriorGroups[0]?.lines.some(l => l.accountCode === '1190' && l.debit > 0)) gstPriceBasis = 'exclusive';
       }
 
       if (!gstPriceBasis && resolvedBasis !== 'conflict') {
@@ -3937,6 +3977,7 @@ async function parseAccountingQueryCore(
         });
       }
 
+      const privateMotorCar = isPrivateMotorCarPurchase(query);
       if (gstRecoverabilityInfo.status === 'conflict') {
         missingFields.push({
           fieldKey: 'gstRecoverability',
@@ -3951,7 +3992,12 @@ async function parseAccountingQueryCore(
         if (priorGstParam?.label.includes('Non-Recoverable')) inputGstRecoverability = 'non_recoverable';
         else if (priorGstParam?.label.includes('Conditional')) inputGstRecoverability = 'conditional_recoverable';
         else if (priorGstParam?.label.includes('Claimable')) inputGstRecoverability = 'recoverable';
-      } else if (gstRecoverabilityInfo.isGstRegisteredEntity) {
+        else if (sourcePriorGroups[0]?.lines.some(l => l.accountCode === '1190' && l.debit > 0)) {
+          inputGstRecoverability = sourcePriorGroups[0]?.authorityStatus === 'CONDITIONAL'
+            ? 'conditional_recoverable'
+            : 'recoverable';
+        }
+      } else if (gstRecoverabilityInfo.isGstRegisteredEntity && !privateMotorCar) {
         // GST registration alone does NOT establish input GST recoverability; emit an explicitly CONDITIONAL journal.
         inputGstRecoverability = 'conditional_recoverable';
       }
@@ -3960,11 +4006,22 @@ async function parseAccountingQueryCore(
         missingFields.push({
           fieldKey: 'gstRecoverability',
           fieldName: 'Input GST recoverability',
-          prompt: 'Please confirm whether the input GST on this purchase is recoverable from IRAS (for example, a GST-registered entity using the asset to make taxable supplies and not blocked under GST Regulations 26/27) or non-recoverable.',
-          whyNeeded: 'Under SFRS(I) 1-16 §16(a), non-recoverable purchase taxes must be capitalised into asset cost rather than recognised as Input GST Receivable.'
+          prompt: privateMotorCar
+            ? 'Under Singapore GST (General) Regulations Reg 27, input tax on private/passenger motor cars is generally disallowed unless a Reg 25(1) exclusion applies. Please confirm whether a Reg 25(1) exclusion applies or whether the input GST is non-recoverable (and must be capitalised into Motor Vehicles Cost under SFRS(I) 1-16 §16(a)).'
+            : 'Please confirm whether the input GST on this purchase is recoverable from IRAS (for example, a GST-registered entity using the asset to make taxable supplies and not blocked under GST Regulations 26/27) or non-recoverable.',
+          whyNeeded: privateMotorCar
+            ? 'Under Singapore GST (General) Regulations Reg 27, input tax on private/passenger motor cars is generally disallowed unless a Reg 25(1) exclusion applies, and non-recoverable GST must be capitalised into Motor Vehicles Cost under SFRS(I) 1-16 §16(a).'
+            : 'Under SFRS(I) 1-16 §16(a), non-recoverable purchase taxes must be capitalised into asset cost rather than recognised as Input GST Receivable.'
         });
       }
     }
+
+    const priorSettlementGroups = canInheritDiscount
+      ? sourcePriorGroups.filter(g => g.id.startsWith('grp-equip-settle'))
+      : [];
+    const priorSettledCents = priorSettlementGroups.reduce((sum, g) => sum + toCents(g.totalDebit), 0);
+    const priorInitialPayableCents = toCents(sourcePriorGroups[0]?.lines.find(l => l.accountCode === '2010')?.credit ?? 0);
+    const remainingPriorPayableCents = Math.max(0, priorInitialPayableCents - priorSettledCents);
 
     const { upfrontText: rawUpfrontScope, settlementText: rawSettlementScope } = partitionPaymentClauses(query);
     const mentionsImmediatePayment = /\b(?:immediate(?:ly)?|upfront|down\s*payment|initially|at\s+purchase|upon\s+purchase|on\s+acquisition)\b/i.test(rawUpfrontScope);
@@ -3981,8 +4038,20 @@ async function parseAccountingQueryCore(
         )
       : undefined;
 
+    const mentionsAmendmentOrUpfront = /\b(?:immediate(?:ly)?|upfront|down\s*payment|initially|at\s+purchase|upon\s+purchase|on\s+acquisition|actually|instead|amend|revise|update|correct|wrong|change|what\s+if|discount|list\s*price|catalogue\s*price|recoverable|non[-\s]?recoverable|irrecoverable|claimable|blocked)\b/i.test(query);
+    const isStandaloneBareAmount = /^\s*(?:(?:sgd|s\$|\$)\s*)?[\d,]+(?:\.\d+)?\s*$/i.test(query);
+    const hasFollowUpCompletedPayment = Boolean(
+      canInheritDiscount &&
+      !mentionsAmendmentOrUpfront &&
+      !isStandaloneBareAmount &&
+      remainingPriorPayableCents > 0 &&
+      hasAffirmativeCompletedSettlement(query) &&
+      /\b(?:paid|pay|pays|settled|settle|remitted|transferred|disbursed)\b/i.test(query)
+    );
+
     const isSettlement =
       mentionsExplicitSettlement ||
+      hasFollowUpCompletedPayment ||
       Boolean(
         canInheritDiscount &&
         !mentionsImmediatePayment &&
@@ -3999,17 +4068,17 @@ async function parseAccountingQueryCore(
       : '';
 
     // 5. Immediate cash paid (evaluated strictly on upfrontPaymentScope)
-    const sourcePriorGroups = canInheritDiscount
-      ? (currentScenario?.committedDirectGroups?.length
-          ? currentScenario.committedDirectGroups
-          : (currentScenario?.directGroups || []))
-      : [];
     let immediateCash: number | undefined;
     if (canInheritDiscount) {
       immediateCash =
         extractParamNumber(currentScenario, 'Immediate Bank Payment') ??
-        sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1010')?.credit;
+        extractParamNumber(currentScenario, 'Immediate Cash Payment') ??
+        sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1010' || l.accountCode === '1000')?.credit ??
+        (sourcePriorGroups[0]?.lines.some(l => l.accountCode === '2010' && l.credit > 0) ? 0 : undefined);
     }
+    let fullImmediatePayment = false;
+    const mentionsRemainingOrPartial = /\b(?:remaining\s+balance|partial(?:ly)?\s+paid|balance\s+(?:is\s+)?(?:placed\s+)?on\s+credit)\b/i.test(upfrontPaymentScope);
+    const hasCreditTermsCue = /\b(?:credit\s+terms?|on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|on\s+account|\d+\s*[-–]?\s*days?\s+credit|payable\s+(?:in|within|later|next))\b/i.test(upfrontPaymentScope);
     const explicitZeroImmediateCash = Boolean(upfrontPaymentScope) && new RegExp(
       `(?:\\b(?:no\\s+cash\\s+(?:paid|payment)|no\\s+upfront\\s+payment|(?:pays?|paid)\\s+(?:(?:sgd|s\\$|\\$)\\s*)?${ZERO_AMOUNT_TOKEN}\\b|(?:immediate(?:ly)?(?:\\s+(?:cash|bank)?\\s*payment)?|upfront(?:\\s+(?:cash|bank)?\\s*payment)?|cash\\s*paid|bank\\s*payment|down\\s*payment)\\s*(?:is|was|of|to|=|:)?\\s*(?:(?:sgd|s\\$|\\$)\\s*)?${ZERO_AMOUNT_TOKEN}\\b|entirely\\s+on\\s+credit|100%\\s+on\\s+credit|full\\s+amount\\s+on\\s+credit)\\b|(?:(?:\\bsgd\\b|s\\$|\\$)\\s*|\\b)${ZERO_AMOUNT_TOKEN}\\s+(?:paid\\s+)?(?:immediately|upfront|down\\s*payment|in\\s+cash|initially|at\\s+purchase)\\b)`,
       'i'
@@ -4020,23 +4089,93 @@ async function parseAccountingQueryCore(
          upfrontPaymentScope.match(/(?:immediate(?:ly)?(?:\s+(?:cash|bank)?\s*payment)?|upfront(?:\s+(?:cash|bank)?\s*payment)?|cash\s*paid|bank\s*payment|down\s*payment)\s*(?:is|was|of|to|=|:)?\s*(?:(?:sgd|s\$|\$)\s*)?([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
          upfrontPaymentScope.match(/(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s+(?:paid\s+)?(?:immediately|upfront|down\s*payment|at\s+purchase|initially)\b/i))
       : null;
+    const afterImmediateCashMatch = immediateCashMatch && immediateCashMatch.index !== undefined
+      ? upfrontPaymentScope.slice(immediateCashMatch.index + immediateCashMatch[0].length)
+      : '';
+    const immediateCashMatchIsPurchasePricePlusGst = Boolean(
+      immediateCashMatch &&
+      /^\s*(?:\+|plus|before|excl(?:usive|uding)?(?:\s+of)?|incl(?:usive|uding)?(?:\s+of)?)\s*(?:[^.\n]*?\bgst\b)/i.test(afterImmediateCashMatch) &&
+      !hasCreditTermsCue &&
+      !mentionsRemainingOrPartial &&
+      !/\b(?:immediate(?:ly)?|upfront|down\s*payment|deposit)\b/i.test(upfrontPaymentScope)
+    );
     if (explicitZeroImmediateCash) {
       immediateCash = 0;
-    } else if (immediateCashMatch?.[1]) {
+    } else if (immediateCashMatch?.[1] && !immediateCashMatchIsPurchasePricePlusGst) {
       const parsedVal = parseAmountToken(immediateCashMatch[1], immediateCashMatch[2]);
       if (Number.isFinite(parsedVal) && parsedVal >= 0) immediateCash = parsedVal;
+    } else if (immediateCashMatchIsPurchasePricePlusGst) {
+      const upfrontRail = resolveCashOrBankAccount(upfrontPaymentScope, 'missing');
+      if (upfrontRail.conflict) {
+        missingFields.push({
+          fieldKey: 'paymentMethod',
+          fieldName: 'Cash or bank payment method',
+          prompt: 'Both cash and bank transfer were mentioned. Please confirm whether the payment was made from a bank account or in cash.',
+          whyNeeded: 'An asset purchase payment cannot credit both Cash on Hand and Cash at Bank without rail-specific amounts.'
+        });
+      } else {
+        fullImmediatePayment = true;
+      }
     } else if (immediateCash === undefined) {
-      const mentionsRemainingOrPartial = /\b(?:remaining\s+balance|partial(?:ly)?\s+paid|balance\s+(?:is\s+)?(?:placed\s+)?on\s+credit)\b/i.test(upfrontPaymentScope);
-      const isPureCreditTerms = /\bcredit\s+terms\b/i.test(upfrontPaymentScope) && !mentionsRemainingOrPartial;
+      const isPureCreditTerms = hasCreditTermsCue && !mentionsRemainingOrPartial;
       if (isPureCreditTerms) {
         immediateCash = 0;
       } else {
-        missingFields.push({
-          fieldKey: 'immediateCash',
-          fieldName: 'Immediate cash payment',
-          prompt: 'How much (if any, including SGD 0 if none) was paid immediately by cash/bank?',
-          whyNeeded: 'The split between Cash at Bank and Trade Payables cannot be determined without the upfront payment amount.'
-        });
+        const upfrontRail = resolveCashOrBankAccount(upfrontPaymentScope, 'missing');
+        const hasNegatedOrDeferredUpfront = /\b(?:did\s+not|didn't|not\s+(?:yet\s+)?paid|unpaid|will\s+pay|to\s+be\s+paid|payable)\b/i.test(upfrontPaymentScope);
+        if (
+          !hasCreditTermsCue &&
+          !mentionsRemainingOrPartial &&
+          !hasNegatedOrDeferredUpfront &&
+          (
+            upfrontRail.account ||
+            upfrontRail.conflict ||
+            (/\b(?:paid|pays?|settled)\b/i.test(upfrontPaymentScope) && /\b(?:in\s+full|immediately|upfront)\b/i.test(upfrontPaymentScope))
+          )
+        ) {
+          if (upfrontRail.conflict) {
+            missingFields.push({
+              fieldKey: 'paymentMethod',
+              fieldName: 'Cash or bank payment method',
+              prompt: 'Both cash and bank transfer were mentioned. Please confirm whether the payment was made from a bank account or in cash.',
+              whyNeeded: 'An asset purchase payment cannot credit both Cash on Hand and Cash at Bank without rail-specific amounts.'
+            });
+          } else {
+            fullImmediatePayment = true;
+          }
+        } else {
+          missingFields.push({
+            fieldKey: 'immediateCash',
+            fieldName: 'Immediate cash payment',
+            prompt: 'How much (if any, including SGD 0 if none) was paid immediately by cash/bank?',
+            whyNeeded: 'The split between Cash at Bank and Trade Payables cannot be determined without the upfront payment amount.'
+          });
+        }
+      }
+    }
+
+    let upfrontPaymentAccount: { code: '1000' | '1010'; name: 'Cash on Hand' | 'Cash at Bank' } = {
+      code: '1010',
+      name: 'Cash at Bank'
+    };
+    if ((!canInheritDiscount || Boolean(upfrontPaymentScope)) && (fullImmediatePayment || (immediateCash !== undefined && immediateCash > 0))) {
+      const upfrontCustodyRail = resolveCashOrBankAccount(upfrontPaymentScope || query, 'missing');
+      if (upfrontCustodyRail.conflict) {
+        if (!missingFields.some(f => f.fieldKey === 'paymentMethod')) {
+          missingFields.push({
+            fieldKey: 'paymentMethod',
+            fieldName: 'Cash or bank payment method',
+            prompt: 'Both cash and bank transfer were mentioned. Please confirm whether the payment was made from a bank account or in cash.',
+            whyNeeded: 'An asset purchase payment cannot credit both Cash on Hand and Cash at Bank without rail-specific amounts.'
+          });
+        }
+      } else if (upfrontCustodyRail.account?.code === '1000') {
+        upfrontPaymentAccount = { code: '1000', name: 'Cash on Hand' };
+      }
+    } else if (canInheritDiscount && !upfrontPaymentScope) {
+      const priorUpfrontLine = sourcePriorGroups[0]?.lines.find(l => l.accountCode === '1000' || l.accountCode === '1010');
+      if (priorUpfrontLine?.accountCode === '1000') {
+        upfrontPaymentAccount = { code: '1000', name: 'Cash on Hand' };
       }
     }
 
@@ -4076,7 +4215,7 @@ async function parseAccountingQueryCore(
       listPrice === undefined ||
       discountRate === undefined ||
       gstRate === undefined ||
-      immediateCash === undefined
+      (immediateCash === undefined && !fullImmediatePayment)
     ) {
       return {
         scenarioType: 'ASSET_PURCHASE_DISCOUNT',
@@ -4113,7 +4252,8 @@ async function parseAccountingQueryCore(
     const nonRecoverableInputGst = gstRate > 0 && inputGstRecoverability === 'non_recoverable' ? totalInputGst : 0;
     const capitalizedAssetCost = isInputGstRecoverable ? netPriceExGst : grossInvoice;
     const discountAuthorityStatus: JournalAuthorityStatus = isConditionalGstRecovery ? 'CONDITIONAL' : 'DETERMINISTIC';
-    const creditBalance = round2(grossInvoice - immediateCash);
+    const effectiveImmediateCash = fullImmediatePayment ? grossInvoice : (immediateCash ?? 0);
+    const creditBalance = round2(grossInvoice - effectiveImmediateCash);
 
     if (creditBalance < -0.005) {
       return {
@@ -4130,7 +4270,7 @@ async function parseAccountingQueryCore(
         missingFields: [{
           fieldKey: 'paymentConflict',
           fieldName: 'Conflicting upfront cash payment',
-          prompt: `Immediate cash paid (${formatMoney(immediateCash)}) exceeds the gross invoice payable (${formatMoney(grossInvoice)}). Please confirm the correct payment and invoice amounts.`,
+          prompt: `Immediate cash paid (${formatMoney(effectiveImmediateCash)}) exceeds the gross invoice payable (${formatMoney(grossInvoice)}). Please confirm the correct payment and invoice amounts.`,
           whyNeeded: 'Immediate cash paid cannot exceed the total discounted invoice amount.'
         }]
       };
@@ -4168,15 +4308,17 @@ async function parseAccountingQueryCore(
           : `${gstPctLabel} recoverable input GST on net purchase price claimable from IRAS.`
       });
     }
-    if (immediateCash > 0) {
+    if (effectiveImmediateCash > 0) {
       lines.push({
-        id: 'l-bank-pay',
-        accountCode: '1010',
-        accountName: 'Cash at Bank',
+        id: upfrontPaymentAccount.code === '1000' ? 'l-cash-pay' : 'l-bank-pay',
+        accountCode: upfrontPaymentAccount.code,
+        accountName: upfrontPaymentAccount.name,
         category: 'ASSET',
         debit: 0,
-        credit: immediateCash,
-        lineExplanation: 'Immediate partial settlement paid via bank transfer.'
+        credit: effectiveImmediateCash,
+        lineExplanation: upfrontPaymentAccount.code === '1000'
+          ? (normalizedCreditBalance > 0 ? 'Immediate partial cash settlement.' : 'Full immediate settlement paid in cash.')
+          : (normalizedCreditBalance > 0 ? 'Immediate partial settlement paid via bank transfer.' : 'Full immediate settlement paid via bank transfer.')
       });
     }
     if (normalizedCreditBalance > 0) {
@@ -4223,10 +4365,6 @@ async function parseAccountingQueryCore(
       }
     ];
 
-    const priorSettlementGroups = canInheritDiscount
-      ? sourcePriorGroups.filter(g => g.id.startsWith('grp-equip-settle'))
-      : [];
-    const priorSettledCents = priorSettlementGroups.reduce((sum, g) => sum + toCents(g.totalDebit), 0);
     const initialCreditCents = toCents(normalizedCreditBalance);
 
     if (priorSettledCents > initialCreditCents) {
@@ -4257,9 +4395,13 @@ async function parseAccountingQueryCore(
       eventDate: string;
       settlementCents: number;
       remainingAfterCents: number;
+      paymentAccount?: { code: '1000' | '1010'; name: 'Cash on Hand' | 'Cash at Bank' };
     }): JournalEntryGroup => {
       const settlementAmt = opts.settlementCents / 100;
       const isPartialResult = opts.remainingAfterCents > 0;
+      const paymentAccount = opts.paymentAccount ?? { code: '1010', name: 'Cash at Bank' };
+      const isCashOnHand = paymentAccount.code === '1000';
+      const paymentPhrase = isCashOnHand ? 'in cash' : 'via bank transfer';
       const settleLines: JournalLine[] = [
         {
           id: opts.payableLineId,
@@ -4274,14 +4416,18 @@ async function parseAccountingQueryCore(
         },
         {
           id: opts.bankLineId,
-          accountCode: '1010',
-          accountName: 'Cash at Bank',
+          accountCode: paymentAccount.code,
+          accountName: paymentAccount.name,
           category: 'ASSET',
           debit: 0,
           credit: settlementAmt,
-          lineExplanation: isPartialResult
-            ? `Disbursement of ${formatMoney(settlementAmt)} via bank transfer as partial settlement of vendor invoice.`
-            : 'Disbursement of funds via bank transfer to settle remaining vendor invoice balance.'
+          lineExplanation: isCashOnHand
+            ? (isPartialResult
+                ? `Cash disbursement of ${formatMoney(settlementAmt)} as partial settlement of vendor invoice.`
+                : 'Cash disbursement to settle remaining vendor invoice balance.')
+            : (isPartialResult
+                ? `Disbursement of ${formatMoney(settlementAmt)} via bank transfer as partial settlement of vendor invoice.`
+                : 'Disbursement of funds via bank transfer to settle remaining vendor invoice balance.')
         }
       ];
       const settleDrCents = settleLines.reduce((s, l) => s + toCents(l.debit), 0);
@@ -4293,8 +4439,8 @@ async function parseAccountingQueryCore(
           ? 'Partial Settlement of Trade Payables'
           : 'Subsequent Settlement of Trade Payables',
         summary: isPartialResult
-          ? `Partial settlement of ${formatMoney(settlementAmt)} via bank transfer (remaining Trade Payables: ${formatMoney(opts.remainingAfterCents / 100)}) under IFRS 9 §3.3.1`
-          : `Settlement of outstanding balance of ${formatMoney(settlementAmt)} via bank transfer under IFRS 9 §3.3.1`,
+          ? `Partial settlement of ${formatMoney(settlementAmt)} ${paymentPhrase} (remaining Trade Payables: ${formatMoney(opts.remainingAfterCents / 100)}) under IFRS 9 §3.3.1`
+          : `Settlement of outstanding balance of ${formatMoney(settlementAmt)} ${paymentPhrase} under IFRS 9 §3.3.1`,
         lines: settleLines,
         totalDebit: settleDrCents / 100,
         totalCredit: settleCrCents / 100,
@@ -4305,7 +4451,7 @@ async function parseAccountingQueryCore(
             ? `Under IFRS 9 §3.3.1: Partial settlement derecognizes only the settled portion (${formatMoney(settlementAmt)}); the remaining unpaid Trade Payables balance (${formatMoney(opts.remainingAfterCents / 100)}) stays recognized.`
             : 'Under IFRS 9 §3.3.1: An entity removes a financial liability from its balance sheet when the contractual obligation is discharged.',
           'Debit: Trade Payables decreases by the actual payment amount.',
-          'Credit: Cash at Bank decreases on disbursement.'
+          `Credit: ${paymentAccount.name} decreases on disbursement.`
         ]
       };
     };
@@ -4315,10 +4461,17 @@ async function parseAccountingQueryCore(
       priorSettlementGroups.forEach((existingGrp, idx) => {
         const historicalSettlementCents = toCents(existingGrp.totalDebit);
         runningRemainingCents = Math.max(0, runningRemainingCents - historicalSettlementCents);
+        const existingPaymentLine = existingGrp.lines.find(l => l.accountCode === '1000' || l.accountCode === '1010');
+        const preservedPaymentAccount: { code: '1000' | '1010'; name: 'Cash on Hand' | 'Cash at Bank' } =
+          existingPaymentLine?.accountCode === '1000'
+            ? { code: '1000', name: 'Cash on Hand' }
+            : { code: '1010', name: 'Cash at Bank' };
         const defaultPayableId = idx === 0 ? 'l-settle-payable' : `l-settle-payable-${idx + 1}`;
-        const defaultBankId = idx === 0 ? 'l-settle-bank' : `l-settle-bank-${idx + 1}`;
+        const defaultBankId = idx === 0
+          ? (preservedPaymentAccount.code === '1000' ? 'l-settle-cash' : 'l-settle-bank')
+          : `${preservedPaymentAccount.code === '1000' ? 'l-settle-cash' : 'l-settle-bank'}-${idx + 1}`;
         const existingPayableId = existingGrp.lines.find(l => l.accountCode === '2010')?.id || defaultPayableId;
-        const existingBankId = existingGrp.lines.find(l => l.accountCode === '1010')?.id || defaultBankId;
+        const existingBankId = existingPaymentLine?.id || defaultBankId;
         directGroups.push(
           buildDiscountSettlementGroup({
             id: existingGrp.id,
@@ -4326,7 +4479,8 @@ async function parseAccountingQueryCore(
             bankLineId: existingBankId,
             eventDate: existingGrp.eventDate,
             settlementCents: historicalSettlementCents,
-            remainingAfterCents: runningRemainingCents
+            remainingAfterCents: runningRemainingCents,
+            paymentAccount: preservedPaymentAccount
           })
         );
       });
@@ -4347,7 +4501,7 @@ async function parseAccountingQueryCore(
         if (!scopeText) return undefined;
         const m =
           scopeText.match(/(?:paid|pays?|pay|subsequent(?:ly)?(?:\s+settl\w*)?|later|partial(?:ly)?\s+settl\w*|settl\w*|remit(?:ted)?|transfer(?:red)?)\s*(?:of|is|was|=|:)?[^\n;]*?(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
-          scopeText.match(/(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s*(?:paid\s+)?(?:by\s+bank|via\s+bank|in\s+cash|(?:(?:as|for|in)\s+(?:a\s+)?)?(?:subsequent\s+)?(?:partial\s+)?(?:settlement|payment)|subsequently|towards|to\s+settle)/i);
+          scopeText.match(/(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s*(?:paid\s+)?(?:by\s+bank|via\s+bank|via\s+paynow|by\s+paynow|via\s+giro|by\s+giro|by\s+cheque|by\s+check|from\s+(?:the\s+)?cash\s+till|from\s+petty\s+cash|by\s+cash|in\s+cash|(?:(?:as|for|in)\s+(?:a\s+)?)?(?:subsequent\s+)?(?:partial\s+)?(?:settlement|payment)|subsequently|towards|to\s+settle)/i);
         if (!m?.[1]) return undefined;
         const parsedVal = parseAmountToken(m[1], m[2]);
         return Number.isFinite(parsedVal) && parsedVal >= 0 ? parsedVal : undefined;
@@ -4437,6 +4591,31 @@ async function parseAccountingQueryCore(
         }
 
         if (requestedSettlementCents > 0) {
+          const settleRail = resolveCashOrBankAccount(settlementPaymentScope || query, 'missing');
+          if (settleRail.conflict) {
+            return {
+              scenarioType: 'ASSET_PURCHASE_DISCOUNT',
+              authorityStatus: 'CONDITIONAL',
+              queryIntent: 'TRANSACTION',
+              primaryDomain: 'MULTI_AUTHORITY',
+              rawQuery: query,
+              transactionTitle: `Purchase of ${assetTitle} (Trade Discount & Credit Terms)`,
+              functionalCurrency,
+              transactionCurrency: functionalCurrency,
+              directGroups: [],
+              isComplete: false,
+              missingFields: [{
+                fieldKey: 'paymentMethod',
+                fieldName: 'Cash or bank settlement method',
+                prompt: 'Both cash and bank transfer were mentioned for this settlement. Please confirm whether the payment was made from a bank account or in cash.',
+                whyNeeded: 'A settlement journal cannot credit both Cash on Hand and Cash at Bank without rail-specific amounts.'
+              }]
+            };
+          }
+          const settleAccount: { code: '1000' | '1010'; name: 'Cash on Hand' | 'Cash at Bank' } =
+            settleRail.account?.code === '1000'
+              ? { code: '1000', name: 'Cash on Hand' }
+              : { code: '1010', name: 'Cash at Bank' };
           const remainingAfterCents = remainingPayableBeforeCents - requestedSettlementCents;
           const chosenSettlementDate = settlementValidDates[0]
             ? settlementValidDates[0]
@@ -4448,10 +4627,13 @@ async function parseAccountingQueryCore(
             buildDiscountSettlementGroup({
               id: settleGroupId,
               payableLineId: settleIndex === 1 ? 'l-settle-payable' : `l-settle-payable-${settleIndex}`,
-              bankLineId: settleIndex === 1 ? 'l-settle-bank' : `l-settle-bank-${settleIndex}`,
+              bankLineId: settleAccount.code === '1000'
+                ? (settleIndex === 1 ? 'l-settle-cash' : `l-settle-cash-${settleIndex}`)
+                : (settleIndex === 1 ? 'l-settle-bank' : `l-settle-bank-${settleIndex}`),
               eventDate: settlementDate,
               settlementCents: requestedSettlementCents,
-              remainingAfterCents
+              remainingAfterCents,
+              paymentAccount: settleAccount
             })
           );
         }
@@ -4528,7 +4710,11 @@ async function parseAccountingQueryCore(
         { label: 'Net Capitalized Cost', value: formatMoney(capitalizedAssetCost), badge: 'Asset Cost' },
         { label: inputGstParamLabel, value: formatMoney(totalInputGst), badge: inputGstBadge },
         { label: 'Total Invoice Payable', value: formatMoney(grossInvoice), badge: 'Gross Payable' },
-        { label: 'Immediate Bank Payment', value: formatMoney(immediateCash), badge: 'Bank Outflow' },
+        {
+          label: upfrontPaymentAccount.code === '1000' && effectiveImmediateCash > 0 ? 'Immediate Cash Payment' : 'Immediate Bank Payment',
+          value: formatMoney(effectiveImmediateCash),
+          badge: upfrontPaymentAccount.code === '1000' && effectiveImmediateCash > 0 ? 'Cash Outflow' : 'Bank Outflow'
+        },
         { label: 'Trade Payables (Credit Terms)', value: formatMoney(normalizedCreditBalance), badge: 'Liability', highlight: !hasSettlement },
         ...(isPartiallySettled ? [
           { label: 'Remaining Trade Payables', value: formatMoney(remainingPayableAfterCents / 100), badge: 'Outstanding Liability', highlight: true },
@@ -4640,7 +4826,7 @@ async function parseAccountingQueryCore(
       singaporeTaxTreatmentSummary: 'The acquisition is capital expenditure, not an immediate Section 14 revenue-expense deduction. Review eligibility for capital allowances under Sections 19 and 19A instead of claiming accounting depreciation.',
       uncertaintyDisclaimer: 'Confirm whether the quoted amount is GST-exclusive, whether the supplier is GST-registered, and whether the equipment has been paid. Input GST and capital-allowance eligibility depend on those facts.',
       assumptions: paidImmediately ? [] : [{ id: 'equipment-payment-status', field: 'payment timing', assumedValue: 'Unpaid supplier invoice', basisOrRationale: 'The query says the cost was incurred but does not state that it was paid.', materiality: 'HIGH', userClarificationPrompt: 'Was the equipment paid immediately, or is it still payable to the supplier?' }],
-      directGroups: complete ? [{ id: 'grp-business-equipment', eventDate: formatSingaporeDate(new Date()), title: 'Business Equipment Acquisition', summary: `Capitalise equipment of ${functionalCurrency} ${amount!.toLocaleString()}`, totalDebit: amount!, totalCredit: amount!, isBalanced: true, authorityStatus: 'CONDITIONAL', citations: [convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC15_PROHIBITED_DEDUCTIONS), convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC19_19A_CAPITAL_ALLOWANCES)], rationalePoints: ['Equipment with enduring business use is capitalised under SFRS(I); tax relief is considered through capital allowances rather than a direct expense deduction.'], lines: [
+      directGroups: complete ? [{ id: 'grp-business-equipment', eventDate: (extractExplicitTransactionDate(equipmentClause).date ?? extractExplicitTransactionDate(query).date) ? formatSingaporeDate((extractExplicitTransactionDate(equipmentClause).date ?? extractExplicitTransactionDate(query).date)!) : formatSingaporeDate(new Date()), title: 'Business Equipment Acquisition', summary: `Capitalise equipment of ${functionalCurrency} ${amount!.toLocaleString()}`, totalDebit: amount!, totalCredit: amount!, isBalanced: true, authorityStatus: 'CONDITIONAL', citations: [convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC15_PROHIBITED_DEDUCTIONS), convertToCitation(SINGAPORE_STATUTORY_REPOSITORY.ITA_SEC19_19A_CAPITAL_ALLOWANCES)], rationalePoints: ['Equipment with enduring business use is capitalised under SFRS(I); tax relief is considered through capital allowances rather than a direct expense deduction.'], lines: [
         { id: 'dr-equipment', accountCode: '1500', accountName: 'Property, Plant and Equipment — Equipment', category: 'ASSET', debit: amount!, credit: 0, lineExplanation: 'Capitalise the business equipment at cost.' },
         { id: paidImmediately ? (creditAccountCode === '1000' ? 'cr-cash' : 'cr-bank') : 'cr-payable', accountCode: creditAccountCode, accountName: creditAccount, category: paidImmediately ? 'ASSET' : 'LIABILITY', debit: 0, credit: amount!, lineExplanation: paidImmediately ? 'Immediate payment for the equipment.' : 'Supplier invoice assumed unpaid pending confirmation.', ...(paidImmediately ? {} : { assumptionId: 'equipment-payment-status', assumptionMateriality: 'HIGH' as const }) }
       ] }] : [],
@@ -4961,13 +5147,28 @@ async function parseAccountingQueryCore(
               }]
             };
           }
+          const isCashTillSettlement = resolvedSettlementCash.account?.code === '1000';
+          const settlementExplanation = isCashTillSettlement
+            ? delta.explanation.replace(/\bvia\s+bank\s+transfer\b/gi, 'in physical cash')
+            : delta.explanation;
           const settlementLines = delta.journalLines.map(line =>
-            line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank') && resolvedSettlementCash.account?.name === 'Cash'
-              ? { ...line, accountName: 'Cash', accountCode: '1000' }
+            isCashTillSettlement && line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank')
+              ? {
+                  ...line,
+                  accountName: 'Cash',
+                  accountCode: '1000',
+                  lineExplanation: line.lineExplanation
+                    ? line.lineExplanation
+                        .replace(/\binto\s+company\s+bank\s+account\b/gi, 'in physical cash')
+                        .replace(/\bfrom\s+company\s+bank\s+account\b/gi, 'from physical cash')
+                        .replace(/\bbank\s+account\b/gi, 'physical cash')
+                    : line.lineExplanation
+                }
               : line
           );
           const resultingEvent = {
             ...delta.resultingAccountingEvent,
+            description: settlementExplanation,
             eventDate: settlementEventDate,
             journalLines: settlementLines
           };
@@ -4979,13 +5180,13 @@ async function parseAccountingQueryCore(
             isHypothetical: isHypo,
             eventDate: settlementEventDate,
             title: `${isHypo ? 'Hypothetical ' : ''}Settlement of ${delta.balanceUpdates[0].accountName}`,
-            summary: delta.explanation,
+            summary: settlementExplanation,
             lines: settlementLines,
             totalDebit: Math.round(settlementLines.reduce((sum, line) => sum + line.debit, 0) * 100) / 100,
             totalCredit: Math.round(settlementLines.reduce((sum, line) => sum + line.credit, 0) * 100) / 100,
             isBalanced: Math.abs(settlementLines.reduce((sum, line) => sum + line.debit - line.credit, 0)) < 0.01,
             citations: [],
-            rationalePoints: [delta.explanation],
+            rationalePoints: [settlementExplanation],
             authorityStatus: 'DETERMINISTIC'
           };
 
@@ -5022,7 +5223,7 @@ async function parseAccountingQueryCore(
             transactionTitle: currentScenario.transactionTitle || 'Share Capital Allotment & Settlement',
             functionalCurrency,
             transactionCurrency: delta.currency,
-            accountingTreatmentSummary: delta.explanation,
+            accountingTreatmentSummary: settlementExplanation,
             singaporeTaxTreatmentSummary: currentScenario.singaporeTaxTreatmentSummary,
             amount: delta.amount,
             directGroups,

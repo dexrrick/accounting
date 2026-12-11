@@ -197,6 +197,16 @@ export const App: React.FC = () => {
           engineJournalScenario?.rawQuery.trim() === text.trim() && engineJournalScenario.directGroups?.length
           ? engineJournalScenario
           : null;
+        const hasValidatedConditionalJournal = Boolean(
+          !committedResponseScenario &&
+          response.advisoryFailureStatus &&
+          response.providerStatus !== 'FAILED' &&
+          isCurrentResponseScenario &&
+          responseScenario.directGroups?.length &&
+          responseScenario.directGroups.every(
+            group => group.isBalanced && (group.authorityStatus === 'DETERMINISTIC' || group.authorityStatus === 'CONDITIONAL')
+          )
+        );
         const responseHasCurrentJournal = Boolean(committedResponseScenario);
         const responseHasCurrentFacts = Boolean(response.advisoryFailureStatus && response.providerStatus !== 'FAILED' &&
           isCurrentResponseScenario && (responseScenario.missingFields?.length || responseScenario.missingFacts?.length));
@@ -206,7 +216,9 @@ export const App: React.FC = () => {
               committedDirectGroups: engineJournalScenario.committedDirectGroups,
               projectedGroups: undefined,
               isHypothetical: false }
-          : responseHasCurrentFacts ? responseScenario : null;
+          : hasValidatedConditionalJournal
+            ? responseScenario
+            : responseHasCurrentFacts ? responseScenario : null;
         const failureScenario = failureScenarioBase
           ? {
             ...failureScenarioBase,
@@ -221,13 +233,13 @@ export const App: React.FC = () => {
           setScenario(null);
           if (committedJournalScenario) setActiveTab('entries');
         }
-        if ((responseHasCurrentJournal || responseHasCurrentFacts) && failureScenario) {
+        if ((responseHasCurrentJournal || hasValidatedConditionalJournal || responseHasCurrentFacts) && failureScenario) {
           setScenario(failureScenario);
           if (responseHasCurrentJournal && committedResponseScenario) {
             setCommittedJournalScenario(committedResponseScenario);
             setCurrentJournalQuery(engineJournalScenario?.rawQuery || null);
           }
-          if (responseHasCurrentJournal) setActiveTab('entries');
+          if (responseHasCurrentJournal || hasValidatedConditionalJournal) setActiveTab('entries');
         }
         setMessages((prev) => [...prev, {
           id: `asst-${Date.now()}`, sender: 'assistant', timestamp: getSingaporeTimestamp(),
