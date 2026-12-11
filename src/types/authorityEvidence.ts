@@ -70,6 +70,7 @@ export interface AuthorityIssueEvidence {
   evidenceStatus: AuthorityEvidenceStatus;
   applicationStatus: AuthorityApplicationStatus;
   applicationReason?: string;
+  factRequests?: string[];
   retrievalTrace?: AuthorityRetrievalTrace;
   /** Per-candidate admission results without duplicating any candidate source bodies. */
   admissionDiagnostics?: AuthorityIssueAdmissionDiagnostics;

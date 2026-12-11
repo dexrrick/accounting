@@ -62,7 +62,8 @@ const IRAS_MEDICAL_URL = 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)
 const IRAS_MOTOR_URL = IRAS_MEDICAL_URL;
 const IRAS_ECI_URL = 'https://www.iras.gov.sg/taxes/corporate-income-tax/estimated-chargeable-income-(eci)-filing';
 const IRAS_WHT_SERVICES_URL = 'https://www.iras.gov.sg/taxes/withholding-tax/payments-to-non-resident-company/payments-that-are-subject-to-withholding-tax';
-const IRAS_WHT_DATE_URL = 'https://www.iras.gov.sg/taxes/withholding-tax/withholding-tax-filing/withholding-tax-filing-and-payment-due-date';
+const IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE = /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]{0,550}?will be refunded\./i;
+export const IRAS_WHT_DATE_URL = 'https://www.iras.gov.sg/taxes/withholding-tax/withholding-tax-filing/withholding-tax-filing-and-payment-due-date';
 const MAS_MISCONDUCT_URL = 'https://www.mas.gov.sg/-/media/mas-media-library/regulation/notices/cmg/notice-sfa-04-n24/notice-sfa-04-n24-reporting-of-misconduct-of-representatives.pdf?hash=C027656887BDCD18A5742523AA08B2A1&sc_lang=en';
 const MAS_LFMC_TOOLKIT_URL = 'https://www.mas.gov.sg/-/media/mas-media-library/regulation/guidance/cmi/compliance-toolkits-for-fund-management-companies/sfa-compliance-toolkit-lfmcs29-may-2026-clean.pdf';
 
@@ -428,7 +429,7 @@ function passagePatterns(rule: Rule): RegExp[] {
       /Similarly, where payment is made to a non-resident company for the management[\s\S]{0,300}?work done in Singapore\./i,
       /However, if the non-resident company provides the services via electronic means from overseas[\s\S]{0,300}?withholding tax is not applicable\./i,
       /Where cost reimbursement payment is made on or before 31 Oct 2022 to a non-resident related party for services rendered in Singapore under a cost-pooling arrangement,[\s\S]{0,300}?withholding tax is not applicable on such payment\.[\s\S]{0,220}?With effect from 1 Nov 2022, this administrative concession will be withdrawn\. Withholding tax will be applicable to any cost reimbursement payment liable to be made on or after 1 Nov 2022[\s\S]{0,220}?cost-pooling arrangement\./i,
-      /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]{0,550}?will be refunded\./i,
+      IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE,
       /If the company is a resident of a jurisdiction with which Singapore has an Avoidance of Double Tax Agreement \(DTA\)[\s\S]{0,200}?provision of the DTA\./i,
       /if the services are rendered wholly or partly outside Singapore, only the payment attributable to the services rendered in Singapore is subject to withholding tax\./i
     ];
@@ -530,9 +531,37 @@ export function irasMasKnowledgePointers(request: IrasMasKnowledgeRequest): Arra
     .map(({ authority, topicIds, officialUrl, title }) => ({ authority, topicIds, officialUrl, title }));
 }
 
+export const IRAS_WHT_CASE_FACTS = 'Confirm the payee entity type (company or individual), tax residency, payment category, DTA relief facts (including any permanent establishment), where any services were rendered, and the date of payment.';
+
+export function isIrasWhtTopic(id: string): boolean {
+  return /^iras-(?:wht-|withholding-tax)/.test(id);
+}
+
+/** The general filing rule is useful independently of the payment category or treaty outcome. */
+export function selectIrasWhtDeadlineQuote(sourceText: string, officialUrl?: string): string | undefined {
+  if (officialUrl !== IRAS_WHT_DATE_URL) return undefined;
+  return /As a payer, you must file and pay WHT to IRAS by the 15\s*th\s+of the second month from the date of payment to the non-resident\s*\./i
+    .exec(sourceText)?.[0];
+}
+
+/** Recognizes the full, company-scoped rate excerpt on the reviewed IRAS page. */
+export function isIrasWhtCompanyRatePassage(quote: string, officialUrl?: string): boolean {
+  if (officialUrl !== IRAS_WHT_SERVICES_URL) return false;
+  return IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE.exec(quote)?.[0] === quote &&
+    /\bnon-resident company\b/i.test(quote);
+}
+
+export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
+  return text.split(/(?<=[.!?])\s+|[;\n]/).some(statement => /\b17\s*(?:%|percent|per cent)/i.test(statement) &&
+    (!/\bnon[- ]resident compan(?:y|ies)\b/i.test(statement) || !/\b(?:services?|fees?)\b/i.test(statement) ||
+      !/\b(?:work done in|performed in|rendered in|attributable to\b[^.!?]{0,40})\s+Singapore\b/i.test(statement)));
+}
+
 function sourceFor(rule: Rule, source: AuthorityPresentedSource, issueId: string): boolean {
-  if (source.provenance !== 'LIVE_EXTERNAL' || source.validTo || source.officialUrl !== rule.officialUrl) return false;
-  const completeGroups = groupExactIssueClaimsByDocument(source, issueId);
+  const wht = rule.id.startsWith('IRAS_WHT_');
+  if (source.provenance !== 'LIVE_EXTERNAL' && !(wht && source.provenance === 'LOCAL_STATIC') ||
+      source.validTo || source.officialUrl !== rule.officialUrl) return false;
+  const completeGroups = groupExactIssueClaimsByDocument(source, issueId, wht);
   return completeGroups.some(group => supportIrasMasKnowledgeRule({
     authority: rule.authority,
     topicId: rule.topicIds[0],
@@ -609,7 +638,7 @@ function answerText(rule: Rule, query: string): string {
     case 'IRAS_GST_STAFF_MEDICAL_INPUT_TAX': return 'IRAS states that staff medical input tax is generally disallowed under regulation 26 of the GST (General) Regulations. Subject to the ordinary input-tax conditions, the stated exceptions are expenses obligatory under WICA or a qualifying Industrial Relations Act collective agreement; or, for expenses incurred on or after 1 October 2021, treatment connected with a work-related health risk or requirement and required under relevant Singapore written law. For the advisory limb, IRAS specifies treatment related to COVID-19 and required under a written advisory of the Government or a Singapore public authority. IRAS specifically says Primary Care Plan expenses do not meet the described work-related exception. A claim needs the expense date, legal/collective-agreement basis, work-related risk and mandate evidence, GST registration and invoice facts.';
     case 'IRAS_GST_MOTOR_CAR_INPUT_TAX': return 'IRAS generally disallows input tax on a motor car’s purchase and running costs under regulation 27, unless the vehicle is outside the regulation 25(1) motor-car definition or a specific exception applies. Its examples include qualifying chauffeured pay-per-trip transport services from 1 April 2022; qualifying costs for cars used by a third party from 1 January 2023; and vehicles such as lorries, vans and motorcycles that are not motor cars. Costs for cars used physically or economically by you or your employees remain disallowed. For a connected person’s car, the claimant must recover the expense and the recovery must not be ancillary to a primary supply; partial recovery limits the claim to the recovered portion. If only half the expenses are recovered, the exception permits input tax only to the extent of that half, not the unrecovered half. All exceptions remain subject to the ordinary claim conditions and records.';
     case 'IRAS_ECI_PRACTICAL_WAIVER': return eciAnswerText(query);
-    case 'IRAS_WHT_SERVICES': return 'IRAS says WHT applies to specified service and management fees paid to a non-resident company to the extent attributable to work done in Singapore; a mixed Singapore/overseas engagement must be apportioned. Services supplied electronically from overseas without sending staff are described as performed outside Singapore. The current page states the prevailing 17% Corporate Income Tax rate on gross service fees for Singapore work, but the applicable DTA, payee residence and permanent-establishment facts may change the rate or treatment. IRAS also says the old related-party cost-pooling concession was withdrawn for payments liable on or after 1 November 2022. Specific treatment requires the payee type and residence, service scope/location, DTA and relevant dates.';
+    case 'IRAS_WHT_SERVICES': return 'IRAS says WHT applies to specified service and management fees paid to a non-resident company to the extent attributable to work done in Singapore; a mixed Singapore/overseas engagement must be apportioned. Services supplied electronically from overseas without sending staff are described as performed outside Singapore. For a non-resident company receiving covered service fees for work performed in Singapore, IRAS states that the prevailing corporate rate of 17% on gross fees is non-final, subject to any applicable DTA. Non-resident individual professionals follow separate withholding rules. IRAS also says the old related-party cost-pooling concession was withdrawn for payments liable on or after 1 November 2022. Specific treatment requires the payee type and residence, service scope/location, DTA and relevant dates.';
     case 'IRAS_WHT_TREATY_EFFECT': return 'IRAS guidance shows that a Singapore DTA can change withholding-tax treatment for covered income, but it does not establish a blanket exemption for every payment to a non-resident. The relevant result depends on the recipient’s tax residence, the payment or income category, the applicable treaty article and, for services, where the work is performed and whether the treaty’s permanent-establishment rules are met. IRAS notes that some DTAs contain a separate technical-services article, so a general business-profits rule may not settle that category. The retained source provides examples for non-resident company services and interest; it does not establish a treaty-specific rate or outcome for an unspecified payment. Confirm the recipient, payment type and relevant DTA before concluding.';
     case 'IRAS_WHT_FILING_DATE': return 'IRAS requires WHT filing and payment by the 15th of the second month after its defined date of payment. For most payments, use the earliest of the contractual due date (or invoice date if there is no agreement, ignoring credit terms), credit to an account designated by the non-resident, and actual payment. Director fees have separate timing rules based on arrears/advance approval, entitlement, credit and actual payment. WHT still must be filed when a DTA or ARI makes the rate zero. GIRO is normally deducted on the 25th of the due month, or the next working day if that date is a weekend/public holiday. The exact deadline requires the payment type and all relevant dates.';
     case 'MAS_SFA_MISCONDUCT_REPORTING_2027': {

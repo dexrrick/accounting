@@ -29,15 +29,19 @@ async function runTests() {
   const acraPresentation = acraRes.scenarioState.authorityEvidencePresentation;
   assert.ok(acraPresentation, 'ACRA statutory response must carry a query-bound authority evidence presentation');
   assert.strictEqual(acraPresentation.query, 'What are the ACRA requirements for small company audit exemption?');
-  assert.strictEqual(acraPresentation.status, 'INSUFFICIENT', 'The unverified record cannot establish the ACRA requirements offline');
-  assert.strictEqual(acraPresentation.evidenceStatus, 'INSUFFICIENT');
-  assert.ok(acraPresentation.gaps.length > 0, 'The whole-question evidence gap must be visible');
-  assert.doesNotMatch(acraRes.messageText, /Section 205C|10,000,000|10M/i,
-    'Unadmitted ACRA section and threshold details must not be asserted without evidence');
-  assert(!acraRes.messageText.includes('sso.agc.gov.sg/Act/CoA1967'), 'An unverified statutory URL must not be emitted as a link');
-  assert.deepStrictEqual(acraPresentation.workstreams.flatMap(workstream => workstream.sources), [],
-    'No source may be presented for the ACRA query without admitted evidence');
-  console.log('✓ ACRA audit-exemption query correctly reports insufficient evidence without unsupported rule details.\n');
+  assert.strictEqual(acraPresentation.applicationStatus, 'UNRESOLVED',
+    'Reviewed general guidance does not determine a company-specific exemption.');
+  assert.ok(acraPresentation.workstreams.some(workstream => workstream.issues.some(issue => issue.evidenceStatus === 'VERIFIED')),
+    'The retained official ACRA page establishes the general scope.');
+  assert.match(acraRes.messageText, /revenue of S\$10 million or less[\s\S]*50 or fewer/i);
+  assert.doesNotMatch(acraRes.messageText, /Section 205C|sso\.agc\.gov\.sg\/Act\/CoA1967/i,
+    'The unverified curated statute and its link cannot support a section-level assertion.');
+  assert.ok(acraPresentation.workstreams.flatMap(workstream => workstream.sources).some(source =>
+    source.provenance === 'LOCAL_STATIC' && source.officialUrl ===
+      'https://www.acra.gov.sg/manage/companies/legal-requirements-common-offences/preparing-financial-statements/audit-exemptions/' &&
+    source.claims.some(claim => claim.supportKind === 'EXACT_SOURCE_QUOTE')),
+  'The reviewed official ACRA page remains available offline.');
+  console.log('✓ Reviewed ACRA audit-exemption guidance remains available offline with case eligibility unresolved.\n');
 
   // TEST 2: CPF 2026 Wage Ceilings Query
   console.log('Test 2: CPF 2026 Wage Ceilings Query');

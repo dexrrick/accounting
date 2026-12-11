@@ -89,7 +89,10 @@ try {
 assert.ok(fetchAttempts.length > 0, 'the real application path used the frozen offline fetch');
 assert.equal(fetchAttempts.some(url => modelEndpointPattern.test(url)), false, 'the actual-answer regressions made no provider/model requests');
 assert.ok(fetchAttempts.includes(awCeilingManifestPage.sourceUrl), 'the AW ceiling answer used its frozen native official-source fixture');
-assert.ok(fetchAttempts.includes(momFinalSalaryManifestPage.sourceUrl), 'the final-pay answer used its frozen official-source fixture');
+assert.ok(!fetchAttempts.includes(momFinalSalaryManifestPage.sourceUrl), 'reviewed final-pay coverage avoids a redundant live refresh');
+assert.ok(responses.get('employerTermination')?.workstreams?.workstreams.some(stream => stream.sources.some(source =>
+  source.provenance === 'LOCAL_STATIC' && source.officialSourceUrl === momFinalSalaryManifestPage.sourceUrl)),
+  'the final-pay answer uses the reviewed official source');
 
 const cpfCeilingResult = responses.get('cpfCeiling');
 assert.ok(cpfCeilingResult.workstreams, 'the CPF answer reached the ordinary authority workstream path');

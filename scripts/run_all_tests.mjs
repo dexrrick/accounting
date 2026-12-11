@@ -30,6 +30,7 @@ const testSuites = [
   { name: 'Statutory Review Application Routing', file: 'test_statutory_review_application_routing_20261028.mjs', layer: 'input-understanding', tier: 'smoke' },
   { name: 'Statutory Review Date Roles', file: 'test_statutory_review_date_roles_20261028.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Statutory Review Fallback Intent', file: 'test_statutory_review_fallback_20261028.mjs', layer: 'input-understanding', tier: 'smoke' },
+  { name: 'Phase 6B Statutory Evidence and Offline Fallback', file: 'test_phase6_statutory_evidence.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Authority Evidence General Rule Status', file: 'test_authority_evidence_general_status_20261028.mjs', layer: 'ux-resilience', tier: 'smoke' },
   { name: 'Per-Issue Semantic Operation Contracts', file: 'test_semantic_operations.mjs', layer: 'input-understanding', tier: 'smoke' },
   { name: 'Semantic Operation Intent Boundaries', file: 'test_semantic_intent_boundaries.mjs', layer: 'input-understanding', tier: 'smoke' },

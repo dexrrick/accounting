@@ -1,3 +1,4 @@
+import { isIrasWhtCompanyRatePassage } from '../retrieval/irasMasKnowledge20261027b';
 import type { AuthorityEvidencePresentation, AuthorityPresentedWorkstream } from '../utils/authorityEvidencePresentation';
 import { hasCompleteRequestRepresentation } from '../utils/authorityEvidencePresentation';
 import { formatSingaporeDate } from '../utils/dateUtils';
@@ -66,7 +67,7 @@ export function renderAuthorityEvidenceResponseText(
       stream.gaps.length === 0 && issues.length > 0 && issues.every(({ issue, practicalRule, momSalaryRule }) =>
         issue.evidenceStatus === 'VERIFIED' && issue.gaps.length === 0 && Boolean(practicalRule || momSalaryRule)));
   const onlyCoverageAssessmentMissing = !requestComplete && allListedGuidanceSupported &&
-    presentation.gaps.every(gap => gap === 'Issue plan: The reconciled issue plan does not establish coverage of the complete question.');
+    presentation.gaps.every(gap => gap === presentation.requestCoverageNotice);
   const overall = onlyCoverageAssessmentMissing
     ? `${generalGuidancePrefix}Evidence verified for mapped issues; full request coverage unconfirmed${presentation.applicationStatus === 'UNRESOLVED' ? ', and application to the case remains unresolved.' : '.'}`
     : presentation.status === 'INSUFFICIENT'
@@ -127,7 +128,10 @@ export function renderAuthorityEvidenceResponseText(
       ].join('; ');
       lines.push('', `**Source:** ${source.title} (${scope})`);
       for (const claim of source.claims) {
-        const label = claim.supportKind === 'EXACT_SOURCE_QUOTE' ? 'Verified official source excerpt' : 'Reviewed local summary';
+        const label = claim.supportKind !== 'EXACT_SOURCE_QUOTE' ? 'Reviewed local summary'
+          : isIrasWhtCompanyRatePassage(claim.text, source.officialUrl)
+            ? 'Verified IRAS excerpt for non-resident companies'
+            : 'Verified official source excerpt';
         const issueNames = claim.issueIds.map(id => stream.issues.find(issue => issue.id === id)?.subject || id);
         lines.push(`- **${label}** (supports ${issueNames.join('; ')}): ${claim.text}`);
       }
