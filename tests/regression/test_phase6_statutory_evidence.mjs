@@ -7,7 +7,7 @@ const { processAccountingQuery } = await import('../../src/services/geminiServic
 const { defaultSourceCache } = await import('../../src/retrieval/sourceCache.ts');
 const { validateSemanticQuestionInterpretation, reconcileQuestionUnderstanding } = await import('../../src/services/semanticQuestionUnderstanding.ts');
 const { classifyQuestion } = await import('../../src/classification/questionClassifier.ts');
-const { buildAuthorityWorkstreams } = await import('../../src/services/authorityWorkstreams.ts');
+const { buildAuthorityWorkstreams, whtConceptQuotes } = await import('../../src/services/authorityWorkstreams.ts');
 const { hasUnqualifiedCorporateWhtRate } = await import('../../src/retrieval/irasMasKnowledge20261027b.ts');
 const { REVIEWED_STATUTORY_GUIDANCE } = await import('../../src/standards/reviewedStatutoryGuidance.ts');
 const { tryGenerateGroundedSynthesis } = await import('../../src/services/evidenceGroundedSynthesis.ts');
@@ -846,15 +846,17 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
   const { defaultQueryTopicResolver } = await import('../../src/retrieval/queryTopicResolver.ts');
   const { queryHasSpecificWhtTreatyScope } = await import('../../src/retrieval/irasMasKnowledge20261027b.ts');
   const topicsFor = query => defaultQueryTopicResolver.decomposeQuery(query).topics.map(topic => topic.id);
-  const evaluation = async (query, authority, domain, population, issues, fallbackOnly = false) => {
+  const evaluation = async (query, authority, domain, population, issues, {
+    localOnly = false, conceptLabels = issues.map(issue => issue.subject)
+  } = {}) => {
     const semantics = {
       schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: [authority], contextualAuthorities: [],
       domain, population, primarySubject: issues[0].subject,
-      concepts: issues.map(issue => ({ concept: issue.subject, role: 'PRIMARY' })),
+      concepts: conceptLabels.map(concept => ({ concept, role: 'PRIMARY' })),
       requestedOperation: issues[0].operation, requiresUserSpecificFacts: true, factsExplicitlyProvided: [], confidence: 0.96,
       issues: issues.map(issue => ({
         ...issue, domain, population, governingAuthorities: [authority], contextualAuthorities: [],
-        evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.96
+        evidenceRequirement: issue.evidenceRequirement ?? 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.96
       }))
     };
     const interpretation = validateSemanticQuestionInterpretation(semantics, query);
@@ -869,9 +871,9 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     };
     try {
       const result = await buildAuthorityWorkstreams(query, issuePlan, {
-        questionUnderstanding: understanding, groundingOptions: { localOnly: fallbackOnly }
+        questionUnderstanding: understanding, groundingOptions: { localOnly }
       });
-      if (!fallbackOnly) assert.equal(fetches, 0, JSON.stringify({ query, issues: result.workstreams.flatMap(s => s.issues.map(i =>
+      if (!localOnly) assert.equal(fetches, 0, JSON.stringify({ query, issues: result.workstreams.flatMap(s => s.issues.map(i =>
         [i.subject, i.gaps.map(gap => gap.code), i.retrievalIntent?.topicIds])) }));
       return result;
     } finally {
@@ -941,6 +943,63 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     assert.ok(!synthesis.verification.claims.some(claim => claim.withheldReason === 'CROSS_ISSUE_EVIDENCE'), query);
   }
 
+  const conciseWhtQuery = 'What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how does a tax treaty affect it, and when must we file and pay?';
+  const whtIssues = [
+    { subject: 'Withholding tax on non-resident company consultancy fees for services provided in Singapore',
+      operation: 'DETERMINE_TREATMENT', mappedTopicIds: ['iras-withholding-tax', 'iras-withholding-tax-management-fees'] },
+    { subject: 'Effect of a tax treaty on withholding-tax applicability',
+      operation: 'EXPLAIN_INTERACTION', mappedTopicIds: ['iras-wht-treaty-relief'] },
+    { subject: 'Withholding tax filing and payment deadline',
+      operation: 'FILING_REQUIREMENT', mappedTopicIds: ['iras-wht-filing-payment-due-date'] }
+  ];
+  const conciseLabels = ['Withholding tax on consultancy fees', 'Effect of a tax treaty', 'Filing and payment deadline'];
+  for (const [operation, serviceLabel, treatyLabel] of [
+    ['EXPLAIN_INTERACTION', conciseLabels[0], conciseLabels[1]],
+    ['EXPLAIN_RULE', 'Consultancy fee withholding tax', 'Tax treaty impact'],
+    ['DETERMINE_TREATMENT', conciseLabels[0], conciseLabels[1]]
+  ]) {
+    const result = await evaluation(conciseWhtQuery, 'IRAS', 'IRAS_INCOME_TAX', 'COMPANY',
+      [whtIssues[0], { ...whtIssues[1], operation,
+        ...(operation === 'EXPLAIN_INTERACTION' ? { evidenceRequirement: 'UNRESOLVED' } : {}) }, whtIssues[2]],
+      { conceptLabels: [serviceLabel, treatyLabel, conciseLabels[2]] });
+    const [service, treaty, deadline] = result.workstreams.find(stream => stream.authority === 'IRAS').issues;
+    assert.equal(treaty.operation, operation);
+    for (const issue of [service, treaty, deadline]) {
+      assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify(issue.gaps));
+      assert.equal(issue.applicationStatus, 'UNRESOLVED', issue.subject);
+    }
+    assert.ok(service.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%/.test(claim.quote)));
+    assert.ok(treaty.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /DTA may provide for relief from double taxation/.test(claim.quote)));
+    assert.ok(treaty.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /technical support services, training, consultancy/.test(claim.quote)));
+    assert.ok(deadline.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
+      /15 th of the second month/.test(claim.quote)));
+  }
+
+  const { getCoverageTopicsByIds } = await import('../../src/standards/coverageRegistry.ts');
+  const whtConceptEvidence = (label, index, topicId) => whtConceptQuotes(
+    getCoverageTopicsByIds([topicId])[0],
+    { ...whtIssues[index], status: 'MAPPED', domain: 'IRAS_INCOME_TAX', population: 'COMPANY',
+      governingAuthorities: ['IRAS'] },
+    conciseWhtQuery,
+    REVIEWED_STATUTORY_GUIDANCE.find(record => record.id ===
+      (index === 2 ? 'IRAS_REVIEWED_WHT_DEADLINE' : 'IRAS_REVIEWED_WHT_SERVICES')),
+    { label, topicIds: [topicId] }
+  );
+  assert.ok(whtConceptEvidence(conciseLabels[0], 0, 'iras-withholding-tax').some(quote => /rate of 17%/.test(quote)));
+  assert.ok(whtConceptEvidence(conciseLabels[1], 1, 'iras-wht-treaty-relief').some(quote => /DTA may provide/.test(quote)));
+  assert.ok(whtConceptEvidence(conciseLabels[2], 2, 'iras-wht-filing-payment-due-date').some(quote => /15 th/.test(quote)));
+  for (const [label, index, topicId] of [
+    ['Withholding tax late filing penalty', 2, 'iras-wht-filing-payment-due-date'],
+    ['Withholding tax late filing penalty and filing deadline', 2, 'iras-wht-filing-payment-due-date'],
+    ['Certificate of Residence application', 1, 'iras-wht-treaty-relief'],
+    ["Withholding tax on director's fees", 0, 'iras-withholding-tax'],
+    ['Withholding tax on resident company services', 0, 'iras-withholding-tax'],
+    ['Withholding tax on resident company services provided in Singapore', 0, 'iras-withholding-tax-management-fees']
+  ]) assert.deepEqual(whtConceptEvidence(label, index, topicId), [], label);
+
   for (const query of [
     'How does the DTA with Japan affect withholding tax?',
     'What is the effect of a tax treaty on WHT for a U.S. or U.K. company?',
@@ -1003,7 +1062,7 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
   ]) {
     const result = await evaluation(query, 'MAS', 'MAS_FUNDS', 'FUND', [
       { subject: query, operation: 'COMPARE', mappedTopicIds: ['mas-vcfm'] }
-    ], true);
+    ], { localOnly: true });
     assert.ok(result.workstreams.every(stream => stream.sources.every(record => record.id !== 'MAS_REVIEWED_VCFM_LICENSING')), query);
   }
 }

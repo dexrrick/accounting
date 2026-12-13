@@ -1804,16 +1804,18 @@ function scopedIrasWhtRule(
   sourceText: string,
   officialUrl?: string
 ) {
+  const treatyInteraction = topic.id === 'iras-wht-treaty-relief' && issue.operation === 'EXPLAIN_INTERACTION';
   if (!isIrasWhtTopic(topic.id) || topic.domainId !== 'IRAS_CORPORATE_TAX' ||
       issue.domain !== 'IRAS_INCOME_TAX' || issue.population !== 'COMPANY' || issue.status !== 'MAPPED' ||
       issue.governingAuthorities.length !== 1 || issue.governingAuthorities[0] !== 'IRAS' ||
       !issue.mappedTopicIds.includes(topic.id) ||
-      !['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'FILING_REQUIREMENT'].includes(issue.operation)) return undefined;
+      (!treatyInteraction &&
+        !['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'FILING_REQUIREMENT'].includes(issue.operation))) return undefined;
   if (isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && queryHasSpecificWhtTreatyScope(query)) return undefined;
   return { authority: 'IRAS', topicId: topic.id, query, subject: issue.subject, sourceText, officialUrl };
 }
 
-function whtConceptQuotes(
+export function whtConceptQuotes(
   topic: SingaporeCoverageTopic,
   issue: ReconciledSemanticQuestionIssue,
   query: string,
@@ -1821,10 +1823,20 @@ function whtConceptQuotes(
   concept: RequestedQuestionConcept
 ): string[] {
   if (concept.topicIds.length && !concept.topicIds.includes(topic.id)) return [];
-  const rule = scopedIrasWhtRule(topic, { ...issue, subject: concept.label }, query, record.sourceText, record.officialSourceUrl);
+  const label = concept.label;
+  if (/\b(?:penalt\w*|fines?|certificate of (?:tax )?residence|directors?(?:['’]s?)?\s+fees?)\b/i.test(label)) return [];
+  const serviceFeeTopic = topic.id === 'iras-withholding-tax' || topic.id === 'iras-withholding-tax-management-fees';
+  const serviceFeeConcept = serviceFeeTopic && /\b(?:services?|management|consultancy|technical|professional)\b/i.test(label);
+  if (serviceFeeConcept &&
+      /\b(?:local|domestic|singapore[- ]resident|(?<!non[- ])resident (?:compan(?:y|ies)|payee|provider|consultant))\b/i.test(label)) return [];
+  const subject = /\b(?:wht|withholding[ -]tax)\b/i.test(label) ? label : 'withholding tax ' + label;
+  const rule = scopedIrasWhtRule(topic, { ...issue, subject }, query, record.sourceText, record.officialSourceUrl);
   if (!rule) return [];
+  // Carry only the service-scope qualifier into the concept-specific check.
+  const serviceScope = serviceFeeConcept ? /\b(?:non[- ]resident|overseas|Singapore)\b/i.exec(query)?.[0] : undefined;
+  const conceptQuery = serviceScope ? subject + ' ' + serviceScope : subject;
   const bounded = selectIrasMasKnowledgeQuotes(rule);
-  return selectIrasMasKnowledgeQuotes({ ...rule, query: concept.label }).filter(quote => bounded.includes(quote));
+  return selectIrasMasKnowledgeQuotes({ ...rule, query: conceptQuery }).filter(quote => bounded.includes(quote));
 }
 
 function supportsIssueSubject(
@@ -2635,7 +2647,8 @@ function applicationForIssue(
     issue.evidenceRequirement === 'UNRESOLVED' && ['DETERMINE_TREATMENT', 'CHECK_ELIGIBILITY', 'CALCULATE', 'PREPARE_JOURNAL'].includes(issue.operation);
   const whtApplicability = isWhtIssue(issue, authority) && issue.mappedTopicIds.some(id =>
     !['iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(id));
-  if (whtApplicability && (needsCaseFacts || issue.mappedTopicIds.includes('iras-wht-filing-payment-due-date') ||
+  const whtTreatyInteraction = issue.operation === 'EXPLAIN_INTERACTION' && issue.mappedTopicIds.includes('iras-wht-treaty-relief');
+  if (whtApplicability && (needsCaseFacts || whtTreatyInteraction || issue.mappedTopicIds.includes('iras-wht-filing-payment-due-date') ||
       /\b(?:filing|deadline|when to file|payment date)\b/i.test(issue.subject))) {
     return { status: 'UNRESOLVED', requiredFacts: IRAS_WHT_CASE_FACTS };
   }
@@ -2741,7 +2754,14 @@ async function evaluateIssue(
 ): Promise<AuthorityIssueEvidence> {
   throwIfRequestAborted(options.signal);
   const issue = plannedIssue.issue;
-  const topicIds = plannedIssue.topicIds;
+  // The treaty topic owns the general interaction. The overlapping parent
+  // topic otherwise asks the provider for a separate service-fee proof.
+  const generalWhtTreatyInteraction = plan.authority === 'IRAS' && issue.operation === 'EXPLAIN_INTERACTION' &&
+    plannedIssue.topicIds.includes('iras-wht-treaty-relief') &&
+    isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && !queryHasSpecificWhtTreatyScope(query);
+  const topicIds = generalWhtTreatyInteraction
+    ? plannedIssue.topicIds.filter(id => id !== 'iras-withholding-tax')
+    : plannedIssue.topicIds;
   const topics = getCoverageTopicsByIds(topicIds);
   let evidenceTopics = plan.authority === 'IRAS' ? topics.filter(topic => !topic.routingOnly) : topics;
   const registeredEvidenceTopics = [...evidenceTopics];
