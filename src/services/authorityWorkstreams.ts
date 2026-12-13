@@ -1,4 +1,4 @@
-import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote, supportIrasMasKnowledgeRule } from '../retrieval/irasMasKnowledge20261027b';
+import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isGeneralIrasWhtTreatyEffectQuestion, isIrasWhtCompanyRatePassage, queryHasSpecificWhtTreatyScope, selectIrasMasKnowledgeQuotes, selectIrasWhtDeadlineQuote, supportIrasMasKnowledgeRule } from '../retrieval/irasMasKnowledge20261027b';
 import type { StatutoryAuthority, QueryDomain } from '../types/accounting';
 import type {
   AuthorityApplicationStatus,
@@ -50,7 +50,7 @@ import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDu
 import { supportIrasAcraPracticalRuleSource } from '../retrieval/irasAcraPracticalRules';
 import { isIrasCpfQualitativeRateFactorRequest, selectIrasCpfCoverageQuotes, supportIrasCpfCoverageRule } from '../retrieval/irasCpfCoverageRules';
 import {
-  isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion,
+  isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion, isMasVcfmLicensingIssue,
   MAS_EXEMPTION_TERM, MAS_LICENSING_TERM,
   selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule
 } from '../retrieval/momAcraMasCoverageRules';
@@ -883,6 +883,13 @@ function requestedConceptsForIssue(
         !isAcraAnnualReturnFilingDutyIssue(query, authority, issue, getCoverageTopicsByIds(topicIds)) &&
         isAcraAnnualReturnDeadlineIssue(query, authority, issue, acraCandidateIssues);
     }
+    if (isWhtIssue(issue, authority) && concept.topicIds.includes('iras-withholding-tax')) {
+      // The shared WHT topic cannot transfer a deadline or treaty concept
+      // to a service issue when a more specific owner is present.
+      const specificTopics = concept.topicIds.filter(id => id !== 'iras-withholding-tax' && isIrasWhtTopic(id) &&
+        candidateIssues.some(candidate => candidate.mappedTopicIds.includes(id)));
+      if (specificTopics.length > 0) return specificTopics.some(id => topicSet.has(id));
+    }
     const topiclessOwner = authority === 'IRAS'
       ? topiclessConceptBelongsToIssue(concept, issue, authority, candidateIssues, query)
       : topiclessSemanticConceptOwner(concept, query, semanticOwnerCandidates)?.id === issue.id;
@@ -1248,9 +1255,34 @@ function defaultIrasProvider(
   understanding: SemanticQuestionUnderstanding,
   referenceDate: string
 ): AuthorityEvidenceProvider {
+  const localProvider = defaultLocalProvider('IRAS', retriever, referenceDate);
   return {
     authority: 'IRAS',
     async retrieve(request: AuthorityEvidenceRequest): Promise<AuthorityEvidenceProviderResult> {
+      const topics = getCoverageTopicsByIds(request.retrievalIntent.topicIds);
+      if (topics.length && !queryHasSpecificWhtTreatyScope(query) &&
+          topics.every(topic => scopedIrasWhtRule(topic, request.issue, query, ''))) {
+        const local = await localProvider.retrieve(request);
+        const targetDate = defaultTargetDateResolver.resolveAuthorityEvidenceDate(query, referenceDate).targetDate;
+        const { admitted } = eligibleLocalRecords(local.candidates, request.issue, 'IRAS', topics,
+          request.retrievalIntent.requestedConcepts, query, targetDate, referenceDate, undefined, versioningManagerFor(retriever));
+        const selected = topics.flatMap(topic => admitted.flatMap(record => {
+          if (!topicBoundToRecord(record, topic)) return [];
+          const rule = scopedIrasWhtRule(topic, request.issue, query, record.sourceText, record.officialSourceUrl);
+          const quotes = rule ? selectIrasMasKnowledgeQuotes(rule) : [];
+          return quotes.length ? [{ topic, record, quotes }] : [];
+        }));
+        const allTopicsCovered = topics.every(topic => selected.some(item => item.topic.id === topic.id));
+        const allConceptsCovered = request.retrievalIntent.requestedConcepts.every(concept =>
+          selected.some(({ topic, record, quotes }) => {
+            const supportedQuotes = whtConceptQuotes(topic, request.issue, query, record, concept);
+            return supportedQuotes.some(quote => quotes.includes(quote));
+          })
+        );
+        if (allTopicsCovered && allConceptsCovered) {
+          return { ...local, candidates: [...new Set(selected.map(item => item.record))], claims: [] };
+        }
+      }
       const scope = issueScope(request.issue, plan, request.retrievalIntent.topicIds, request.retrievalIntent.requestedConcepts);
       if (!scope) return { candidates: [], trace: getDefaultTrace(false) };
       const groundingContext = await buildGroundedReasoningContext(
@@ -1684,9 +1716,11 @@ function practicalRuleIssueTextSupport(
         ['cpf-ordinary-wages', 'cpf-additional-wages', 'cpf-bonus-backpay'].includes(topic.id) && expansionSupport === true);
     const cpfDueDateRuleProof = topic.id === 'cpf-contribution-due-dates' &&
       supportIrasCpfCoverageRule({ ...coverageRequest, officialUrl: record?.officialSourceUrl }) === true;
+    const masVcfmTopic = topic.id === 'mas-vcfm' || topic.id === 'mas-lfmc';
     const allowedOperations = expansionSupport === true || topicAuthority === 'ACRA' || topicAuthority === 'MAS'
       ? ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT',
           ...(['mas-fund-management-exemptions', 'mas-vcfm', 'mas-lfmc'].includes(topic.id) || (topicAuthority === 'IRAS' && ['iras-gst-input-tax', 'iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id) && supportIrasMasKnowledgeRule({ ...coverageRequest, ...(record?.officialSourceUrl ? { officialUrl: record.officialSourceUrl } : {}) }) === true) ? ['DETERMINE_TREATMENT'] : []),
+          ...(masVcfmTopic ? ['EXPLAIN_INTERACTION', 'COMPARE'] : []),
           ...(topicAuthority === 'CPF' && supportStatutoryKnowledgeRule(coverageRequest) === true ? ['CALCULATE'] : [])]
       : ['EXPLAIN_RULE', 'FILING_REQUIREMENT', ...(cpfDueDateRuleProof ? ['DETERMINE_TREATMENT'] : [])];
     const hasSpecificMOMPopulationRequest = /\b(?:my|our|this|that|a specific|named)\s+(?:employee|worker|person|annual leave|leave entitlement|leave balance)\b/i
@@ -1763,6 +1797,36 @@ function supportsTransientIssueTopicText(text: string, topic: SingaporeCoverageT
   return anchors.length > 0 && anchors.filter(anchor => hasSemanticOwnerAnchor(text, anchor)).length >= Math.min(2, anchors.length);
 }
 
+function scopedIrasWhtRule(
+  topic: SingaporeCoverageTopic,
+  issue: ReconciledSemanticQuestionIssue,
+  query: string,
+  sourceText: string,
+  officialUrl?: string
+) {
+  if (!isIrasWhtTopic(topic.id) || topic.domainId !== 'IRAS_CORPORATE_TAX' ||
+      issue.domain !== 'IRAS_INCOME_TAX' || issue.population !== 'COMPANY' || issue.status !== 'MAPPED' ||
+      issue.governingAuthorities.length !== 1 || issue.governingAuthorities[0] !== 'IRAS' ||
+      !issue.mappedTopicIds.includes(topic.id) ||
+      !['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'FILING_REQUIREMENT'].includes(issue.operation)) return undefined;
+  if (isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && queryHasSpecificWhtTreatyScope(query)) return undefined;
+  return { authority: 'IRAS', topicId: topic.id, query, subject: issue.subject, sourceText, officialUrl };
+}
+
+function whtConceptQuotes(
+  topic: SingaporeCoverageTopic,
+  issue: ReconciledSemanticQuestionIssue,
+  query: string,
+  record: AuthoritativeSourceRecord,
+  concept: RequestedQuestionConcept
+): string[] {
+  if (concept.topicIds.length && !concept.topicIds.includes(topic.id)) return [];
+  const rule = scopedIrasWhtRule(topic, { ...issue, subject: concept.label }, query, record.sourceText, record.officialSourceUrl);
+  if (!rule) return [];
+  const bounded = selectIrasMasKnowledgeQuotes(rule);
+  return selectIrasMasKnowledgeQuotes({ ...rule, query: concept.label }).filter(quote => bounded.includes(quote));
+}
+
 function supportsIssueSubject(
   text: string,
   issue: ReconciledSemanticQuestionIssue,
@@ -1770,6 +1834,8 @@ function supportsIssueSubject(
   concepts: RequestedQuestionConcept[] = [],
   originalQuery = ''
 ): boolean {
+  const whtRule = scopedIrasWhtRule(topic, issue, originalQuery, text);
+  if (whtRule && supportIrasMasKnowledgeRule(whtRule) === true) return true;
   const practicalRuleSupport = practicalRuleIssueTextSupport(text, originalQuery, issue, topic);
   if (practicalRuleSupport !== undefined) return practicalRuleSupport;
   if (topic.id === 'mom-salary-payment' && topic.domainId === 'MOM_EMPLOYMENT' &&
@@ -2299,7 +2365,9 @@ function practicalCoverageRuleClaimsForRecords(
       const regularSalaryQuote = regularSalaryIssueOwned
         ? selectMomSalaryPaymentRuleQuote(scope.originalQuery, record.sourceText)
         : undefined;
+      const whtRule = scopedIrasWhtRule(topic, scope.issue, scope.originalQuery, record.sourceText, request.officialUrl);
       const quotes = [
+        ...(whtRule ? selectIrasMasKnowledgeQuotes(whtRule) : []),
         ...selectPracticalExpansionQuotes(request),
         ...selectIrasCpfCoverageQuotes(request),
         ...selectMomAcraMasCoverageQuotes(request),
@@ -2430,6 +2498,10 @@ function issueClaimCoverage(
     const topicClaim = claims.some(claim => {
       const record = recordById.get(claim.recordId);
       const issueTopicBound = Boolean(record && issueTopicBoundToRecord(record, topic, originalQuery, issue.subject));
+      if (record && issueTopicBound && claim.supportKind === 'EXACT_SOURCE_QUOTE') {
+        const rule = scopedIrasWhtRule(topic, issue, originalQuery, record.sourceText, record.officialSourceUrl);
+        if (rule && selectIrasMasKnowledgeQuotes(rule).includes(claim.quote)) return true;
+      }
       const expansionText = record && completeExpansionClaimText(claim, claims, record, topic, originalQuery, issue.subject);
       if (expansionText) return practicalRuleIssueTextSupport(expansionText, originalQuery, issue, topic) === true;
       const tableOwnsDeadlineIssue = requireAcraDeadlineTable && topic.id === 'acra_annual-returns' &&
@@ -2465,6 +2537,8 @@ function issueClaimCoverage(
       if (record) {
         for (const topic of topics) {
           if (!issueTopicBoundToRecord(record, topic, originalQuery, issue.subject)) continue;
+          if (claim.supportKind === 'EXACT_SOURCE_QUOTE' &&
+              whtConceptQuotes(topic, issue, originalQuery, record, concept).includes(claim.quote)) return true;
           const expansionText = completeExpansionClaimText(claim, claims, record, topic, originalQuery, issue.subject);
           if (expansionText) return practicalRuleIssueTextSupport(expansionText, originalQuery, issue, topic, concept) === true;
           const practicalRuleConceptSupport = practicalRuleIssueTextSupport(claim.quote, originalQuery, issue, topic, concept, record);
@@ -2549,7 +2623,8 @@ function applicationForIssue(
   if (authority === 'ACRA' && issue.mappedTopicIds.includes('acra_small_company')) {
     return { status: 'UNRESOLVED', requiredFacts: 'Confirm private-company status, incorporation date and financial years, revenue, assets and full-time headcount, including consolidated figures if the company is part of a group, before reaching a case-specific conclusion.' };
   }
-  if (currentRule && authority === 'MAS' && issue.mappedTopicIds.includes('mas-vcfm')) {
+  if (authority === 'MAS' && issue.mappedTopicIds.some(id => id === 'mas-vcfm' || id === 'mas-lfmc') &&
+      isMasVcfmLicensingIssue(query, issue.subject)) {
     return { status: 'UNRESOLVED', requiredFacts: 'Confirm what funds and activities the manager will undertake, whether it will manage only venture capital funds, and the applicable MAS admission criteria.' };
   }
   if (authority === 'CPF' && issue.mappedTopicIds.includes('cpf-contribution-due-dates')) {
@@ -2916,6 +2991,11 @@ async function evaluateIssue(
       if (hasUnqualifiedCorporateWhtRate(claim.quote) &&
           !isIrasWhtCompanyRatePassage(claim.quote, record.officialSourceUrl)) return false;
       if (claim.quote === selectIrasWhtDeadlineQuote(record.sourceText, record.officialSourceUrl)) return true;
+      if (evidenceTopics.some(topic => {
+        if (!topicBoundToRecord(record, topic)) return false;
+        const rule = scopedIrasWhtRule(topic, issue, query, record.sourceText, record.officialSourceUrl);
+        return rule !== undefined && selectIrasMasKnowledgeQuotes(rule).includes(claim.quote);
+      })) return true;
     }
     for (const topic of evidenceTopics) {
       const expansionText = completeExpansionClaimText(claim, acceptedClaims, record, topic, query, issue.subject);

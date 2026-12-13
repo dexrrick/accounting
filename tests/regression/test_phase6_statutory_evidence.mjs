@@ -739,8 +739,17 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
 {
   const { createAuthorityEvidencePresentation } = await import('../../src/utils/authorityEvidencePresentation.ts');
   const { renderAuthorityEvidenceResponseText } = await import('../../src/services/authorityEvidenceResponse.ts');
-  const q6g = 'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.';
-  for (const mappedTopicIds of [['iras-gst-input-tax'], ['iras-gst-motor-vehicles']]) {
+  const { IRAS_ORDINARY_INPUT_TAX_CONDITIONS } = await import('../../src/standards/irasReviewedGstGuidance.ts');
+  const nativeInputTax = readFileSync(new URL('../fixtures/statutoryKnowledge20261027b/iras-mas-input-tax-native.html',
+    import.meta.url), 'utf8');
+  const generalConditions = nativeInputTax.split('<h2 id="title1">')[1].split('<h2 id="title2">')[0];
+  const nativeConditions = [...generalConditions.matchAll(/<p(?:\s+id="titleF5")?>((?:[1-8]\. |You can claim input tax incurred on your purchases)[\s\S]*?)<\/p>/g)]
+    .map(([, paragraph]) => paragraph.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(IRAS_ORDINARY_INPUT_TAX_CONDITIONS.split('\n\n'), nativeConditions,
+    'the reviewed ordinary conditions must match every numbered item verbatim');
+
+  async function resolveVehicleInputTax(vehicle, date, mappedTopicIds, groundingOptions) {
+    const query = `A GST-registered company purchased a ${vehicle} on ${date} for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.`;
     const interp6g = {
       schemaVersion: 2,
       jurisdiction: ['Singapore'],
@@ -748,10 +757,10 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
       contextualAuthorities: [],
       domain: 'ACCOUNTING',
       population: 'COMPANY',
-      primarySubject: 'Commercial delivery van purchase and input GST claimability',
+      primarySubject: `Purchase of a ${vehicle} and input GST claimability`,
       concepts: [
-        { concept: 'Commercial delivery van purchase journal entry', role: 'PRIMARY' },
-        { concept: 'Input GST claimability on commercial delivery van purchase', role: 'PRIMARY' }
+        { concept: `Journal entry for the purchase of a ${vehicle}`, role: 'PRIMARY' },
+        { concept: `Input GST claimability on the purchase of a ${vehicle}`, role: 'PRIMARY' }
       ],
       requestedOperation: 'PREPARE_JOURNAL',
       requiresUserSpecificFacts: true,
@@ -759,7 +768,7 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
       confidence: 0.96,
       issues: [
         {
-          subject: 'Commercial delivery van purchase journal entry',
+          subject: `Journal entry for the purchase of a ${vehicle}`,
           population: 'COMPANY',
           domain: 'ACCOUNTING',
           governingAuthorities: ['ACCOUNTING_STANDARDS'],
@@ -770,7 +779,7 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
           confidence: 0.96
         },
         {
-          subject: 'Input GST claimability on commercial delivery van purchase',
+          subject: `Input GST claimability on the purchase of a ${vehicle}`,
           population: 'COMPANY',
           domain: 'IRAS_GST',
           governingAuthorities: ['IRAS'],
@@ -782,80 +791,220 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
         }
       ]
     };
-    const valid6g = validateSemanticQuestionInterpretation(interp6g, q6g);
-    assert.ok(valid6g, `6g interpretation must validate (${mappedTopicIds.join(',')})`);
+    const valid6g = validateSemanticQuestionInterpretation(interp6g, query);
+    assert.ok(valid6g, `Vehicle interpretation must validate (${vehicle}, ${mappedTopicIds.join(',')})`);
     const understanding6g = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: valid6g };
-    const reconciled6g = reconcileQuestionUnderstanding(q6g, classifyQuestion(q6g), understanding6g);
-    const ws6g = await buildAuthorityWorkstreams(q6g, reconciled6g.issuePlan, {
-      questionUnderstanding: understanding6g,
-      groundingOptions: { localOnly: true }
+    const reconciled6g = reconcileQuestionUnderstanding(query, classifyQuestion(query), understanding6g);
+    return buildAuthorityWorkstreams(query, reconciled6g.issuePlan, {
+      questionUnderstanding: understanding6g, groundingOptions
     });
+  }
+
+  for (const mappedTopicIds of [['iras-gst-input-tax'], ['iras-gst-motor-vehicles']]) {
+    const fetches = [];
+    const ws6g = await resolveVehicleInputTax('commercial delivery van', '01/10/2026', mappedTopicIds, {
+      fetchOptions: { customFetch: async url => {
+        fetches.push(String(url));
+        return new Response('', { status: 500 });
+      } }
+    });
+    assert.deepEqual(fetches, [], 'the commercial-vehicle and ordinary conditions resolve without external fetches');
     const irasStream = ws6g.workstreams.find(s => s.authority === 'IRAS');
     assert.equal(irasStream?.evidenceStatus, 'VERIFIED', `6g IRAS stream must be VERIFIED (${mappedTopicIds.join(',')})`);
     assert.equal(irasStream?.applicationStatus, 'UNRESOLVED', `6g IRAS applicationStatus must stay UNRESOLVED (${mappedTopicIds.join(',')})`);
     assert.ok(irasStream?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'), '6g must admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS');
+    const motorClaims = irasStream?.verifiedClaims.filter(claim => claim.recordId === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS') ?? [];
+    assert.ok(motorClaims.some(claim => /Yes, input tax claims are allowed on motor vehicles \(e\.g\. lorry, van, motorcycle\)/.test(claim.quote)),
+      'the issue must retain the verbatim commercial-vehicle exception');
+    assert.ok(motorClaims.some(claim => claim.quote === IRAS_ORDINARY_INPUT_TAX_CONDITIONS &&
+      claim.supportKind === 'EXACT_SOURCE_QUOTE' && /conditions-for-claiming-input-tax$/.test(claim.canonicalUrl)),
+      'the same issue must retain the complete IRAS ordinary conditions as a cited quote');
     const rendered6g = renderAuthorityEvidenceResponseText(createAuthorityEvidencePresentation(ws6g), true);
     assert.match(rendered6g, /lorries|van|motorcycle/i, '6g rendered answer must surface non-motor-car commercial vehicle exception');
     assert.match(rendered6g, /conditions-for-claiming-input-tax/, '6g rendered answer must cite IRAS input-tax page');
   }
 
   // Counterfactual: pre-2023 dated commercial delivery van query must NOT admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS locally
-  {
-    const qPre2023 = 'A GST-registered company purchased a commercial delivery van on 01/06/2021 for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.';
-    const interpPre2023 = {
-      schemaVersion: 2,
-      jurisdiction: ['Singapore'],
-      authorityCandidates: ['ACCOUNTING_STANDARDS', 'IRAS'],
-      contextualAuthorities: [],
-      domain: 'ACCOUNTING',
-      population: 'COMPANY',
-      primarySubject: 'Commercial delivery van purchase and input GST claimability',
-      concepts: [
-        { concept: 'Commercial delivery van purchase journal entry', role: 'PRIMARY' },
-        { concept: 'Input GST claimability on commercial delivery van purchase', role: 'PRIMARY' }
-      ],
-      requestedOperation: 'PREPARE_JOURNAL',
-      requiresUserSpecificFacts: true,
-      factsExplicitlyProvided: [],
-      confidence: 0.96,
-      issues: [
-        {
-          subject: 'Commercial delivery van purchase journal entry',
-          population: 'COMPANY',
-          domain: 'ACCOUNTING',
-          governingAuthorities: ['ACCOUNTING_STANDARDS'],
-          contextualAuthorities: [],
-          operation: 'PREPARE_JOURNAL',
-          mappedTopicIds: [],
-          evidenceRequirement: 'CASE_FACTS',
-          confidence: 0.96
-        },
-        {
-          subject: 'Input GST claimability on commercial delivery van purchase',
-          population: 'COMPANY',
-          domain: 'IRAS_GST',
-          governingAuthorities: ['IRAS'],
-          contextualAuthorities: [],
-          operation: 'DETERMINE_TREATMENT',
-          mappedTopicIds: ['iras-gst-input-tax'],
-          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
-          confidence: 0.94
-        }
-      ]
+  const pre2023 = await resolveVehicleInputTax('commercial delivery van', '01/06/2021', ['iras-gst-input-tax'], { localOnly: true });
+  const irasPre2023 = pre2023.workstreams.find(s => s.authority === 'IRAS');
+  assert.ok(!irasPre2023?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'),
+    'pre-2023 queries cannot use the current motor-vehicle guidance');
+  assert.notEqual(irasPre2023?.evidenceStatus, 'VERIFIED');
+
+  const privateCar = await resolveVehicleInputTax('private passenger motor car', '01/10/2026',
+    ['iras-gst-motor-vehicles'], { localOnly: true });
+  const privateCarText = renderAuthorityEvidenceResponseText(createAuthorityEvidencePresentation(privateCar), true);
+  assert.match(privateCarText, /disallowed under Regulation 27/);
+  assert.ok(!privateCar.workstreams.find(s => s.authority === 'IRAS')?.verifiedClaims
+    .some(claim => claim.quote === IRAS_ORDINARY_INPUT_TAX_CONDITIONS),
+    'the commercial-vehicle supplement does not apply to a private motor car');
+}
+
+// Phase 6H workstreams exercise the real reconciliation and source admission
+// with no recorded network authorization, even when local admission fails.
+{
+  const { defaultQueryTopicResolver } = await import('../../src/retrieval/queryTopicResolver.ts');
+  const { queryHasSpecificWhtTreatyScope } = await import('../../src/retrieval/irasMasKnowledge20261027b.ts');
+  const topicsFor = query => defaultQueryTopicResolver.decomposeQuery(query).topics.map(topic => topic.id);
+  const evaluation = async (query, authority, domain, population, issues, fallbackOnly = false) => {
+    const semantics = {
+      schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: [authority], contextualAuthorities: [],
+      domain, population, primarySubject: issues[0].subject,
+      concepts: issues.map(issue => ({ concept: issue.subject, role: 'PRIMARY' })),
+      requestedOperation: issues[0].operation, requiresUserSpecificFacts: true, factsExplicitlyProvided: [], confidence: 0.96,
+      issues: issues.map(issue => ({
+        ...issue, domain, population, governingAuthorities: [authority], contextualAuthorities: [],
+        evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS', confidence: 0.96
+      }))
     };
-    const validPre2023 = validateSemanticQuestionInterpretation(interpPre2023, qPre2023);
-    assert.ok(validPre2023, 'pre-2023 counterfactual interpretation must validate');
-    const understandingPre2023 = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: validPre2023 };
-    const reconciledPre2023 = reconcileQuestionUnderstanding(qPre2023, classifyQuestion(qPre2023), understandingPre2023);
-    const wsPre2023 = await buildAuthorityWorkstreams(qPre2023, reconciledPre2023.issuePlan, {
-      questionUnderstanding: understandingPre2023,
-      groundingOptions: { localOnly: true }
+    const interpretation = validateSemanticQuestionInterpretation(semantics, query);
+    assert.ok(interpretation, query);
+    const understanding = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation };
+    const { issuePlan } = reconcileQuestionUnderstanding(query, classifyQuestion(query), understanding);
+    let fetches = 0;
+    defaultSourceCache.clear();
+    globalThis.fetch = async () => {
+      fetches++;
+      throw new Error('Phase 6H tests are offline.');
+    };
+    try {
+      const result = await buildAuthorityWorkstreams(query, issuePlan, {
+        questionUnderstanding: understanding, groundingOptions: { localOnly: fallbackOnly }
+      });
+      if (!fallbackOnly) assert.equal(fetches, 0, JSON.stringify({ query, issues: result.workstreams.flatMap(s => s.issues.map(i =>
+        [i.subject, i.gaps.map(gap => gap.code), i.retrievalIntent?.topicIds])) }));
+      return result;
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  };
+
+  for (const query of [
+    'When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?',
+    'What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how can a tax treaty affect it, and what is the filing and payment deadline?'
+  ]) {
+    assert.ok(topicsFor(query).includes('iras-wht-treaty-relief'), query);
+    assert.ok(!topicsFor(query).includes('iras-double-tax-agreements'), query);
+    const res = await evaluation(query, 'IRAS', 'IRAS_INCOME_TAX', 'COMPANY', [
+      { subject: 'Withholding tax on non-resident company service fees in Singapore', operation: 'DETERMINE_TREATMENT',
+        mappedTopicIds: ['iras-withholding-tax', 'iras-withholding-tax-management-fees'] },
+      { subject: 'Effect of a tax treaty on withholding-tax applicability', operation: 'EXPLAIN_RULE',
+        mappedTopicIds: ['iras-wht-treaty-relief'] },
+      { subject: 'Withholding tax filing and payment deadline', operation: 'FILING_REQUIREMENT',
+        mappedTopicIds: ['iras-wht-filing-payment-due-date'] }
+    ]);
+    const stream = res.workstreams.find(item => item.authority === 'IRAS');
+    const [service, treaty, deadline] = stream.issues;
+    const rate = service.verifiedClaims.find(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]+will be refunded\./.test(claim.quote));
+    assert.ok(rate, JSON.stringify({ query, service: service.verifiedClaims.map(claim => claim.quote), gaps: service.gaps }));
+    assert.ok(service.verifiedClaims.some(claim => /technical support services, training, consultancy/.test(claim.quote)), query);
+    assert.ok(service.verifiedClaims.some(claim => /may be reduced if relief is available under an applicable tax treaty/.test(claim.quote)), query);
+    assert.equal(service.applicationStatus, 'UNRESOLVED');
+    assert.ok([service, treaty, deadline].every(issue => issue.evidenceStatus === 'VERIFIED'),
+      JSON.stringify([service, treaty, deadline].flatMap(issue => issue.gaps)));
+    assert.ok(treaty.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /DTA may provide for relief from double taxation/.test(claim.quote)), query);
+    assert.ok(deadline.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
+      /15 th of the second month/.test(claim.quote)), query);
+    const synthesis = await tryGenerateGroundedSynthesis({
+      query, standard: 'SFRS_I', provider, history: [], workstreams: res,
+      response: { scenarioState: { directGroups: [], missingFields: [] }, messageText: '' }
+    }, {
+      async call(rawPrompt, system) {
+        const packet = JSON.parse(rawPrompt);
+        if (!system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS')) {
+          return JSON.stringify({ verdicts: packet.claims.map(claim => ({ claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+        }
+        const passage = packet.evidencePassages.find(entry => entry.completeAdmittedPassage === rate.quote);
+        assert.ok(passage, 'issue-local verbatim 17% quote must reach the synthesis packet');
+        const serviceDta = packet.evidencePassages.find(entry => entry.issueId === passage.issueId &&
+          /This rate may be reduced if relief is available under an applicable tax treaty/.test(entry.completeAdmittedPassage));
+        const treatyDta = packet.evidencePassages.find(entry => entry.issueId === treaty.issueId &&
+          /DTA may provide for relief from double taxation/.test(entry.completeAdmittedPassage));
+        const treatyService = packet.evidencePassages.find(entry => entry.issueId === treaty.issueId &&
+          /technical support services, training, consultancy/.test(entry.completeAdmittedPassage));
+        assert.ok(serviceDta && treatyDta && treatyService, 'each issue must own its DTA and service-scope premises');
+        const citations = { issueId: passage.issueId, supportIds: [passage.id, serviceDta.id], factRefs: [] };
+        return JSON.stringify({ claims: [
+          { id: 'scoped17', kind: 'RULE', text: 'For services provided in Singapore by a non-resident company, withholding tax is imposed at the prevailing corporate income tax rate of 17% on the gross service fees, subject to relief under an applicable tax treaty.', ...citations },
+          { id: 'treaty-effect', kind: 'RULE',
+            text: 'Withholding tax applies to the covered consultancy fees attributable to work done in Singapore. A DTA may provide relief from double taxation depending on its provisions.',
+            issueId: treatyDta.issueId, supportIds: [treatyService.id, treatyDta.id], factRefs: [] },
+          { id: 'unqualified17', kind: 'RULE', text: 'The withholding tax rate is 17%.', ...citations }
+        ] });
+      }
     });
-    const irasStreamPre2023 = wsPre2023.workstreams.find(s => s.authority === 'IRAS');
-    assert.ok(!irasStreamPre2023?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'),
-      'pre-2023 dated query must NOT admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS locally');
-    assert.notEqual(irasStreamPre2023?.evidenceStatus, 'VERIFIED',
-      'pre-2023 dated query must not mark IRAS stream VERIFIED locally');
+    assert.ok(synthesis?.verification.admittedClaimIds.includes('scoped17'), query);
+    assert.ok(synthesis.verification.admittedClaimIds.includes('treaty-effect'), query);
+    assert.ok(synthesis.verification.withheldClaimIds.includes('unqualified17'), query);
+    assert.ok(!synthesis.verification.claims.some(claim => claim.withheldReason === 'CROSS_ISSUE_EVIDENCE'), query);
+  }
+
+  for (const query of [
+    'How does the DTA with Japan affect withholding tax?',
+    'What is the effect of a tax treaty on WHT for a U.S. or U.K. company?',
+    'How does a tax treaty affect withholding tax on payments to a Japanese company?',
+    'How does a tax treaty affect WHT on royalties, interest, dividends, rent or director fees?',
+    'How does a tax treaty affect WHT on the SGD 25,000 owed to our consultant?',
+    'How does a tax treaty affect withholding tax on a payment to ACME Ltd?'
+  ]) {
+    assert.equal(queryHasSpecificWhtTreatyScope(query), true, query);
+    assert.ok(topicsFor(query).includes('iras-double-tax-agreements'), query);
+  }
+
+  for (const query of [
+    'When are monthly CPF contributions due, when does enforcement action start, and what late-payment interest applies?',
+    'What are the legal due date, enforcement cut-off and interest penalty on monthly CPF contribution arrears?',
+    'For monthly CPF contribution arrears, what penalty and late-payment interest apply?'
+  ]) {
+    const topics = topicsFor(query);
+    assert.ok(topics.includes('cpf-contribution-due-dates'), query);
+    assert.ok(!topics.includes('cpf_contribution_rates'), query);
+    const res = await evaluation(query, 'CPF', 'CPF_PAYROLL', 'EMPLOYER', [
+      { subject: 'CPF contribution due date, enforcement and late-payment interest', operation: 'EXPLAIN_RULE',
+        mappedTopicIds: ['cpf-contribution-due-dates'] }
+    ]);
+    const issue = res.workstreams[0].issues[0];
+    assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify(issue.gaps));
+    assert.ok(issue.verifiedClaims.some(claim => claim.recordId === 'CPF_REVIEWED_CONTRIBUTION_ENFORCEMENT'), query);
+  }
+  for (const query of [
+    'What CPF contribution rates apply to an employee age 55?',
+    'When are CPF contributions due, and what contribution rates and age bands apply?',
+    'When are CPF contributions due, and how much do I contribute for these Ordinary Wages?'
+  ]) assert.ok(topicsFor(query).includes('cpf_contribution_rates'), query);
+
+  const masQuery = 'Our firm solely manages venture capital funds. How does the simplified VCFM regime compare with a standard LFMC, and what admission and assessment factors apply?';
+  for (const operation of ['EXPLAIN_INTERACTION', 'COMPARE', 'EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT']) {
+    const res = await evaluation(masQuery, 'MAS', 'MAS_FUNDS', 'FUND', [
+      { subject: 'VCFM and LFMC fund management licensing comparison', operation, mappedTopicIds: ['mas-vcfm', 'mas-lfmc'] }
+    ]);
+    const issue = res.workstreams[0].issues[0];
+    assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify([operation, issue.gaps]));
+    assert.equal(issue.applicationStatus, 'UNRESOLVED', operation);
+    assert.ok(issue.verifiedClaims.some(claim => claim.recordId === 'MAS_REVIEWED_VCFM_LICENSING' &&
+      claim.canonicalUrl?.startsWith('https://www.mas.gov.sg/')), operation);
+  }
+  const split = await evaluation(masQuery, 'MAS', 'MAS_FUNDS', 'COMPANY', [
+    { subject: 'Simplified VCFM regime', operation: 'EXPLAIN_RULE', mappedTopicIds: ['mas-vcfm'] },
+    { subject: 'Standard LFMC licensing', operation: 'COMPARE', mappedTopicIds: ['mas-lfmc'] },
+    { subject: 'MAS assessment factors and admission criteria', operation: 'CHECK_ELIGIBILITY', mappedTopicIds: ['mas-vcfm', 'mas-lfmc'] }
+  ]);
+  assert.equal(split.workstreams[0].issues.length, 3);
+  for (const issue of split.workstreams[0].issues) {
+    assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify([issue.subject, issue.gaps]));
+    assert.equal(issue.applicationStatus, 'UNRESOLVED', issue.subject);
+    assert.ok(issue.verifiedClaims.some(claim => claim.recordId === 'MAS_REVIEWED_VCFM_LICENSING'), issue.subject);
+  }
+  for (const query of [
+    'What is the VCFM portfolio percentage threshold for qualifying investments?',
+    'What filing checklist does the VCFM toolkit require compared with the LFMC toolkit?'
+  ]) {
+    const result = await evaluation(query, 'MAS', 'MAS_FUNDS', 'FUND', [
+      { subject: query, operation: 'COMPARE', mappedTopicIds: ['mas-vcfm'] }
+    ], true);
+    assert.ok(result.workstreams.every(stream => stream.sources.every(record => record.id !== 'MAS_REVIEWED_VCFM_LICENSING')), query);
   }
 }
 

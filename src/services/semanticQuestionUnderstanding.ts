@@ -8,7 +8,7 @@ import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion } f
 import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261027b';
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
-import { MAS_EXEMPTION_TERM, isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion } from '../retrieval/momAcraMasCoverageRules';
+import { MAS_EXEMPTION_TERM, isBoundedMasFundManagementExemptionConcept, isMasFundManagementLicensingExemptionQuestion, isMasVcfmLicensingIssue } from '../retrieval/momAcraMasCoverageRules';
 import { identifyAcraAnnualReturnCompanyFacts, isAcraAnnualReturnApplicationQuestion } from './acraAnnualReturnApplication';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
 import { executeStructuredLlmCall, type TransportAttemptDiagnostic } from './aiTransport';
@@ -691,6 +691,10 @@ function resolveIssueTopicIds(
   const contextualizeWhtTreaty = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
     independentlyRecognizedTopicIds.has('iras-wht-treaty-relief') &&
     subjectTopicIds.includes('iras-wht-treaty-relief');
+  const whtDeadlineOwnsIssue = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
+    operation === 'FILING_REQUIREMENT' &&
+    independentlyRecognizedTopicIds.has('iras-wht-filing-payment-due-date') &&
+    subjectTopicIds.includes('iras-wht-filing-payment-due-date');
   const contextualizeCpfRates = (bindRecognizedCpfDueDateTopic && !hasCpfRateOrAmountOutcome(query, subject)) || generalCpfFamily;
   const contextualizeMasLfmc = bindRecognizedMasClassExemptionTopic && issueCount === 1 &&
     independentlyRecognizedTopicIds.has('mas-lfmc') && !hasSeparateMasLfmcLicensingAsk(query);
@@ -718,7 +722,14 @@ function resolveIssueTopicIds(
     governingAuthorities.length === 1 && governingAuthorities[0] === 'IRAS' &&
     independentlyRecognizedTopicIds.has('iras-gst-zero-rating') && independentlyRecognizedTopicIds.has('iras-gst-exempt-supplies') &&
     /\bexempt\b/i.test(subject) && /\bzero[- ]rat(?:e|ed|ing)\b/i.test(subject);
+  const bindMasVcfmAssessment = domain === 'MAS_FUNDS' && ['COMPANY', 'FUND'].includes(population) &&
+    ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'DETERMINE_TREATMENT', 'EXPLAIN_INTERACTION', 'COMPARE'].includes(operation) &&
+    governingAuthorities.length === 1 && governingAuthorities[0] === 'MAS' &&
+    independentlyRecognizedTopicIds.has('mas-vcfm') &&
+    !subjectTopicIds.some(id => id === 'mas-vcfm' || id === 'mas-lfmc') &&
+    isMasVcfmLicensingIssue(query, subject);
   const boundTopicIds = [
+    ...(bindMasVcfmAssessment ? ['mas-vcfm'] : []),
     ...(bindRecognizedGstFilingTopic ? ['iras-gst-filing-deadlines'] : []),
     ...(bindRecognizedMasClassExemptionTopic ? ['mas-fund-management-exemptions'] : []),
     ...(bindMomSalaryPeriodDeadlines ? ['mom-salary-payment'] : []),
@@ -742,6 +753,7 @@ function resolveIssueTopicIds(
     !(topic.id === 'mas-fund-management-exemptions' && !bindRecognizedMasClassExemptionTopic) &&
     !(contextualizeCpfRates && topic.id === 'cpf_contribution_rates') &&
     !(contextualizeWhtTreaty && topic.id === 'iras-double-tax-agreements') &&
+    !(whtDeadlineOwnsIssue && topic.id === 'iras-withholding-tax') &&
     !(bindMomSalaryPeriodDeadlines && ['mom_overtime', 'mom-part-iv-overtime'].includes(topic.id)) &&
     !(reportingRegimeContext && ['mas-lfmc', 'mas-vcfm'].includes(topic.id)) &&
     !(contextualizeMasVcfm && topic.id === 'mas-vcfm'));

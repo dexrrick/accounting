@@ -5,10 +5,10 @@ import {
   hasSpecificIrasWhtTreatyScope,
   hasIrasMasKnowledgeContradiction,
   isGeneralIrasWhtTreatyEffectQuestion,
+  queryHasSpecificWhtTreatyScope,
   supportIrasMasKnowledgeRule
 } from './irasMasKnowledge20261027b';
 import { supportStatutoryWorkflowRule } from './statutoryWorkflows20261029';
-import { TAX_JURISDICTION_NAMES } from '../utils/taxJurisdictionNames';
 
 export type GeneralIrasRuleSupport = true | false | undefined;
 
@@ -613,57 +613,6 @@ function hasRoyaltyWithholdingRule(sourceText: string, requiresNonResident: bool
  * False means a recognized family was requested but its scope or source text
  * does not establish the general rule.
  */
-const EXCLUDED_FULL_TEXT_JURISDICTIONS = new Set([
-  'singapore',
-  'us', 'u s', 'usa', 'u s a', 'uk', 'u k', 'uae',
-  'european union', 'eurozone', 'united nations', 'outlying oceania',
-  'unknown region', 'pseudo accents', 'pseudo bidi'
-]);
-const FOREIGN_JURISDICTION_NAME_PATTERN = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:${[...TAX_JURISDICTION_NAMES]
-    .filter(name => !EXCLUDED_FULL_TEXT_JURISDICTIONS.has(name))
-    .sort((left, right) => right.length - left.length)
-    .map(name => name.split(' ').join('[^\\p{L}\\p{N}]+'))
-    .join('|')})(?![\\p{L}\\p{N}])`,
-  'iu'
-);
-const FOREIGN_JURISDICTION_ABBREVIATION_PATTERN = /(?<![\p{L}\p{N}])(?:US|U\.S\.|USA|U\.S\.A\.|UK|U\.K\.|UAE)(?![\p{L}\p{N}])/u;
-const FOREIGN_DEMONYM_PATTERN = /\b(?:japanese|australian|malaysian|chinese|indonesian|british|american|german|french|korean|indian|thai|vietnamese|swiss|dutch|taiwanese|filipino|philippine|bruneian|canadian|irish|spanish|italian|belgian|danish|swedish|norwegian|finnish|austrian|polish|portuguese|saudi|emirati|qatari|mauritian)\b/i;
-const NON_SERVICE_WHT_PAYMENT_PATTERN =
-  /\b(?:royalt(?:y|ies)|interest|dividends?|rent(?:al)?|director(?:['’]s|s['’])?\s+fees?|directors? remuneration|commission|guarantee fees?)\b/i;
-const GENERIC_COVERED_SERVICE_NOUN_PATTERN =
-  /\b(?:service(?:s)?|management|consultancy|professional|technical)\b/gi;
-const CASE_SPECIFIC_ENTITY_OR_PAYMENT_PATTERN =
-  /\b(?:my|our|this|these|that|specific|particular|individual|named|identified|actual)\s+(?:(?:Singapore|non[- ]resident|foreign|overseas)\s+)?(?:company|business|payer|recipient|payee|payment|transaction|invoice|contract|licensor|consultant|provider|vendor|supplier)\b/i;
-const CURRENCY_AMOUNT_PATTERN =
-  /(?:\b(?:S\$|SGD|USD|EUR|GBP|AUD|JPY|RMB|CNY|HKD|MYR|INR)|(?<!\w)\$)\s?\d[\d,]*(?:\.\d+)?\b/i;
-
-function queryHasSpecificWhtTreatyScope(text: string): boolean {
-  const normalizedText = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
-  if (NON_SERVICE_WHT_PAYMENT_PATTERN.test(text) ||
-      CASE_SPECIFIC_ENTITY_OR_PAYMENT_PATTERN.test(text) ||
-      CURRENCY_AMOUNT_PATTERN.test(text) ||
-      FOREIGN_JURISDICTION_NAME_PATTERN.test(normalizedText) ||
-      FOREIGN_JURISDICTION_ABBREVIATION_PATTERN.test(text) ||
-      FOREIGN_DEMONYM_PATTERN.test(text)) {
-    return true;
-  }
-  const clauses = text
-    .split(/[.!?;\r\n]+|,\s*(?:and\s+)?(?=(?:how|when|what|which|where|whether|does|do|can|could|will|would|including)\b)/i)
-    .map(clause => clause.trim())
-    .filter(Boolean);
-  if (clauses.length === 0) return hasSpecificIrasWhtTreatyScope(text);
-  return clauses.some(clause => {
-    const isTreatyClause = /\b(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)\b/i.test(clause);
-    if (isTreatyClause) return hasSpecificIrasWhtTreatyScope(clause);
-    const clauseWithoutGenericServiceNouns = clause
-      .replace(GENERIC_COVERED_SERVICE_NOUN_PATTERN, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return hasSpecificIrasWhtTreatyScope(clauseWithoutGenericServiceNouns);
-  });
-}
-
 export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput): GeneralIrasRuleSupport {
   const concepts = input.concepts || [];
   const singleConcept = concepts.length === 1 ? concepts[0] : undefined;

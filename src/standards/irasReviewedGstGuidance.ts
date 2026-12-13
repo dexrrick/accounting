@@ -1,6 +1,19 @@
 import type { AuthoritativeSourceRecord } from './unifiedSourceModel';
 
 const motorTopics = ['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'];
+// The numbered conditions below omit the expandable examples between list items.
+export const IRAS_ORDINARY_INPUT_TAX_CONDITIONS = [
+  'You can claim input tax incurred on your purchases only if all the following conditions are met:',
+  '1. You are GST-registered;',
+  '2. The goods or services are supplied to you or imported by you;',
+  '3. The goods or services are used or will be used for the purpose of your business;',
+  '4. Local purchases are supported by valid tax invoices addressed to you, or simplified tax invoices, at the time of claiming of the input tax;',
+  "5. Imports are supported by import permits that show that you are the importer of the goods and other supporting documents such as the supplier's invoices and relevant transport documents;",
+  '6. The input tax is directly attributable to taxable supplies (i.e. standard-rated supplies and zero-rated supplies), or out-of-scope supplies (e.g. third country sale of goods), that would be taxable supplies if made in Singapore;',
+  '7. The input tax claims are not disallowed under Regulations 26 and 27 of the GST (General) Regulations; and',
+  '8. You have taken reasonable steps to ascertain and concluded that the goods or services were not part of a Missing Trader Fraud arrangement and the conclusion is one that a reasonable person would have made.'
+].join('\n\n');
+
 const officialGuidance = {
   authority: 'IRAS', authorityName: 'Inland Revenue Authority of Singapore',
   sourceAuthority: 'IRAS', sourcePublisher: 'Inland Revenue Authority of Singapore',
@@ -35,7 +48,8 @@ export const IRAS_REVIEWED_GST_GUIDANCE: readonly AuthoritativeSourceRecord[] = 
       "In instances where both conditions (1) and (2) are met, the connected person will not be able to claim input tax on the motor car expenses recharged by you. Where the connected person is GST- registered, the input tax claims are disallowed under Regulation 27 of the GST (General) Regulations.",
       "Other motor vehicles",
       "Yes, input tax claims are allowed on motor vehicles (e.g. lorry, van, motorcycle) that do not fall under the definition of a 'motor car'*, if the conditions for claiming input tax are met.",
-      "*Constructed or adapted for the carriage of not more than seven passengers excluding the driver, and the weight of which unladen does not exceed 3,000 kilograms."
+      "*Constructed or adapted for the carriage of not more than seven passengers excluding the driver, and the weight of which unladen does not exceed 3,000 kilograms.",
+      IRAS_ORDINARY_INPUT_TAX_CONDITIONS
     ].join('\n\n'),
     officialSourceUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax',
     canonicalSourceUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax',

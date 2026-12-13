@@ -178,6 +178,10 @@ const BOUNDED_COVERAGE_RULE_PROFILES: Readonly<Record<string, BoundedCoverageRul
     authority: 'ACRA', domain: 'ACRA_CORP',
     officialUrls: ['https://www.acra.gov.sg/manage/companies/legal-requirements-common-offences/preparing-financial-statements/audit-exemptions/']
   },
+  'MAS:mas-lfmc': {
+    authority: 'MAS', domain: 'MAS_FUNDS',
+    officialUrls: ['https://www.mas.gov.sg/regulation/capital-markets/apply-for-licensing-or-registration-of-capital-market-entities/fund-management-licensing']
+  },
   'MAS:mas-vcfm': {
     authority: 'MAS', domain: 'MAS_FUNDS',
     officialUrls: ['https://www.mas.gov.sg/regulation/capital-markets/apply-for-licensing-or-registration-of-capital-market-entities/fund-management-licensing']
