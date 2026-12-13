@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
-import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
+import { processAccountingQuery, renderStructuredOfflineResponse } from '../../src/services/geminiService.ts';
 import { updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
 import { ACCOUNTING_REQUEST_DEADLINE_MS } from '../../src/services/requestDeadline.ts';
 import { validateJournalGroups } from '../../src/verification/journalIntegrity.ts';
@@ -160,6 +161,8 @@ function assertBalancedGroup(group, label) {
     assert.equal(g4.lines[1].accountCode, '1010');
     assert.equal(g4.lines[1].accountName, 'Cash at Bank');
     assert.equal(g4.lines[1].credit, 3500);
+    assert.match(g4.lines[1].lineExplanation || '', /\bGIRO\b/);
+    assert.match(r4.messageText, /\bGIRO\b/);
 
     // Contamination guard: incomplete "from the cash till" scenario followed by standalone rent without "Separately,"
     const incompleteCashTill = await processAccountingQuery(
@@ -226,6 +229,8 @@ function assertBalancedGroup(group, label) {
     assert.equal(r2.scenarioState.directGroups[1].eventDate, '18/08/2026');
     assert.equal(r2.scenarioState.directGroups[1].lines.find(l => l.accountCode === '2010')?.debit, 5000);
     assert.equal(r2.scenarioState.directGroups[1].lines.find(l => l.accountCode === '1010')?.credit, 5000);
+    assert.match(r2.scenarioState.directGroups[1].lines.find(l => l.accountCode === '1010')?.lineExplanation || '', /\bPayNow\b/);
+    assert.match(r2.messageText, /\bPayNow\b/);
     assert.equal(r2.scenarioState.keyParameters?.find(p => p.label === 'Remaining Trade Payables')?.value, 'SGD 8,080');
     committedScenario = updateCommittedJournalScenario(committedScenario, r2.scenarioState, 'SFRS_I');
     currentScenario = committedScenario;
@@ -256,7 +261,10 @@ function assertBalancedGroup(group, label) {
     assert.equal(r4.scenarioState.directGroups[0].lines[0].accountName, 'Utilities Expense');
     assert.equal(r4.scenarioState.directGroups[0].lines[0].debit, 1800);
     assert.equal(r4.scenarioState.directGroups[0].lines[1].accountCode, '1010');
+    assert.equal(r4.scenarioState.directGroups[0].lines[1].accountName, 'Cash at Bank');
     assert.equal(r4.scenarioState.directGroups[0].lines[1].credit, 1800);
+    assert.match(r4.scenarioState.directGroups[0].lines[1].lineExplanation || '', /\bcheque\b/i);
+    assert.match(r4.messageText, /\bcheque\b/i);
   });
 }
 
@@ -798,8 +806,241 @@ function assertBalancedGroup(group, label) {
       assert.equal(g4.lines[1].accountCode, '1010');
       assert.equal(g4.lines[1].accountName, 'Cash at Bank');
       assert.equal(g4.lines[1].credit, 3500);
+      assert.match(g4.lines[1].lineExplanation || '', /\bGIRO\b/);
+      assert.match(r4.messageText, /\bGIRO\b/);
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Phase 6D: Journal-selected declarative GST purchases drop spurious
+//    IRAS_GST statutory fallback while mixed 6g queries retain IRAS handling
+// ---------------------------------------------------------------------------
+{
+  const geminiJsonOrSse = (url, payload) => {
+    const body = {
+      candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+      usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 15 }
+    };
+    if (url.includes(':streamGenerateContent')) {
+      return new Response(`data: ${JSON.stringify(body)}\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' }
+      });
+    }
+    return Response.json(body);
+  };
+
+  const makeMixedJournalAndGstPayload = (subject) => ({
+    schemaVersion: 2,
+    jurisdiction: ['Singapore'],
+    authorityCandidates: ['ACCOUNTING_STANDARDS', 'IRAS'],
+    contextualAuthorities: ['IRAS'],
+    domain: 'MULTI',
+    population: 'COMPANY',
+    primarySubject: subject,
+    concepts: [
+      { concept: subject, role: 'PRIMARY' },
+      { concept: 'input GST recoverability', role: 'PRIMARY' }
+    ],
+    requestedOperation: 'PREPARE_JOURNAL',
+    factsExplicitlyProvided: [],
+    confidence: 0.96,
+    issues: [
+      {
+        subject,
+        population: 'COMPANY',
+        domain: 'ACCOUNTING',
+        governingAuthorities: ['ACCOUNTING_STANDARDS'],
+        contextualAuthorities: ['IRAS'],
+        operation: 'PREPARE_JOURNAL',
+        mappedTopicIds: [],
+        evidenceRequirement: 'CASE_FACTS',
+        confidence: 0.96
+      },
+      {
+        subject: 'Input GST claimability on purchase',
+        population: 'COMPANY',
+        domain: 'IRAS_GST',
+        governingAuthorities: ['IRAS'],
+        contextualAuthorities: [],
+        operation: 'DETERMINE_TREATMENT',
+        mappedTopicIds: ['iras-gst-input-tax'],
+        evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+        confidence: 0.94
+      }
+    ]
+  });
+
+  const journalOnlyCases = [
+    {
+      label: '6a-1 live-style Gemini mock',
+      query: 'On 15/11/2026, a GST-registered company bought office furniture for S$5,000 (exclusive of recoverable 9% GST) on 30-day credit.',
+      asset: 5000,
+      gst: 450,
+      payable: 5450
+    },
+    {
+      label: 'unseen machinery credit purchase sibling',
+      query: 'On 03/08/2026, a GST-registered company purchased warehouse machinery for S$12,000 excluding recoverable 9% GST on 60-day credit.',
+      asset: 12000,
+      gst: 1080,
+      payable: 13080
+    }
+  ];
+
+  for (const testCase of journalOnlyCases) {
+    await withMockedFetch(async (url, init) => {
+      const req = JSON.parse(init?.body || '{}');
+      const prompt = req.contents?.at(-1)?.parts?.map(p => p.text || '').join('\n') || '';
+      if (prompt.includes('Interpret this question:')) {
+        return geminiJsonOrSse(url, makeMixedJournalAndGstPayload(testCase.label));
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      const res = await processAccountingQuery(
+        testCase.query,
+        null,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        [{ id: 'q', sender: 'user', text: testCase.query }],
+        { journal: true, statutory: false }
+      );
+      assert.equal(res.displayFullAnswer, true, `${testCase.label}: displayFullAnswer must be true`);
+      assert.notEqual(res.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK', `${testCase.label}: must not fall back to statutory failure`);
+      assert.doesNotMatch(res.messageText, /Statutory evidence unresolved/i, `${testCase.label}: no statutory unresolved fallback`);
+      assert.equal(res.scenarioState.isComplete, true, `${testCase.label}: scenario must complete`);
+      assert.equal(res.scenarioState.directGroups.length, 1, `${testCase.label}: 1 group`);
+      assert.equal(res.scenarioState.committedDirectGroups?.length ?? 0, 0, `${testCase.label}: 0 committed groups before commit`);
+      assert.equal(res.scenarioState.projectedGroups?.length ?? 0, 0, `${testCase.label}: 0 projected groups`);
+      const grp = res.scenarioState.directGroups[0];
+      assertBalancedGroup(grp, testCase.label);
+      assert.equal(grp.lines.find(l => l.accountCode === '1500')?.debit, testCase.asset);
+      assert.equal(grp.lines.find(l => l.accountCode === '1190')?.debit, testCase.gst);
+      assert.equal(grp.lines.find(l => l.accountCode === '2010')?.credit, testCase.payable);
+    });
+  }
+
+  // Mixed query control (6g): must still invoke statutory handling rather than stripping IRAS_GST
+  const mixedVanQuery = 'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.';
+  let mixedGroundedContext;
+  let mixedWorkstreams;
+  await withMockedFetch(async (url, init) => {
+    const req = JSON.parse(init?.body || '{}');
+    const prompt = req.contents?.at(-1)?.parts?.map(p => p.text || '').join('\n') || '';
+    if (prompt.includes('Interpret this question:')) {
+      return geminiJsonOrSse(url, makeMixedJournalAndGstPayload('Commercial delivery van purchase and input GST claimability'));
+    }
+    return emptyGeminiResponse();
+  }, async () => {
+    const mixedRes = await processAccountingQuery(
+      mixedVanQuery,
+      null,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      [{ id: 'mix-1', sender: 'user', text: mixedVanQuery }],
+      { journal: true, statutory: true },
+      {
+        onGroundedContext: ctx => { mixedGroundedContext = ctx; },
+        onAuthorityWorkstreams: ws => { mixedWorkstreams = ws; }
+      }
+    );
+    assert.ok(mixedGroundedContext || mixedWorkstreams, '6g mixed query must invoke IRAS statutory handling');
+    assert.equal(mixedRes.scenarioState.directGroups.length, 1, '6g mixed query preserves van journal');
+    assertBalancedGroup(mixedRes.scenarioState.directGroups[0], '6g-mixed-statutory');
+  });
+  // Reg 27 negative control under { journal: true, statutory: false } + mocked Gemini provider:
+  // ambiguous private motor car query must STILL fail closed on Reg 27 and never emit a 1190 debit.
+  const ambiguousCarQuery = 'On 15/10/2026, a GST-registered company purchased a private motor car for SGD 120,000 (exclusive of 9% GST) paid by bank transfer.';
+  for (const mockKind of ['empty', 'mixed']) {
+    await withMockedFetch(async (url, init) => {
+      if (mockKind === 'mixed') {
+        const req = JSON.parse(init?.body || '{}');
+        const prompt = req.contents?.at(-1)?.parts?.map(p => p.text || '').join('\n') || '';
+        if (prompt.includes('Interpret this question:')) {
+          return geminiJsonOrSse(url, makeMixedJournalAndGstPayload('Private motor car purchase'));
+        }
+      }
+      return emptyGeminiResponse();
+    }, async () => {
+      const carRes = await processAccountingQuery(
+        ambiguousCarQuery,
+        null,
+        'SFRS_I',
+        geminiProvider,
+        'gemini-3.5-flash-lite',
+        [{ id: `car-reg27-${mockKind}`, sender: 'user', text: ambiguousCarQuery }],
+        { journal: true, statutory: false }
+      );
+      assert.equal(carRes.scenarioState.isComplete, false, `ambiguous private motor car (${mockKind}) must fail closed under journal-only preference`);
+      assert.deepEqual(carRes.scenarioState.directGroups || [], [], `ambiguous private motor car (${mockKind}) must emit no journal groups`);
+      assert.equal(
+        (carRes.scenarioState.directGroups || []).some(g => g.lines.some(l => l.accountCode === '1190' && l.debit > 0)),
+        false,
+        `Reg 27 negative control (${mockKind}) must never emit a 1190 debit`
+      );
+      const gstClarification = (carRes.clarifications || carRes.scenarioState.missingFields || []).find(f => f.fieldKey === 'gstRecoverability');
+      assert.ok(gstClarification, `must preserve gstRecoverability clarification (${mockKind})`);
+      assert.match(gstClarification.prompt, /Reg\s*27|Regulation\s*27/i, `clarification prompt must reference Reg 27 (${mockKind})`);
+      assert.doesNotMatch(carRes.messageText, /\b1190\b|GST Input Tax Receivable/i, `must not emit 1190 debit text (${mockKind})`);
+    });
+  }
+
+  // Explicit S-plate passenger car under { journal: true, statutory: false } does NOT take pureBookkeepingJournalScope
+  // (it routes through the statutory evidence gate rather than stripping statutory safeguards) and never emits 1190
+  const sPlateCarQuery = 'On 15/10/2026, a GST-registered company purchased an S-plate private passenger car for use by the company for SGD 120,000 paid by bank transfer.';
+  await withMockedFetch(async () => emptyGeminiResponse(), async () => {
+    const sPlateRes = await processAccountingQuery(
+      sPlateCarQuery,
+      null,
+      'SFRS_I',
+      geminiProvider,
+      'gemini-3.5-flash-lite',
+      [{ id: 'splate-1', sender: 'user', text: sPlateCarQuery }],
+      { journal: true, statutory: false }
+    );
+    assert.equal(sPlateRes.scenarioState.scenarioType, 'CAR_PURCHASE_STATUTORY');
+    assert.equal(sPlateRes.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK', 'CAR_PURCHASE_STATUTORY (HYBRID) must not take pureBookkeepingJournalScope shortcut');
+    assert.equal(sPlateRes.scenarioState.directGroups.length, 1);
+    assertBalancedGroup(sPlateRes.scenarioState.directGroups[0], 'splate-car');
+    assert.equal(sPlateRes.scenarioState.directGroups[0].lines.find(l => l.accountCode === '1700')?.debit, 120000);
+    assert.equal(
+      (sPlateRes.scenarioState.directGroups || []).some(g => g.lines.some(l => l.accountCode === '1190' && l.debit > 0)),
+      false,
+      'S-plate car must never emit a 1190 debit'
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 8. GENERAL_EXPENSE payment instrument check distinguishes Cash at Bank vs Cash on Hand
+// ---------------------------------------------------------------------------
+{
+  const baseExpenseScenario = {
+    scenarioType: 'GENERAL_EXPENSE',
+    rawQuery: 'We paid monthly office rent of S$3,500 by GIRO.',
+    transactionTitle: 'Office Rent Payment',
+    functionalCurrency: 'SGD',
+    transactionCurrency: 'SGD',
+    amount: 3500,
+    expenseAccountName: 'Rent Expense',
+    isComplete: true,
+    missingFields: []
+  };
+
+  const bankScenario = { ...baseExpenseScenario, paymentMethodAccountName: 'Cash at Bank' };
+  const bankCalc = calculateDoubleEntries(bankScenario, 'SFRS_I');
+  assert.match(bankCalc.groups[0].lines[1].lineExplanation || '', /\bGIRO\b/, 'calculateDoubleEntries must surface GIRO for Cash at Bank');
+  const bankRendered = renderStructuredOfflineResponse(bankScenario, 'SFRS_I');
+  assert.match(bankRendered.messageText, /\bGIRO\b/, 'renderStructuredOfflineResponse must surface GIRO for Cash at Bank');
+
+  const cashOnHandScenario = { ...baseExpenseScenario, paymentMethodAccountName: 'Cash on Hand' };
+  const cashCalc = calculateDoubleEntries(cashOnHandScenario, 'SFRS_I');
+  assert.doesNotMatch(cashCalc.groups[0].lines[1].lineExplanation || '', /\bGIRO\b/, 'calculateDoubleEntries must NOT surface GIRO for Cash on Hand');
+  const cashRendered = renderStructuredOfflineResponse(cashOnHandScenario, 'SFRS_I');
+  assert.doesNotMatch(cashRendered.messageText, /\bGIRO\b/, 'renderStructuredOfflineResponse must NOT surface GIRO for Cash on Hand');
 }
 
 console.log('PASS | Phase 6A bookkeeping lifecycle, Reg 27, multi-turn boundary, and timeout survival passed');

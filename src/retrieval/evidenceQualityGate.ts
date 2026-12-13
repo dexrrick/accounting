@@ -731,6 +731,7 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
         ? [
           supportGeneralIrasRuleConcept({
             sourceText: record.sourceText,
+            query: input.query,
             domainId: topic.domainId,
             topicIds: scopedTopicIds,
             subject: input.scopedSubject,
@@ -740,6 +741,7 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
             .filter(concept => concept.topicIds.length === 0 || concept.topicIds.some(id => scopedTopicIds.includes(id)))
             .map(concept => supportGeneralIrasRuleConcept({
               sourceText: record.sourceText,
+              query: input.query,
               domainId: topic.domainId,
               topicIds: scopedTopicIds,
               subject: input.scopedSubject!,
@@ -799,6 +801,7 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
     const inScopeConceptTopicIds = concept.topicIds.filter(topicId => requestedConceptTopicIds.has(topicId));
     const scopedResults = associatedTopics.map(topic => supportGeneralIrasRuleConcept({
       sourceText,
+      query: input.query,
       domainId: topic.domainId,
       topicIds: [...new Set([topic.id, ...scopedMappedTopicIds(topic), ...inScopeConceptTopicIds])],
       subject: input.scopedSubject?.trim() || concept.label,

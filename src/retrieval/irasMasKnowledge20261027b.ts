@@ -331,7 +331,7 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
       /\b(?:waiv\w*|nil|revenue|profit|loss|threshold|eligib\w*|qualif\w*|condition\w*|exempt\w*)\b/i.test(text)) {
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B[2];
   }
-  const isWhtQuestion = /\b(?:wht|withholding tax)\b/i.test(text);
+  const isWhtQuestion = /\b(?:wht|withholding[ -]tax)\b/i.test(text);
   const isGeneralWhtTreatyEffectQuestion = isGeneralIrasWhtTreatyEffectQuestion(text);
   if (input.authority === 'IRAS' &&
       ['iras-withholding-tax', 'iras-wht-treaty-relief'].includes(input.topicId) &&
@@ -343,10 +343,14 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
       && /\b(?:non[- ]resident|overseas|foreign|Singapore|performed|rendered|where|rate|work)\b/i.test(text)) {
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B[3];
   }
-  if (input.authority === 'IRAS' && ['iras-withholding-tax', 'iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date', 'iras-wht-treaty-relief'].includes(input.topicId)
-      && isWhtQuestion && ( /\b(?:due date|deadline|when to file|date of payment|second month|file by|payment date)\b/i.test(text)
-        || (/\b(?:treaty|DTA|ARI|zero[- ]rate|exempt(?:ed|ion)?)\b/i.test(text)
-          && /\b(?:fil\w*|submit\w*|return|lodge\w*|obligation|required)\b/i.test(text)))) {
+  const asksTreatyZeroFilingDuty = /\b(?:treaty|DTA|ARI|zero[- ]rate|exempt(?:ed|ion)?)\b/i.test(text) &&
+    /\b(?:fil\w*|submit\w*|return|lodge\w*|obligation|required)\b/i.test(text) &&
+    !/\b(?:how\s+does\s+a\s+(?:tax\s+)?treaty|treaty\s+relief|dta\s+relief)\b/i.test(text);
+  if (input.authority === 'IRAS' && isWhtQuestion && (
+      (['iras-withholding-tax', 'iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(input.topicId) &&
+        (/\b(?:due date|deadline|when to file|date of payment|second month|file by|payment date)\b/i.test(text) ||
+         asksTreatyZeroFilingDuty)) ||
+      (input.topicId === 'iras-wht-treaty-relief' && asksTreatyZeroFilingDuty))) {
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B[4];
   }
   if (input.authority === 'MAS' && input.topicId === 'mas-regulatory-reporting'
@@ -553,8 +557,10 @@ export function isIrasWhtCompanyRatePassage(quote: string, officialUrl?: string)
 
 export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
   return text.split(/(?<=[.!?])\s+|[;\n]/).some(statement => /\b17\s*(?:%|percent|per cent)/i.test(statement) &&
-    (!/\bnon[- ]resident compan(?:y|ies)\b/i.test(statement) || !/\b(?:services?|fees?)\b/i.test(statement) ||
-      !/\b(?:work done in|performed in|rendered in|attributable to\b[^.!?]{0,40})\s+Singapore\b/i.test(statement)));
+    (!/\bnon[- ]resident compan(?:y|ies)\b/i.test(statement) || !/\b(?:services?|fees?|work)\b/i.test(statement) ||
+      !(/\b(?:(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered|services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b/i.test(statement) &&
+        !/\battributable\s+to\b[^.!?]{0,40}\b(?:outside|not\s+in)\s+Singapore\b/i.test(statement) &&
+        !/\bnot\s+(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)\s+in\s+Singapore\b/i.test(statement))));
 }
 
 function sourceFor(rule: Rule, source: AuthorityPresentedSource, issueId: string): boolean {

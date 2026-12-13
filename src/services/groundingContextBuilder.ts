@@ -1947,6 +1947,13 @@ export async function resolveMappedOfficialSourceFallback(
   let mappedStageAttempted = false;
   let sitemapStageAttempted = false;
   let onlineSearchStageAttempted = false;
+  let discoveryPageFetches = 0;
+  const discoveryPageCap = (): number => (records.length > 0 || options.localEvidenceAdequate ? 6 : 8);
+  const discoveryCapReached = (): boolean => discoveryPageFetches >= discoveryPageCap();
+  const isCachedDiscoveryTarget = (candidateUrl: string, mode?: 'text' | 'document'): boolean =>
+    successfulPageFetches.has(candidateUrl) || (mode
+      ? pageRequests.has(`${mode}:${candidateUrl}`)
+      : (pageRequests.has(`text:${candidateUrl}`) || pageRequests.has(`document:${candidateUrl}`)));
 
   const tryFetch = async (
     topic: MappedCoverageTopic,
@@ -2037,7 +2044,21 @@ export async function resolveMappedOfficialSourceFallback(
       const lfmcToolkitUrl = 'https://www.mas.gov.sg/-/media/mas-media-library/regulation/guidance/cmi/compliance-toolkits-for-fund-management-companies/sfa-compliance-toolkit-lfmcs29-may-2026-clean.pdf';
       const knowledgePdf = STATUTORY_KNOWLEDGE_POINTERS_20261027B.find(item => item.authority === topic.authorities[0]
         && item.topicIds.includes(topic.id) && item.url === candidateUrl && item.documentKind === 'PDF');
-      if ((topic.id === 'mas-regulatory-reporting' && [MAS_VCFM_TOOLKIT_URL, lfmcToolkitUrl].includes(candidateUrl)) || knowledgePdf) {
+      const isPdfBranch = (topic.id === 'mas-regulatory-reporting' && [MAS_VCFM_TOOLKIT_URL, lfmcToolkitUrl].includes(candidateUrl)) || Boolean(knowledgePdf);
+      const isExemptBranch = Boolean(expansionOwned && IRAS_GST_BASICS_EXEMPT_RULE &&
+        IRAS_GST_BASICS_EXEMPT_RULE.topicIds.includes(topic.id) &&
+        topic.authorities.includes('IRAS') && candidateUrl === IRAS_GST_BASICS_EXEMPT_RULE.officialUrl);
+      const isNativeCardBranch = Boolean(expansionOwned && (nativeWorkflow || (topic.id === 'cpf-employee-coverage' &&
+        candidateUrl === 'https://www.cpf.gov.sg/employer/employer-obligations/who-should-receive-cpf-contributions') ||
+        (topic.id === 'cpf-contribution-computation' && candidateUrl === 'https://www.cpf.gov.sg/employer/employer-obligations/how-much-cpf-contributions-to-pay') ||
+        (topic.id === 'cpf-adjustments-refunds' && candidateUrl === 'https://www.cpf.gov.sg/employer/compliance-and-rectifications/applying-for-refund-of-cpf-contributions')));
+      const fetchMode: 'text' | 'document' = (isPdfBranch || isExemptBranch || isNativeCardBranch) ? 'document' : 'text';
+      const isDiscoveryStage = !pointer && (discoveryStage === 'SITEMAP_DISCOVERY' || discoveryStage === 'OFFICIAL_DOMAIN_SEARCH');
+      if (isDiscoveryStage && !isCachedDiscoveryTarget(candidateUrl, fetchMode)) {
+        if (discoveryCapReached()) return undefined;
+        discoveryPageFetches++;
+      }
+      if (isPdfBranch) {
         const isLfmc = candidateUrl === lfmcToolkitUrl;
         const document = await fetchPage(candidateUrl, 'document');
         throwIfRequestAborted(options.signal);
@@ -2632,6 +2653,7 @@ export async function resolveMappedOfficialSourceFallback(
 
   const discoverSitemapForTopic = async (topic: MappedCoverageTopic, isAuthorityQuery: boolean): Promise<void> => {
     throwIfRequestAborted(options.signal);
+    if (discoveryCapReached()) return;
     const work = topicWork.find(item => item.topic.id === topic.id);
     // Discovered pages have no reviewed period-specific validity metadata.
     if (work?.historicalStatutoryQuery) return;
@@ -2705,7 +2727,7 @@ export async function resolveMappedOfficialSourceFallback(
     const queuedUrls = new Set(candidateQueue.map(candidate => candidate.url));
     let linkedCandidateFetches = 0;
     let candidateFetches = 0;
-    while (candidateQueue.length > 0 && candidateFetches < 12) {
+    while (candidateQueue.length > 0 && candidateFetches < 6) {
       const candidate = candidateQueue.shift()!;
       const candidateUrl = candidate.url;
       let host = '';
@@ -2715,6 +2737,7 @@ export async function resolveMappedOfficialSourceFallback(
         attempts.push({ topicId: topic.id, fetchStatus: 'UNAUTHORIZED_DOMAIN_ACCESS', titleMatched: false, contentMatched: false, error: 'Discovery candidate was not from the restricted official-domain set.' });
         continue;
       }
+      if (!isCachedDiscoveryTarget(candidateUrl) && discoveryCapReached()) break;
       candidateFetches++;
       const candidateRecord = await tryFetch(topic, candidateUrl, undefined, 'SITEMAP_DISCOVERY', candidate.title, candidate.discoverySourceUrl || undefined);
       // Stop as soon as this independently fetched page satisfies the routed
@@ -2724,11 +2747,11 @@ export async function resolveMappedOfficialSourceFallback(
       // This is one bounded parent-to-leaf expansion. A fetched child that
       // supplies adequate topical evidence ends this route without crawling
       // that leaf's own related-content links.
-      const children = candidate.depth >= 1 || linkedCandidateFetches >= 8
+      const children = candidate.depth >= 1 || linkedCandidateFetches >= 4 || discoveryCapReached()
         ? []
         : sitemapLinkedCandidates.get(`${topic.id}|${candidateUrl}`) || [];
       for (const child of children) {
-        if (linkedCandidateFetches >= 8 || queuedUrls.has(child.url)) continue;
+        if (linkedCandidateFetches >= 4 || queuedUrls.has(child.url)) continue;
         queuedUrls.add(child.url);
         candidateQueue.unshift({ ...child, depth: candidate.depth + 1 });
         linkedCandidateFetches++;
@@ -2833,6 +2856,7 @@ export async function resolveMappedOfficialSourceFallback(
 
   const discoverOnlineForTopic = async (topic: MappedCoverageTopic, isAuthorityQuery: boolean): Promise<void> => {
     throwIfRequestAborted(options.signal);
+    if (discoveryCapReached()) return;
     const work = topicWork.find(item => item.topic.id === topic.id);
     if (work?.historicalStatutoryQuery || topicCovered(topic)) return;
     const approvedHosts = discoveryHostsForTopic(topic);
@@ -2915,6 +2939,7 @@ export async function resolveMappedOfficialSourceFallback(
           error: 'Online search candidate was not an HTTPS URL on an approved authority hostname.' });
         continue;
       }
+      if (!isCachedDiscoveryTarget(candidateUrl) && discoveryCapReached()) break;
       const candidateRecord = await tryFetch(topic, candidateUrl, undefined, 'OFFICIAL_DOMAIN_SEARCH', officialDomainSearchAdapter.getCandidateTitle?.(candidateUrl));
       const candidateAttempt = attempts[attempts.length - 1];
       if (candidateAttempt?.candidateUrl === candidateUrl && candidateAttempt.discoveryStage === 'OFFICIAL_DOMAIN_SEARCH') {

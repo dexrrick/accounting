@@ -17,7 +17,7 @@ import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingSc
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { extractExplicitTransactionDate, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
+import { extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
@@ -3639,6 +3639,8 @@ async function parseAccountingQueryCore(
       });
     }
     if (cashPaid > 0) {
+      const ppeInstrument = extractStatedPaymentInstrument(query);
+      const ppeViaPhrase = ppeInstrument ? (ppeInstrument === 'cheque' ? 'by cheque' : `via ${ppeInstrument}`) : 'via bank transfer';
       acqLines.push({
         id: 'l3-bank',
         accountCode: '1010',
@@ -3646,7 +3648,7 @@ async function parseAccountingQueryCore(
         category: 'ASSET',
         debit: 0,
         credit: cashPaid,
-        lineExplanation: `Cash disbursement via bank transfer on ${eventDate}.`
+        lineExplanation: `Cash disbursement ${ppeViaPhrase} on ${eventDate}.`
       });
     }
     if (grossLoanPayable > 0) {
@@ -4309,6 +4311,12 @@ async function parseAccountingQueryCore(
       });
     }
     if (effectiveImmediateCash > 0) {
+      const upfrontInstrument = upfrontPaymentAccount.code === '1010'
+        ? extractStatedPaymentInstrument(upfrontPaymentScope || query)
+        : undefined;
+      const upfrontBankPhrase = upfrontInstrument
+        ? (upfrontInstrument === 'cheque' ? 'by cheque' : `via ${upfrontInstrument}`)
+        : 'via bank transfer';
       lines.push({
         id: upfrontPaymentAccount.code === '1000' ? 'l-cash-pay' : 'l-bank-pay',
         accountCode: upfrontPaymentAccount.code,
@@ -4318,7 +4326,7 @@ async function parseAccountingQueryCore(
         credit: effectiveImmediateCash,
         lineExplanation: upfrontPaymentAccount.code === '1000'
           ? (normalizedCreditBalance > 0 ? 'Immediate partial cash settlement.' : 'Full immediate settlement paid in cash.')
-          : (normalizedCreditBalance > 0 ? 'Immediate partial settlement paid via bank transfer.' : 'Full immediate settlement paid via bank transfer.')
+          : (normalizedCreditBalance > 0 ? `Immediate partial settlement paid ${upfrontBankPhrase}.` : `Full immediate settlement paid ${upfrontBankPhrase}.`)
       });
     }
     if (normalizedCreditBalance > 0) {
@@ -4396,12 +4404,16 @@ async function parseAccountingQueryCore(
       settlementCents: number;
       remainingAfterCents: number;
       paymentAccount?: { code: '1000' | '1010'; name: 'Cash on Hand' | 'Cash at Bank' };
+      paymentInstrument?: string;
     }): JournalEntryGroup => {
       const settlementAmt = opts.settlementCents / 100;
       const isPartialResult = opts.remainingAfterCents > 0;
       const paymentAccount = opts.paymentAccount ?? { code: '1010', name: 'Cash at Bank' };
       const isCashOnHand = paymentAccount.code === '1000';
-      const paymentPhrase = isCashOnHand ? 'in cash' : 'via bank transfer';
+      const bankPhrase = opts.paymentInstrument
+        ? (opts.paymentInstrument === 'cheque' ? 'by cheque' : `via ${opts.paymentInstrument}`)
+        : 'via bank transfer';
+      const paymentPhrase = isCashOnHand ? 'in cash' : bankPhrase;
       const settleLines: JournalLine[] = [
         {
           id: opts.payableLineId,
@@ -4426,8 +4438,8 @@ async function parseAccountingQueryCore(
                 ? `Cash disbursement of ${formatMoney(settlementAmt)} as partial settlement of vendor invoice.`
                 : 'Cash disbursement to settle remaining vendor invoice balance.')
             : (isPartialResult
-                ? `Disbursement of ${formatMoney(settlementAmt)} via bank transfer as partial settlement of vendor invoice.`
-                : 'Disbursement of funds via bank transfer to settle remaining vendor invoice balance.')
+                ? `Disbursement of ${formatMoney(settlementAmt)} ${bankPhrase} as partial settlement of vendor invoice.`
+                : `Disbursement of funds ${bankPhrase} to settle remaining vendor invoice balance.`)
         }
       ];
       const settleDrCents = settleLines.reduce((s, l) => s + toCents(l.debit), 0);
@@ -4466,6 +4478,9 @@ async function parseAccountingQueryCore(
           existingPaymentLine?.accountCode === '1000'
             ? { code: '1000', name: 'Cash on Hand' }
             : { code: '1010', name: 'Cash at Bank' };
+        const preservedInstrument = preservedPaymentAccount.code === '1010'
+          ? extractStatedPaymentInstrument(`${existingPaymentLine?.lineExplanation || ''} ${existingGrp.summary || ''}`)
+          : undefined;
         const defaultPayableId = idx === 0 ? 'l-settle-payable' : `l-settle-payable-${idx + 1}`;
         const defaultBankId = idx === 0
           ? (preservedPaymentAccount.code === '1000' ? 'l-settle-cash' : 'l-settle-bank')
@@ -4480,7 +4495,8 @@ async function parseAccountingQueryCore(
             eventDate: existingGrp.eventDate,
             settlementCents: historicalSettlementCents,
             remainingAfterCents: runningRemainingCents,
-            paymentAccount: preservedPaymentAccount
+            paymentAccount: preservedPaymentAccount,
+            paymentInstrument: preservedInstrument
           })
         );
       });
@@ -4633,7 +4649,10 @@ async function parseAccountingQueryCore(
               eventDate: settlementDate,
               settlementCents: requestedSettlementCents,
               remainingAfterCents,
-              paymentAccount: settleAccount
+              paymentAccount: settleAccount,
+              paymentInstrument: settleAccount.code === '1010'
+                ? extractStatedPaymentInstrument(settlementPaymentScope || query)
+                : undefined
             })
           );
         }
@@ -5148,9 +5167,17 @@ async function parseAccountingQueryCore(
             };
           }
           const isCashTillSettlement = resolvedSettlementCash.account?.code === '1000';
+          const statedBankInstrument = !isCashTillSettlement ? extractStatedPaymentInstrument(query) : undefined;
+          const bankInstrumentPhrase = statedBankInstrument
+            ? (statedBankInstrument === 'cheque' ? 'by cheque' : `via ${statedBankInstrument}`)
+            : undefined;
           const settlementExplanation = isCashTillSettlement
             ? delta.explanation.replace(/\bvia\s+bank\s+transfer\b/gi, 'in physical cash')
-            : delta.explanation;
+            : (bankInstrumentPhrase && !new RegExp(`\\b${statedBankInstrument}\\b`, 'i').test(delta.explanation)
+                ? (/\bvia\s+bank\s+transfer\b/i.test(delta.explanation)
+                    ? delta.explanation.replace(/\bvia\s+bank\s+transfer\b/gi, bankInstrumentPhrase)
+                    : `${delta.explanation} (${bankInstrumentPhrase})`)
+                : delta.explanation);
           const settlementLines = delta.journalLines.map(line =>
             isCashTillSettlement && line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank')
               ? {
@@ -5164,7 +5191,14 @@ async function parseAccountingQueryCore(
                         .replace(/\bbank\s+account\b/gi, 'physical cash')
                     : line.lineExplanation
                 }
-              : line
+              : (!isCashTillSettlement && bankInstrumentPhrase && line.accountCode === '1010' && line.accountName.startsWith('Cash at Bank')
+                  ? {
+                      ...line,
+                      lineExplanation: line.lineExplanation && !new RegExp(`\\b${statedBankInstrument}\\b`, 'i').test(line.lineExplanation)
+                        ? `${line.lineExplanation.replace(/\.$/, '')} ${bankInstrumentPhrase}.`
+                        : (line.lineExplanation || `Settlement ${bankInstrumentPhrase}.`)
+                    }
+                  : line)
           );
           const resultingEvent = {
             ...delta.resultingAccountingEvent,

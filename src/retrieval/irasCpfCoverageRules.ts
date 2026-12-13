@@ -286,7 +286,7 @@ export function supportIrasCpfCoverageRule(input: CoverageRuleRequest): boolean 
   if (!rule) return undefined;
   if (isOutOfScope(input.query)) return false;
   if (rule === 'IRAS_GST_FILING' && !/\b(?:gst|goods and services tax|filing)\b/i.test(input.subject)) return false;
-  if (rule === 'CPF_DUE_DATE' && !/\b(?:due|deadlines?|remittance|contributions?|payment|interest|enforcement|arrears|penalt\w*)\b/i.test(input.subject)) return false;
+  if (rule === 'CPF_DUE_DATE' && !/\b(?:due|deadlines?|remittance|contributions?|payment|interest|enforcement|arrears|penalt\w*|grace|cut[- ]?off|month[- ]?end|14th|late|non[- ]?compliance|statutory|timelines?|schedules?|minimum)\b/i.test(input.subject)) return false;
   if (rule === 'CPF_RATE_FACTORS' && !/\bcpf\b.{0,70}\b(?:rate|contribution|factor)\b/i.test(input.subject)) return false;
   const completeSourceProof = provesRule(rule, input.sourceText, input.query);
   if (rule === 'CPF_DUE_DATE' && isCpfEnforcementUrl(input.officialUrl)) {
