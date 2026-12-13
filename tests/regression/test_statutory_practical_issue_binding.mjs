@@ -241,8 +241,8 @@ assert.ok(cpfDueIssue?.mappedTopicIds.includes('cpf-contribution-due-dates'),
   'The employer due-date issue maps to the existing due-date topic.');
 assert.equal(cpfDueIssue.mappedTopicIds.includes('cpf_contribution_rates'), false,
   'Broad CPF contribution wording does not turn a due-date issue into a rate request.');
-assert.ok(cpfDueIssue.contextualTopicIds?.includes('cpf_contribution_rates'),
-  'The independently recognized generic rate inventory is preserved as contextual.');
+assert.notEqual(cpfDueIssue.contextualTopicIds?.includes('cpf_contribution_rates'), true,
+  'A due-date-only question does not emit the incidental CPF rate topic as context.');
 
 const cpfMixedQuery = 'When must employers pay the CPF contributions for a month, and what CPF contribution rates apply?';
 const cpfMixedPlan = reconcile(cpfMixedQuery, [

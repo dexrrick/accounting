@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { cleanHtmlText } from '../../src/retrieval/sourceAdapters.ts';
+import { IRAS_ORDINARY_INPUT_TAX_CONDITIONS } from '../../src/standards/irasReviewedGstGuidance.ts';
 
 // Registries read the Singapore date at startup. Replay the reviewed
 // sources as of the baseline date without extending their audit windows.
@@ -155,14 +156,20 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
       }
       if (failSynthesis) return unavailable();
       if (replayGroqClaims) {
-        assert.deepEqual([restriction.id, exclusions.id], ['passage-1', 'passage-2']);
         const [c1, c2] = groqCase.proposedClaims;
+        // Passage IDs are assigned within each packet. Rebind the replay to the same verified premises.
+        assert.equal(restriction.sourceRecordId, 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS');
+        assert.equal(exclusions.sourceRecordId, restriction.sourceRecordId);
+        assert.equal(exclusions.issueId, restriction.issueId);
+        const replayCitations = { issueId: restriction.issueId, supportIds: [restriction.id, exclusions.id] };
         const generalRule = {
-          ...c1, text: 'Regulation 27 generally disallows input GST on the purchase of a motor car used by the company or its employees, even for business use. Regulation 25(1) excludes taxis and school-transport cars, among other categories.'
+          ...c1, ...replayCitations,
+          text: 'Regulation 27 generally disallows input GST on the purchase of a motor car used by the company or its employees, even for business use. Regulation 25(1) excludes taxis and school-transport cars, among other categories.'
         };
         proposedClaims = [
           generalRule,
-          { ...c2, text: 'If your company or employees use a motor car with no applicable exclusion, input GST on the purchase is blocked. To assess your purchase, confirm the vehicle registration, who uses the vehicle, and whether it is owned or hired.' },
+          { ...c2, ...replayCitations,
+            text: 'If your company or employees use a motor car with no applicable exclusion, input GST on the purchase is blocked. To assess your purchase, confirm the vehicle registration, who uses the vehicle, and whether it is owned or hired.' },
           { ...generalRule, id: 'mixed-rule', text: generalRule.text + ' ' + definitiveDenial }
         ];
         return reply({ claims: proposedClaims });
@@ -179,7 +186,7 @@ async function runCase({ failUnderstanding = false, failSynthesis = false, meani
         rule('connected', 'For a connected person’s use, check the ordinary input-tax conditions, the extent of recovery of the motor-car expenses and whether the recovery is ancillary to a primary supply. The GST-registered connected person cannot claim input tax on the recovered motor-car expenses.', [connected])
       ];
       if (replayGeminiDuplicates) {
-        assert.equal(restriction.id, 'passage-1');
+        assert.equal(restriction.sourceRecordId, 'IRAS_GST_MOTOR_CAR_DEFINITION_EXCLUSIONS');
         proposedClaims = [
           rule('restriction-first', restriction.completeAdmittedPassage, [restriction]),
           rule('restriction-repeat', restriction.completeAdmittedPassage, [restriction]),
@@ -236,7 +243,12 @@ try {
   const native = reviewed.find(record => record.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS');
   const normalizeHtmlTable = text => text.replace(/\s+/g, ' ').replace(/\s+\|\s+/g, ' ').trim();
   assert.equal(native.documentHash, createHash('sha256').update(nativeCapture).digest('hex'));
-  assert.ok(normalizeHtmlTable(cleanHtmlText(nativeCapture.toString())).includes(normalizeHtmlTable(native.sourceText)),
+  const ordinaryConditionsSuffix = `\n\n${IRAS_ORDINARY_INPUT_TAX_CONDITIONS}`;
+  assert.ok(native.sourceText.endsWith(ordinaryConditionsSuffix));
+  // The numbered conditions come from a separate heading and are checked against the native capture in Phase 6.
+  const motorAccordion = native.sourceText.slice(0, -ordinaryConditionsSuffix.length);
+  assert.ok(motorAccordion.length > 0);
+  assert.ok(normalizeHtmlTable(cleanHtmlText(nativeCapture.toString())).includes(normalizeHtmlTable(motorAccordion)),
     'the complete motor-car accordion matches a contiguous passage in the retained native capture');
   const detailedCapture = JSON.parse(readFileSync(new URL(
     '../../artifacts/advisory-quality-review-20261110/answers/iras-private-car.json', import.meta.url

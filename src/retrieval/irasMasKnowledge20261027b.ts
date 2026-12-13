@@ -1,10 +1,11 @@
+import { IRAS_ORDINARY_INPUT_TAX_CONDITIONS } from '../standards/irasReviewedGstGuidance';
 import type {
   AuthorityPresentedIssue,
   AuthorityPresentedSource,
   AuthorityPresentedWorkstream
 } from '../utils/authorityEvidencePresentation';
 import { groupExactIssueClaimsByDocument } from '../utils/authorityEvidencePresentation';
-import { TAX_JURISDICTION_NAME_PATTERN } from '../utils/taxJurisdictionNames';
+import { TAX_JURISDICTION_NAME_PATTERN, TAX_JURISDICTION_NAMES } from '../utils/taxJurisdictionNames';
 import { currentCompanyEciFyeWorkflowDate, defaultTargetDateResolver, TargetDateResolver } from './targetDateResolver';
 import { hasConflictingMasNoticeIdentity, masSfa04N24CommencementScope } from './statutoryCommencementScope';
 
@@ -62,6 +63,10 @@ const IRAS_MEDICAL_URL = 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)
 const IRAS_MOTOR_URL = IRAS_MEDICAL_URL;
 const IRAS_ECI_URL = 'https://www.iras.gov.sg/taxes/corporate-income-tax/estimated-chargeable-income-(eci)-filing';
 const IRAS_WHT_SERVICES_URL = 'https://www.iras.gov.sg/taxes/withholding-tax/payments-to-non-resident-company/payments-that-are-subject-to-withholding-tax';
+const IRAS_WHT_SERVICE_SCOPE_PASSAGES = [
+  /Where payment is made to a non-resident company for the installation of equipment[\s\S]{0,760}?work done in Singapore\s*\./i,
+  /Similarly, where payment is made to a non-resident company for the management[\s\S]{0,300}?work done in Singapore\./i
+];
 const IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE = /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]{0,550}?will be refunded\./i;
 export const IRAS_WHT_DATE_URL = 'https://www.iras.gov.sg/taxes/withholding-tax/withholding-tax-filing/withholding-tax-filing-and-payment-due-date';
 const MAS_MISCONDUCT_URL = 'https://www.mas.gov.sg/-/media/mas-media-library/regulation/notices/cmg/notice-sfa-04-n24/notice-sfa-04-n24-reporting-of-misconduct-of-representatives.pdf?hash=C027656887BDCD18A5742523AA08B2A1&sc_lang=en';
@@ -292,6 +297,59 @@ export function hasSpecificIrasWhtTreatyScope(text: string): boolean {
     requestsRate || requestsYesNoOutcome || statesTreatyOutcome;
 }
 
+const EXCLUDED_FULL_TEXT_JURISDICTIONS = new Set([
+  'singapore',
+  'us', 'u s', 'usa', 'u s a', 'uk', 'u k', 'uae',
+  'european union', 'eurozone', 'united nations', 'outlying oceania',
+  'unknown region', 'pseudo accents', 'pseudo bidi'
+]);
+const FOREIGN_JURISDICTION_NAME_PATTERN = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${[...TAX_JURISDICTION_NAMES]
+    .filter(name => !EXCLUDED_FULL_TEXT_JURISDICTIONS.has(name))
+    .sort((left, right) => right.length - left.length)
+    .map(name => name.split(' ').join('[^\\p{L}\\p{N}]+'))
+    .join('|')})(?![\\p{L}\\p{N}])`,
+  'iu'
+);
+const FOREIGN_JURISDICTION_ABBREVIATION_PATTERN = /(?<![\p{L}\p{N}])(?:US|U\.S\.|USA|U\.S\.A\.|UK|U\.K\.|UAE)(?![\p{L}\p{N}])/u;
+const FOREIGN_DEMONYM_PATTERN = /\b(?:japanese|australian|malaysian|chinese|indonesian|british|american|german|french|korean|indian|thai|vietnamese|swiss|dutch|taiwanese|filipino|philippine|bruneian|canadian|irish|spanish|italian|belgian|danish|swedish|norwegian|finnish|austrian|polish|portuguese|saudi|emirati|qatari|mauritian)\b/i;
+const NON_SERVICE_WHT_PAYMENT_PATTERN =
+  /\b(?:royalt(?:y|ies)|interest|dividends?|rent(?:al)?|director(?:['’]s|s['’])?\s+fees?|directors? remuneration|commission|guarantee fees?)\b/i;
+const GENERIC_COVERED_SERVICE_NOUN_PATTERN =
+  /\b(?:service(?:s)?|management|consultancy|professional|technical)\b/gi;
+const CASE_SPECIFIC_ENTITY_OR_PAYMENT_PATTERN =
+  /\b(?:my|our|this|these|that|specific|particular|individual|named|identified|actual)\s+(?:(?:Singapore|non[- ]resident|foreign|overseas)\s+)?(?:company|business|payer|recipient|payee|payment|transaction|invoice|contract|licensor|consultant|provider|vendor|supplier)\b/i;
+const NAMED_WHT_ENTITY_PATTERN = /\b\p{Lu}[\p{L}\d&'-]*(?:\s+[\p{Lu}\d][\p{L}\d&'-]*){0,5}\s+(?:Pte\.?\s+Ltd\.?|Ltd\.?|Limited|Corp\.?|Corporation|Inc\.?|LLC|LLP|PLC|GmbH)\b/u;
+const CURRENCY_AMOUNT_PATTERN =
+  /(?:\b(?:S\$|SGD|USD|EUR|GBP|AUD|JPY|RMB|CNY|HKD|MYR|INR)|(?<!\w)\$)\s?\d[\d,]*(?:\.\d+)?\b/i;
+
+export function queryHasSpecificWhtTreatyScope(text: string): boolean {
+  const normalizedText = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  if (NON_SERVICE_WHT_PAYMENT_PATTERN.test(text) ||
+      CASE_SPECIFIC_ENTITY_OR_PAYMENT_PATTERN.test(text) ||
+      NAMED_WHT_ENTITY_PATTERN.test(text) ||
+      CURRENCY_AMOUNT_PATTERN.test(text) ||
+      FOREIGN_JURISDICTION_NAME_PATTERN.test(normalizedText) ||
+      FOREIGN_JURISDICTION_ABBREVIATION_PATTERN.test(text) ||
+      FOREIGN_DEMONYM_PATTERN.test(text)) {
+    return true;
+  }
+  const clauses = text
+    .split(/[.!?;\r\n]+|,\s*(?:and\s+)?(?=(?:how|when|what|which|where|whether|does|do|can|could|will|would|including)\b)/i)
+    .map(clause => clause.trim())
+    .filter(Boolean);
+  if (clauses.length === 0) return hasSpecificIrasWhtTreatyScope(text);
+  return clauses.some(clause => {
+    const isTreatyClause = /\b(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)\b/i.test(clause);
+    if (isTreatyClause) return hasSpecificIrasWhtTreatyScope(clause);
+    const clauseWithoutGenericServiceNouns = clause
+      .replace(GENERIC_COVERED_SERVICE_NOUN_PATTERN, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return hasSpecificIrasWhtTreatyScope(clauseWithoutGenericServiceNouns);
+  });
+}
+
 export function isGeneralIrasWhtTreatyEffectQuestion(text: string): boolean {
   const hasWht = /\b(?:wht|withholding[ -]tax)\b/i.test(text);
   const hasTreaty = /\b(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)\b/i.test(text);
@@ -332,27 +390,35 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B[2];
   }
   const isWhtQuestion = /\b(?:wht|withholding[ -]tax)\b/i.test(text);
-  const isGeneralWhtTreatyEffectQuestion = isGeneralIrasWhtTreatyEffectQuestion(text);
+  const requestsGeneralTreatyEffect = isGeneralIrasWhtTreatyEffectQuestion(text) ||
+    isGeneralIrasWhtTreatyEffectQuestion(input.subject) ||
+    (input.topicId === 'iras-wht-treaty-relief' && isWhtQuestion &&
+      /\b(?:treat(?:y|ies)|dtas?|double tax(?:ation)? agreements?)\b/i.test(input.subject) &&
+      /\b(?:affect|effect|impact|applicability|relief|treatment)\b/i.test(text));
   if (input.authority === 'IRAS' &&
       ['iras-withholding-tax', 'iras-wht-treaty-relief'].includes(input.topicId) &&
-      isGeneralWhtTreatyEffectQuestion) {
+      requestsGeneralTreatyEffect && !queryHasSpecificWhtTreatyScope(input.query)) {
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B.find(rule => rule.id === 'IRAS_WHT_TREATY_EFFECT');
   }
-  if (input.authority === 'IRAS' && ['iras-withholding-tax', 'iras-withholding-tax-management-fees'].includes(input.topicId)
-      && isWhtQuestion && /\b(?:service|management|consultancy|technical|professional)\b/i.test(text)
-      && /\b(?:non[- ]resident|overseas|foreign|Singapore|performed|rendered|where|rate|work)\b/i.test(text)) {
-    return IRAS_MAS_KNOWLEDGE_RULES_20261027B[3];
-  }
-  const asksTreatyZeroFilingDuty = /\b(?:treaty|DTA|ARI|zero[- ]rate|exempt(?:ed|ion)?)\b/i.test(text) &&
-    /\b(?:fil\w*|submit\w*|return|lodge\w*|obligation|required)\b/i.test(text) &&
-    !/\b(?:how\s+does\s+a\s+(?:tax\s+)?treaty|treaty\s+relief|dta\s+relief)\b/i.test(text);
+  const serviceTerms = /\b(?:services?|management|consultancy|technical|professional)\b/i;
+  const serviceFees = input.authority === 'IRAS' &&
+    ['iras-withholding-tax', 'iras-withholding-tax-management-fees'].includes(input.topicId) &&
+    isWhtQuestion && serviceTerms.test(text) &&
+    /\b(?:non[- ]resident|overseas|foreign|Singapore|performed|rendered|where|rate|work)\b/i.test(text);
+  if (serviceFees && serviceTerms.test(input.subject)) return IRAS_MAS_KNOWLEDGE_RULES_20261027B[3];
+  const filingText = input.topicId === 'iras-withholding-tax' ? input.subject : text;
+  const asksTreatyZeroFilingDuty = /\b(?:treaty|DTA|ARI|zero[- ]rate|exempt(?:ed|ion)?)\b/i.test(filingText) &&
+    /\b(?:fil\w*|submit\w*|return|lodge\w*|obligation|required)\b/i.test(filingText) &&
+    !/\b(?:how\s+(?:does|can|could|would)\s+a\s+(?:tax\s+)?treaty|treaty\s+relief|dta\s+relief)\b/i.test(filingText);
   if (input.authority === 'IRAS' && isWhtQuestion && (
       (['iras-withholding-tax', 'iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(input.topicId) &&
-        (/\b(?:due date|deadline|when to file|date of payment|second month|file by|payment date)\b/i.test(text) ||
-         asksTreatyZeroFilingDuty)) ||
+        (/\b(?:due date|deadline|when to file|date of payment|second month|file by|payment date)\b/i.test(
+          filingText
+        ) || asksTreatyZeroFilingDuty)) ||
       (input.topicId === 'iras-wht-treaty-relief' && asksTreatyZeroFilingDuty))) {
     return IRAS_MAS_KNOWLEDGE_RULES_20261027B[4];
   }
+  if (serviceFees) return IRAS_MAS_KNOWLEDGE_RULES_20261027B[3];
   if (input.authority === 'MAS' && input.topicId === 'mas-regulatory-reporting'
       && /\b(?:misconduct|representative misconduct|misconduct report)\b/i.test(text)
       && /\b(?:representative|CMS licence|capital markets services|SFA 04-N24|new notice|1 January 2027|2027)\b/i.test(text)) {
@@ -438,13 +504,13 @@ function passagePatterns(rule: Rule): RegExp[] {
       /If your company's ECI is nil and its annual revenue is more than \$5 million, you are still required to file the ECI\./i
     ];
     case 'IRAS_WHT_SERVICES': return [
-      /Where payment is made to a non-resident company for the installation of equipment[\s\S]{0,760}?work done in Singapore\s*\./i,
-      /Similarly, where payment is made to a non-resident company for the management[\s\S]{0,300}?work done in Singapore\./i,
+      ...IRAS_WHT_SERVICE_SCOPE_PASSAGES,
       /However, if the non-resident company provides the services via electronic means from overseas[\s\S]{0,300}?withholding tax is not applicable\./i,
       /Where cost reimbursement payment is made on or before 31 Oct 2022 to a non-resident related party for services rendered in Singapore under a cost-pooling arrangement,[\s\S]{0,300}?withholding tax is not applicable on such payment\.[\s\S]{0,220}?With effect from 1 Nov 2022, this administrative concession will be withdrawn\. Withholding tax will be applicable to any cost reimbursement payment liable to be made on or after 1 Nov 2022[\s\S]{0,220}?cost-pooling arrangement\./i,
       IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE,
       /If the company is a resident of a jurisdiction with which Singapore has an Avoidance of Double Tax Agreement \(DTA\)[\s\S]{0,200}?provision of the DTA\./i,
-      /if the services are rendered wholly or partly outside Singapore, only the payment attributable to the services rendered in Singapore is subject to withholding tax\./i
+      /if the services are rendered wholly or partly outside Singapore, only the payment attributable to the services rendered in Singapore is subject to withholding tax\./i,
+      /This rate may be reduced if relief is available under an applicable tax treaty\./i
     ];
     case 'IRAS_WHT_TREATY_EFFECT': return [
       /If the non-resident company resides in a jurisdiction that has concluded a DTA with Singapore, the provisions under the DTA apply\./i,
@@ -521,7 +587,18 @@ export function supportIrasMasKnowledgeRule(request: IrasMasKnowledgeRequest): b
 export function selectIrasMasKnowledgeQuotes(request: IrasMasKnowledgeRequest): string[] {
   const rule = namedRule(request);
   if (!rule || supportIrasMasKnowledgeRule(request) !== true) return [];
-  return extracts(rule, request.sourceText);
+  const quotes = extracts(rule, request.sourceText);
+  if (rule.id === 'IRAS_WHT_TREATY_EFFECT' &&
+      /\b(?:services?|management|consultancy|technical)\b/i.test(request.query)) {
+    const source = normalized(request.sourceText);
+    return [...quotes, ...IRAS_WHT_SERVICE_SCOPE_PASSAGES.flatMap(pattern => pattern.exec(source)?.[0] ?? [])];
+  }
+  if (rule.id !== 'IRAS_GST_MOTOR_CAR_INPUT_TAX') return quotes;
+  const inputFamily = gstInputFamily(request.subject, request.topicId) ?? gstInputFamily(request.query, request.topicId);
+  return inputFamily === 'commercial-vehicle' &&
+    normalized(request.sourceText).includes(normalized(IRAS_ORDINARY_INPUT_TAX_CONDITIONS))
+    ? [...quotes, IRAS_ORDINARY_INPUT_TAX_CONDITIONS]
+    : quotes;
 }
 
 /** Scoped to these six specific families so current adjacent proof is untouched. */

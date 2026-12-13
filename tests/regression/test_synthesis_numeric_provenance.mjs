@@ -641,25 +641,38 @@ await reject(
   assert.deepEqual(cpfRes.verification.admittedClaimIds, ['cpf-interest-ok']);
   assert.equal(cpfRes.verification.claims.find(c => c.claimId === 'cpf-interest-wrong')?.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION');
 
-  // MOM: leading conditional-clause anchor across comma + counterfactual
-  const momRes = await tryGenerateGroundedSynthesis(makeSgInput(momRecord, [momNoNotice]), {
+  // Situational and trailing qualifiers bind to the same deadline as a leading "if".
+  const momRegularSalary = 'For employees covered by the Employment Act, salary must be paid at least once a month and within 7 days after the end of the salary period.';
+  const momRes = await tryGenerateGroundedSynthesis(makeSgInput(momRecord, [momNoNotice, momRegularSalary]), {
     call: async (prompt, system) => {
       const packet = JSON.parse(prompt);
       if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
         return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
       }
-      const pId = packet.evidencePassages[0].id;
-      return JSON.stringify({ claims: [
-        { id: 'mom-cond-ok', kind: 'RULE', text: 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' },
-        { id: 'mom-cond-wrong', kind: 'RULE', text: 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of termination.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' }
-      ] });
+      const idOf = quote => packet.evidencePassages.find(passage => passage.completeAdmittedPassage === quote).id;
+      const claims = [
+        ['mom-if', 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-for', 'For an employee who resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-case', 'In the case of an employee who resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-trailing-if', 'Final salary must be paid within 7 days of the last day of employment if an employee resigns without serving the notice period.', momNoNotice],
+        ['mom-termination', 'For an employee who resigns without serving the notice period, final salary must be paid within 7 days of termination.', momNoNotice],
+        ['mom-trailing-termination', 'Final salary must be paid within 7 days of termination if the employee resigns from employment without serving the notice period.', momNoNotice],
+        ['mom-working-days', 'For an employee who resigns without serving the notice period, final salary must be paid within 7 working days of the last day of employment.', momNoNotice],
+        ['mom-before', 'For an employee who resigns without serving the notice period, final salary must be paid within 7 days before the last day of employment.', momNoNotice],
+        ['mom-overtime', 'For regular salary, overtime must be paid within 7 days after the salary period.', momRegularSalary]
+      ];
+      return JSON.stringify({ claims: claims.map(([id, text, quote]) => ({
+        id, kind: 'RULE', text, supportIds: [idOf(quote)], factRefs: [], issueId: 'issue-sg'
+      })) });
     }
   });
-  assert.deepEqual(momRes.verification.admittedClaimIds, ['mom-cond-ok']);
-  assert.equal(momRes.verification.claims.find(c => c.claimId === 'mom-cond-wrong')?.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION');
+  assert.deepEqual(momRes.verification.admittedClaimIds, ['mom-if', 'mom-for', 'mom-case', 'mom-trailing-if']);
+  for (const id of ['mom-termination', 'mom-trailing-termination', 'mom-working-days', 'mom-before', 'mom-overtime']) {
+    assert.equal(momRes.verification.claims.find(claim => claim.claimId === id)?.withheldReason,
+      'UNSUPPORTED_NUMERIC_OR_PROVISION', id);
+  }
 
-  // MOM: multi-sentence claim verifying sentence 2 If-clause conditionAnchors when index > 0
-  const momRegularSalary = 'For employees covered by the Employment Act, salary must be paid at least once a month and within 7 days after the end of the salary period.';
+  // A qualifier belongs to the sentence containing its deadline.
   const momMultiSentenceRes = await tryGenerateGroundedSynthesis(makeSgInput(momRecord, [momRegularSalary, momNoNotice]), {
     call: async (prompt, system) => {
       const packet = JSON.parse(prompt);

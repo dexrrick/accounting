@@ -20,6 +20,8 @@ import {
   removeNegatedOutputDirectives
 } from '../utils/journalRequestIntent';
 
+import { isGeneralIrasWhtTreatyEffectQuestion, queryHasSpecificWhtTreatyScope } from './irasMasKnowledge20261027b';
+
 export type { TopicSemanticCriteria };
 
 export interface QueryTopic {
@@ -105,7 +107,14 @@ function isCashTopUpReliefRequest(query: string): boolean {
     /\b(?:tax\s+)?relief\b/i.test(query);
 }
 
-/** Prunes two cross-caller false positives while retaining separately asked workstreams. */
+function asksForCpfContributionRatesOrAmounts(query: string): boolean {
+  return /\b(?:cpf (?:contribution )?rates?|contribution (?:rates?|percentages?|amounts?|tables?|schedules?)|rate (?:tables?|schedules?)|age bands?|wage ceilings?|ordinary wages?|additional wages?|OW|AW|PR[- ]year|permanent resident (?:year|rates?))\b/i.test(query) ||
+    query.split(/[.!?;\n]+|\band\s+(?=(?:what|which|how|calculate|compute|estimate)\b)/i).some(clause =>
+      !/\b(?:interest|late[- ]payment|penalt\w*|arrears|enforcement)\b/i.test(clause) &&
+      /\b(?:rates?|percentages?|percent|calculate|compute|estimate|work out|quantify|how much)\b/i.test(clause));
+}
+
+/** Prunes incidental topics while retaining separately requested workstreams. */
 function filterContextualTopics<T extends QueryTopic>(query: string, topics: readonly T[]): T[] {
   const q = query.toLowerCase();
   const passengerCarInputTaxContext = /\b(?:s-plate|passenger (?:motor )?car)\b/i.test(q) &&
@@ -129,7 +138,13 @@ function filterContextualTopics<T extends QueryTopic>(query: string, topics: rea
   const cmsLicensingIsLfmcScoped = cmsLicenseClauses.length > 0 &&
     cmsLicenseClauses.every(clause => /\b(?:lfmc|licensed fund management company)\b/i.test(clause) &&
       !cmsClauseAsksDistinctActivity(clause));
+  const cpfTimingOnly = topics.some(topic => topic.id === 'cpf-contribution-due-dates') &&
+    !asksForCpfContributionRatesOrAmounts(query);
+  const generalWhtTreatyEffect = topics.some(topic => topic.id === 'iras-wht-treaty-relief') &&
+    !queryHasSpecificWhtTreatyScope(query);
   return topics.filter(topic =>
+    !(cpfTimingOnly && topic.id === 'cpf_contribution_rates') &&
+    !(generalWhtTreatyEffect && topic.id === 'iras-double-tax-agreements') &&
     !(passengerCarInputTaxContext && !hasSeparateGstWorkstream && topic.domainId === 'IRAS_GST' &&
       !['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id)) &&
     !(hasCashTopUpReliefRequest && !hasSeparateCompulsoryCpfReliefRequest && topic.id === 'iras-individual-cpf-relief') &&
@@ -273,6 +288,7 @@ export class QueryTopicResolver {
           asksOrdinaryWageDefinition && !hasAffirmativeCpfRateRequest && !hasAffirmativeCpfCalculationRequest) &&
         (topic.keywords.some((kw) => keywordMatches(qLower, kw)) ||
           (topic.queryPatterns ?? []).some((pattern) => new RegExp(pattern, 'i').test(topicQuery)) ||
+          topic.id === 'iras-wht-treaty-relief' && isGeneralIrasWhtTreatyEffectQuestion(topicQuery) ||
           topic.id === 'iras-individual-cpf-cash-top-up-relief' && isCashTopUpReliefRequest(topicQuery) ||
           topic.id === 'acra_annual-returns' && isBoundedAcraAnnualReturnMissingFactsQuestion(topicQuery));
 

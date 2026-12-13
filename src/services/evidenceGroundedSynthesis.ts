@@ -1296,6 +1296,7 @@ interface NumericAssertion {
   labelAnchors: string[];
   trailingLabelAnchors: string[];
   conditionAnchors?: string[];
+  hasPredicateLabel?: boolean;
   trailingClauseAnchors?: string[];
   singaporeOfficialCurrency?: boolean;
   datePrefixContext?: { subject: string[]; predicate: string[] };
@@ -1438,11 +1439,13 @@ function numericAssertions(
         temporalDirection = 'point';
       }
     } else if (unit.startsWith('duration:') || unit.startsWith('ordinal:')) {
+      // An ensuing condition can qualify the rule, but it cannot supply its triggering event.
+      const deadlineText = immediateAfter.split(/\b(?:if|when|where)\b/i, 1)[0];
       const hasForwardDeadlineCue = unit.startsWith('duration:') &&
         /\b(?:within|no\s+later\s+than|not\s+later\s+than)\s*$/i.test(before.replace(/[\s\-–—,:;]+$/, ''));
-      const relation = hasForwardDeadlineCue && /^\s*of\b/i.test(immediateAfter)
-        ? /^\s*(of)\b/i.exec(immediateAfter)
-        : /\b(after|following|before|prior to|preceding|from|since|until|through)\b/i.exec(immediateAfter);
+      const relation = hasForwardDeadlineCue && /^\s*of\b/i.test(deadlineText)
+        ? /^\s*(of)\b/i.exec(deadlineText)
+        : /\b(after|following|before|prior to|preceding|from|since|until|through)\b/i.exec(deadlineText);
       if (relation) {
         const relationWord = relation[1].toLowerCase();
         temporalDirection = /^(?:after|following|since)$/i.test(relationWord) ||
@@ -1451,7 +1454,7 @@ function numericAssertions(
           : /^(?:before|prior to|preceding)$/i.test(relationWord)
             ? 'before'
             : relationWord;
-        const triggerText = immediateAfter.slice(relation.index + relation[0].length);
+        const triggerText = deadlineText.slice(relation.index + relation[0].length);
         triggerAnchors = numericAnchors(triggerText);
         relativeAfterPeriodBoundary = temporalDirection === 'after' &&
           /\b(?:last|final|end|expiry)\b/i.test(triggerText);
@@ -1645,7 +1648,7 @@ function numericAssertions(
       : 0;
     if (delimiter >= 0 && normalized[delimiter] === ',' && (index === 0 || sorted[index - 1].end <= sentenceStart)) {
       const preCommaText = normalized.slice(sentenceStart, delimiter).trimStart();
-      if (/^(?:[•◦▪*-]\s*)?(?:if|when|where)\b/i.test(preCommaText)) {
+      if (/^(?:[•◦▪*-]\s*)?(?:if|when|where|for|in\s+the\s+case\s+of)\b/i.test(preCommaText)) {
         assertion.conditionAnchors = numericAnchors(numericContextText(normalized.slice(sentenceStart, delimiter)));
       }
     }
@@ -1669,8 +1672,13 @@ function numericAssertions(
         Boolean(sameNumericContext && previousAssertion?.vehicleMeasurement &&
           /^(?:\s*exclusive of the driver\b)?\s*(?:and|or|but)\s+(?:(?:the (?:unladen )?weight of which|its (?:unladen )?weight)\b|weighs?\b)/i.test(prefixText));
     }
+    const followsPreviousLabel = !localLabels.length && sameNumericContext && previousAssertion.labelAnchors.length > 0;
+    // A table's situation cell labels the deadline if the deadline cell has no
+    // subject of its own. Prose with an explicit subject keeps that subject.
+    assertion.hasPredicateLabel = numericAnchors(labelText.slice(labelText.lastIndexOf('|') + 1)).length > 0 ||
+      (followsPreviousLabel && previousAssertion?.hasPredicateLabel === true);
     assertion.labelAnchors = localLabels.length ? localLabels :
-      sameNumericContext && previousAssertion.labelAnchors.length
+      followsPreviousLabel
         ? previousAssertion.labelAnchors
         : numericAnchors(sourceContext);
     const nextAssertion = sorted[index + 1];
@@ -1681,9 +1689,13 @@ function numericAssertions(
       trailingDelimiter >= 0 ? trailingText.slice(0, trailingDelimiter) : trailingText
     );
     const trailingClauseDelimiter = trailingText.search(/[.!?;|\n]/);
-    assertion.trailingClauseAnchors = numericAnchors(
-      trailingClauseDelimiter >= 0 ? trailingText.slice(0, trailingClauseDelimiter) : trailingText
-    );
+    const trailingClause = trailingClauseDelimiter >= 0 ? trailingText.slice(0, trailingClauseDelimiter) : trailingText;
+    assertion.trailingClauseAnchors = numericAnchors(trailingClause);
+    const trailingCondition = /\b(?:if|when|where)\b/i.exec(trailingClause);
+    if (trailingCondition) {
+      const anchors = numericAnchors(trailingClause.slice(trailingCondition.index + trailingCondition[0].length));
+      assertion.conditionAnchors = [...new Set([...(assertion.conditionAnchors ?? []), ...anchors])];
+    }
     if (assertion.unit === 'date' && numericAnchors(prefixText).length === 0 && /^\s*,/.test(trailingText)) {
       const predicateText = trailingText.replace(/^\s*,\s*/, '').split(/[,.!?;\n]/, 1)[0];
       const modal = /\b(?:must|shall|will|would|should|can|could|may|is|are|was|were)\b/i.exec(predicateText);
@@ -1761,8 +1773,9 @@ function numericAssertionContextMatches(claim: NumericAssertion, source: Numeric
       claim.datePrefixContext.predicate.some(anchor => source.datePrefixContext!.predicate.includes(anchor));
   }
   const matchingLabelAnchor = claim.labelAnchors.some(anchor => source.labelAnchors.includes(anchor));
-  const matchingConditionAnchor = Boolean(claim.conditionAnchors?.length &&
-    claim.conditionAnchors.some(anchor => source.labelAnchors.includes(anchor)));
+  const sourceConditionAnchors = source.conditionAnchors?.length ? source.conditionAnchors : source.labelAnchors;
+  const matchingConditionAnchor = !source.hasPredicateLabel &&
+    (claim.conditionAnchors?.some(anchor => sourceConditionAnchors.includes(anchor)) ?? false);
   // A qualifier can move across the number in a faithful paraphrase (for
   // example, “17% in Singapore”). Leading subject anchors remain separately
   // matched so a nearby number cannot inherit another assertion's role.
