@@ -3842,6 +3842,8 @@ async function parseAccountingQueryCore(
     }
     const listPriceMatch =
       query.match(/(?:list\s*price|catalogue\s*price|purchase\s*price)\s*(?:of|is|was|at|to|=|:|should\s+be)?\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
+      query.match(/\b(?:cost(?:s|ing)?|pric(?:ed|ing)\s+at|invoic(?:ed|ing)\s+at|valu(?:ed|ing)\s+at)\s*(?:of\s+)?(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
+      query.match(/(?:purchas\w*|bought|acquir\w*)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s+(?:of|worth\s+of)\s+(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus)\b/i) ||
       query.match(/(?:purchas\w*|bought|acquir\w*)[^.\n]*?\b(?:for|at)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
       (!canInheritDiscount
         ? query.match(/\bpaid\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?(?:\s*(?:\+|plus|before|incl\.?|excl\.?|exclusive|inclusive)[^.\n]*?\bgst\b)[^.\n]*?\bfor\s+(?:a|an|the)?\s*(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+car|private\s+car|sedan|saloon|suv)\b/i)

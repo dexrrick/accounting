@@ -131,7 +131,8 @@ function recognizedRule(input: Pick<CoverageRuleRequest, 'authority' | 'topicId'
   if (input.authority === 'MAS' && ['mas-vcfm', 'mas-lfmc'].includes(input.topicId)
     && /\b(?:vcfm|venture capital fund manager|venture capital funds?|vc funds?)\b/i.test(query)
     && /\b(?:what|which|how|differ|difference|explain|mean|regime|simplified|criteria|eligible|apply|licen[cs]e|path)\b/i.test(query)
-    && /\b(?:vcfm|venture capital|lfmc|licensed fund management company)\b/i.test(subject)) {
+    && /\b(?:vcfm|venture capital|lfmc|licensed fund management|cms licen[cs]e|fund management licen[cs]\w*|admission criteria|assessment|simplified regime|eligib\w*|application|office|representative|compliance|financial requirement|track record|fit and proper)\b/i.test(subject)
+    && !/\b(?:class exemption|related corporation|portfolio percentage|portfolio composition|qualifying investments|quantitative criteria|toolkit|checklist)\b/i.test(subject)) {
     if (/\b(?:portfolio percentage|portfolio composition|qualifying investments|investment threshold|fund size|number of investors|detailed eligibility|quantitative criteria|toolkit|checklist)\b/i.test(query)) {
       return undefined;
     }
@@ -469,13 +470,20 @@ export function getMomAcraMasCoverageEvidence(
   const rule = requestedRule({ authority: stream.authority, topicId, query, subject: issue.subject });
   if (!rule) return undefined;
   const expected = authorityAndDomain(rule);
-  const expectedPopulations = rule === 'MOM_FINAL_SALARY' ? ['Employee', 'Employer'] : ['Company'];
+  const expectedPopulations = rule === 'MOM_FINAL_SALARY'
+    ? ['Employee', 'Employer']
+    : rule === 'MAS_VCFM' || rule === 'MAS_CLASS_EXEMPTION'
+      ? ['Company', 'Fund']
+      : ['Company'];
+  const allowedOperations = rule === 'MAS_VCFM' || rule === 'MAS_CLASS_EXEMPTION'
+    ? ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT', 'DETERMINE_TREATMENT']
+    : ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT'];
   if (!expectedPopulations.includes(issue.population) || !issueSubjectMatches(rule, issue.subject) ||
       !stream.issues.some(candidate => candidate.id === issue.id)) return undefined;
   if (stream.authority !== expected.authority || stream.domain !== expected.domain ||
       issue.evidenceStatus !== 'VERIFIED' ||
       !['NOT_REQUIRED', 'UNRESOLVED'].includes(issue.applicationStatus) ||
-      !['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT'].includes(issue.operation)) return undefined;
+      !allowedOperations.includes(issue.operation)) return undefined;
 
   for (const source of stream.sources) {
     if (!expectedSource(expected.authority, source) || source.officialUrl !== expected.sourceUrl) continue;
@@ -504,7 +512,7 @@ function issueSubjectMatches(rule: CoverageRule, subject: string): boolean {
     && !/\b(?:deductions?|overtime|salary period|salary frequency|pay slip)\b/i.test(subject);
   if (rule === 'ACRA_SMALL_COMPANY') return /\b(?:audit|small company|exemption)\b/i.test(subject)
     && !/\b(?:annual return|agm|company secretary|company formation)\b/i.test(subject);
-  if (rule === 'MAS_VCFM') return /\b(?:vcfm|venture capital)\b/i.test(subject)
+  if (rule === 'MAS_VCFM') return /\b(?:vcfm|venture capital|lfmc|licensed fund management|cms licen[cs]e|fund management licen[cs]\w*)\b/i.test(subject)
     && !/\b(?:class exemption|related corporation)\b/i.test(subject);
   return (/\b(?:class exemptions?|fund management exemptions?)\b/i.test(subject) ||
     /\brelated[-\s]+corporation\b[^.!?]{0,100}\bautomatically exempt\b/i.test(subject))

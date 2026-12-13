@@ -543,4 +543,47 @@ assert.equal(getMomAcraMasCoverageEvidence(requests[3].query, staleStream,
     evidenceStatus: 'VERIFIED', applicationStatus: 'UNRESOLVED', claims: [], gaps: [] }), undefined,
 'A source marked expired cannot support a current answer.');
 
+const vcfmQuery = 'We plan to launch a venture capital fund in Singapore. Should we apply as a VCFM or full LFMC, and what are the admission requirements?';
+for (const subConcept of [
+  'Admission criteria and assessment factors',
+  'Dedicated office and representative requirements',
+  'Simplified VCFM regime versus LFMC'
+]) {
+  assert.equal(
+    supportMomAcraMasCoverageRule({
+      authority: 'MAS', topicId: 'mas-vcfm', query: vcfmQuery, subject: subConcept, sourceText: masSource
+    }),
+    true,
+    `MAS VCFM sub-concept must be supported locally: ${subConcept}`
+  );
+}
+const vcfmFundDetermineIssue = {
+  id: 'issue-1',
+  subject: 'VCFM versus LFMC licensing path and admission criteria',
+  population: 'Fund',
+  operation: 'DETERMINE_TREATMENT',
+  evidenceStatus: 'VERIFIED',
+  applicationStatus: 'UNRESOLVED',
+  claims: [],
+  gaps: []
+};
+const vcfmFundStream = {
+  id: 'stream-vcfm-fund',
+  authority: 'MAS',
+  authorityLabel: 'MAS',
+  domain: 'MAS_FUNDS',
+  domainLabel: 'MAS',
+  evidenceStatus: 'VERIFIED',
+  applicationStatus: 'UNRESOLVED',
+  issues: [vcfmFundDetermineIssue],
+  sources: [sourceFor(
+    { authority: 'MAS', url: MAS_URL },
+    selectMomAcraMasCoverageQuotes({ authority: 'MAS', topicId: 'mas-vcfm', query: vcfmQuery, subject: vcfmFundDetermineIssue.subject, sourceText: masSource })
+  )],
+  gaps: []
+};
+const vcfmFundEvidence = getMomAcraMasCoverageEvidence(vcfmQuery, vcfmFundStream, vcfmFundDetermineIssue);
+assert.ok(vcfmFundEvidence, 'MAS VCFM renderer accepts Fund + DETERMINE_TREATMENT with unresolved application');
+assert.match(vcfmFundEvidence.text, /simplified VCFM regime/i);
+
 console.log('MOM, ACRA and MAS practical coverage rule regression passed.');

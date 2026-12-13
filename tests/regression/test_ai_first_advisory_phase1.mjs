@@ -114,6 +114,13 @@ assert.equal(classifyAdvisoryFailure(new Error('Unexpected internal issue.')), '
 assert.equal(isAiFirstAdvisoryEligible('When do we need to file IR21?', { activeProvider: 'openai', openai: { apiKey: 'test-key-123456789', model: 'gpt-test' }, azure: {}, gemini: {} }, false, null), false, 'material filing deadlines remain on the evidence-governed route');
 assert.equal(isAiFirstAdvisoryEligible('Employee received a bonus in April for June payroll. When should it be reported?', { activeProvider: 'openai', openai: { apiKey: 'test-key-123456789', model: 'gpt-test' }, azure: {}, gemini: {} }, false, null), false, 'case-specific statutory reporting timing remains evidence-governed');
 assert.equal(isAiFirstAdvisoryEligible('What individual tax relief categories are available?', { activeProvider: 'openai', openai: { apiKey: 'test-key-123456789', model: 'gpt-test' }, azure: {}, gemini: {} }, false, null), false, 'requests for statutory categories retain the authoritative list workflow');
+assert.equal(isAiFirstAdvisoryEligible('Explain how GST input tax works.', { activeProvider: 'openai', openai: { apiKey: 'test-key-123456789', model: 'gpt-test' }, azure: {}, gemini: {} }, false, null, { statutory: true }), false, 'explicit statutory outputPreference bypasses AI-first advisory');
+for (const deadlineQuery of [
+  'What is the CPF contribution due date, and what interest does an employer face for late payment?',
+  'By when should an employer remit monthly CPF contributions?'
+]) {
+  assert.equal(isAiFirstAdvisoryEligible(deadlineQuery, { activeProvider: 'openai', openai: { apiKey: 'test-key-123456789', model: 'gpt-test' }, azure: {}, gemini: {} }, false, null), false, `CPF payment/remittance/interest deadline stays evidence-governed: ${deadlineQuery}`);
+}
 
 for (const safe of [
   'Accrual accounting recognizes activity when it occurs.',

@@ -669,6 +669,18 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
     for (const topic of targetTopics) {
       const associated = metadataAssociatesRecord(record, topic);
       if (!associated) continue;
+      if (record.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS' && topic.id === 'iras-gst-input-tax' &&
+          !requestedIrasKnowledge.some(requested => requested.topic.id === topic.id &&
+            provesExactIrasKnowledgePointer(record, requested, input.query)) &&
+          supportStatutoryKnowledgeRule({
+            authority: 'IRAS', topicId: topic.id, query: input.query,
+            subject: input.scopedSubject || topic.title, sourceText: record.sourceText,
+            officialUrl: record.officialSourceUrl
+          }) !== true) {
+        rejectedCode = 'TOPIC_RULE_SCOPE_NOT_SUPPORTED';
+        rejectedReason = 'Motor-vehicle input-tax guidance applies under the general input-tax topic only when the request concerns motor-car or commercial-vehicle input tax.';
+        continue;
+      }
       if (record.provenance === 'LIVE_EXTERNAL' && isGovernmentEmploymentScopedRelief(record, topic, input.query)) {
         rejectedCode = 'TOPIC_SCOPE_MISMATCH';
         rejectedReason = 'The retrieved relief passage is scoped to Government of Singapore employment, which the query did not establish.';

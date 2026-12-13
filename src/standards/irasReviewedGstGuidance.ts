@@ -39,7 +39,8 @@ export const IRAS_REVIEWED_GST_GUIDANCE: readonly AuthoritativeSourceRecord[] = 
     ].join('\n\n'),
     officialSourceUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax',
     canonicalSourceUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax',
-    tags: motorTopics,
+    tags: ['iras-gst-input-tax', 'iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'],
+    validFrom: '2023-01-01',
     documentHash: '261cbe8d471c494011bb02dd54e67810720421dcc3162e4d6b73e7655f943cdc',
     lastVerifiedDate: '2026-10-26',
     sourceLocator: { heading: 'Motor Vehicles Expenses' }

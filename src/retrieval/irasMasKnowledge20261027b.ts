@@ -365,11 +365,17 @@ function hasNonCurrentScope(query: string, rule: Rule): boolean {
   if (rule.id === 'MAS_SFA_MISCONDUCT_REPORTING_2027' && masSfa04N24CommencementScope(query)) return false;
   if (query.length > MAX_QUERY_LENGTH || /\b(?:historical|historic|last year|previous|prior period|past period|former rule|superseded rule)\b/i.test(query)) return true;
   const asksLegalVersion = /\b(?:effective(?: date)?|in force|came into force|took effect|commenced on|which law applied|governed by|legal|statutory)\b/i.test(query);
+  const currentYear = Number(TargetDateResolver.CURRENT_SYSTEM_DATE.slice(0, 4));
   const hasDatedWhtPayment = rule.id === 'IRAS_WHT_FILING_DATE' && !asksLegalVersion &&
     /\b(?:paid|pay|payment|date of payment)\b/i.test(query) &&
     /\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+2026\b|\b2026[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}[-/]\d{1,2}[-/]2026\b/i.test(query);
+  const hasDatedCurrentYearMotorPurchase = rule.id === 'IRAS_GST_MOTOR_CAR_INPUT_TAX' && !asksLegalVersion &&
+    /\b(?:purchas\w*|bought|acquir\w*|incurr\w*|paid)\b/i.test(query) &&
+    new RegExp(
+      `\\b\\d{1,2}\\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+${currentYear}\\b|\\b${currentYear}[-/]\\d{1,2}[-/]\\d{1,2}\\b|\\b\\d{1,2}[-/]\\d{1,2}[-/]${currentYear}\\b`,
+      'i'
+    ).test(query);
   const years = [...query.matchAll(/\b(?:19|20)\d{2}\b/g)].map(match => Number(match[0]));
-  const currentYear = Number(TargetDateResolver.CURRENT_SYSTEM_DATE.slice(0, 4));
   if (rule.id === 'MAS_SFA_MISCONDUCT_REPORTING_2027') {
     const newNoticeOnly = /\b(?:2027|1\s+(?:jan(?:uary)?)\s+2027|SFA\s*04[-–]N24|new (?:notice|requirement|rule))\b/i.test(query);
     const knownTransition = /\b(?:before|prior to)\s+1\s+(?:jan(?:uary)?)\s+2027\b/i.test(query);
@@ -390,6 +396,9 @@ function hasNonCurrentScope(query: string, rule: Rule): boolean {
     && !((rule.id === 'IRAS_GST_STAFF_MEDICAL_INPUT_TAX' && resolved.targetDate === '2021-10-01')
       || (rule.id === 'IRAS_GST_MOTOR_CAR_INPUT_TAX' && ['2022-04-01', '2023-01-01'].includes(resolved.targetDate ?? ''))
       || (hasDatedWhtPayment && resolved.targetDate?.startsWith(`${currentYear}-`))
+      || (hasDatedCurrentYearMotorPurchase && resolved.targetDate !== undefined &&
+          resolved.targetDate.startsWith(`${currentYear}-`) &&
+          resolved.targetDate <= TargetDateResolver.CURRENT_SYSTEM_DATE)
       || (rule.id === 'IRAS_ECI_PRACTICAL_WAIVER'
         && currentCompanyEciFyeWorkflowDate(query) === resolved.targetDate));
 }
@@ -551,8 +560,9 @@ export function selectIrasWhtDeadlineQuote(sourceText: string, officialUrl?: str
 /** Recognizes the full, company-scoped rate excerpt on the reviewed IRAS page. */
 export function isIrasWhtCompanyRatePassage(quote: string, officialUrl?: string): boolean {
   if (officialUrl !== IRAS_WHT_SERVICES_URL) return false;
-  return IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE.exec(quote)?.[0] === quote &&
-    /\bnon-resident company\b/i.test(quote);
+  return IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE.test(quote) &&
+    /\bnon-resident company\b/i.test(quote) &&
+    !hasUnqualifiedCorporateWhtRate(quote.replace(IRAS_WHT_COMPANY_SERVICE_RATE_PASSAGE, ' '));
 }
 
 export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
@@ -565,9 +575,10 @@ export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
 
 function sourceFor(rule: Rule, source: AuthorityPresentedSource, issueId: string): boolean {
   const wht = rule.id.startsWith('IRAS_WHT_');
-  if (source.provenance !== 'LIVE_EXTERNAL' && !(wht && source.provenance === 'LOCAL_STATIC') ||
+  const motorCar = rule.id === 'IRAS_GST_MOTOR_CAR_INPUT_TAX';
+  if (source.provenance !== 'LIVE_EXTERNAL' && !((wht || motorCar) && source.provenance === 'LOCAL_STATIC') ||
       source.validTo || source.officialUrl !== rule.officialUrl) return false;
-  const completeGroups = groupExactIssueClaimsByDocument(source, issueId, wht);
+  const completeGroups = groupExactIssueClaimsByDocument(source, issueId, wht || motorCar);
   return completeGroups.some(group => supportIrasMasKnowledgeRule({
     authority: rule.authority,
     topicId: rule.topicIds[0],
@@ -601,7 +612,7 @@ export function getIrasMasKnowledgeEvidence(
     : 'MAS_FUNDS';
   if (stream.domain !== expectedDomain || issue.population !== 'Company'
       || !['NOT_REQUIRED', 'UNRESOLVED'].includes(issue.applicationStatus)
-      || issue.evidenceStatus !== 'VERIFIED' || !['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT'].includes(issue.operation)
+      || issue.evidenceStatus !== 'VERIFIED' || !['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT', 'DETERMINE_TREATMENT'].includes(issue.operation)
       || !stream.issues.some(candidate => candidate.id === issue.id && candidate.evidenceStatus === 'VERIFIED')) return undefined;
   const source = stream.sources.find(candidate => sourceFor(resolved, candidate, issue.id));
   if (!source) return undefined;
