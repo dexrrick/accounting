@@ -247,6 +247,22 @@ const PHYSICAL_CASH_CUSTODY_REGEX = /\b(?:cash\s+till|(?:in|into|from|to|out\s+o
 const CASH_METHOD_REPLY_REGEX = /^(?:in\s+cash|(?:with|by)\s+cash|cash|from\s+petty\s+cash|physical\s+cash)$/i;
 const BANK_METHOD_REPLY_REGEX = /^(?:(?:by|via|through)\s+(?:a\s+)?bank(?:\s+transfer)?|bank\s+transfer|bank|(?:from\s+)?(?:(?:the|our)\s+)?(?:business\s+)?bank(?:\s+account)?|(?:by|via)\s+(?:cheque|check|giro|paynow)|by\s+wire|wire\s+transfer)$/i;
 
+export function extractStatedPaymentInstrument(query: string): string | undefined {
+  const instruments: string[] = [];
+  if (/\bgiro\b/i.test(query)) instruments.push('GIRO');
+  if (/\bpaynow\b/i.test(query)) instruments.push('PayNow');
+  if (/\bcheque\b|\b(?:by|via|with)\s+check\b/i.test(query)) instruments.push('cheque');
+  if (/\bwire\s+transfer\b|\bby\s+wire\b/i.test(query)) instruments.push('wire transfer');
+  if (/\bbank\s+transfer\b/i.test(query)) instruments.push('bank transfer');
+  return instruments.length === 1 ? instruments[0] : undefined;
+}
+
+export function isPhysicalCashAccount(accountName: string): boolean {
+  const trimmed = accountName.trim();
+  return /^(?:cash(?:\s+on\s+hand|\s+till)?|petty\s+cash)$/i.test(trimmed) ||
+    /\b(?:cash\s+on\s+hand|petty\s+cash|cash\s+till)\b/i.test(trimmed);
+}
+
 export function resolveCashOrBankAccount(
   query: string,
   defaultMode: 'bank' | 'cash' | 'missing' = 'bank'
@@ -3075,14 +3091,20 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   if (extractedDate.invalid) return undefined;
   const eventDate = extractedDate.date ?? formatSingaporeDate(new Date());
 
+  const statedInstrument = extractStatedPaymentInstrument(query);
+  const bankViaPhrase = statedInstrument
+    ? (statedInstrument === 'cheque' ? 'by cheque' : `via ${statedInstrument}`)
+    : undefined;
+
   // Branch A: Loan repayment with explicit principal and interest breakdown
   if (loanSplit) {
     const pAmount = Number(loanSplit.principalCents) / 100;
     const iAmount = Number(loanSplit.interestCents) / 100;
     const totalCents = loanSplit.principalCents + loanSplit.interestCents;
     const totalAmount = Number(totalCents) / 100;
-    const rationale = 'Principal repayment decreases loan liability; interest is recognized as interest expense.';
     const loanCreditAccount = pair.credit ?? bank();
+    const loanInstrumentSuffix = loanCreditAccount.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
+    const rationale = `Principal repayment decreases loan liability; interest is recognized as interest expense.${loanCreditAccount.code === '1010' && bankViaPhrase ? ` Payment made ${bankViaPhrase}.` : ''}`;
 
     const lines: JournalLine[] = isComplete ? [
       {
@@ -3110,7 +3132,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
         category: loanCreditAccount.category,
         debit: 0,
         credit: totalAmount,
-        lineExplanation: `Settlement of principal and interest from ${loanCreditAccount.name}.`
+        lineExplanation: `Settlement of principal and interest from ${loanCreditAccount.name}${loanInstrumentSuffix}.`
       }
     ] : [];
 
@@ -3224,7 +3246,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 
     if (isComplete && laterSaleSettlement?.kind === 'SEPARATE_DATED') {
       const settlementAccount = resolveCashOrBankAccount(query, 'bank').account ?? bank();
-      const settlementRationale = `Subsequent collection of Trade Receivables into ${settlementAccount.name} on ${laterSaleSettlement.settlementDate}.`;
+      const settlementInstrument = settlementAccount.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
+      const settlementRationale = `Subsequent collection of Trade Receivables into ${settlementAccount.name}${settlementInstrument} on ${laterSaleSettlement.settlementDate}.`;
       directGroups.push({
         id: 'basic-' + template.id.toLowerCase() + '-settlement',
         transactionId: `tx-${template.id.toLowerCase()}-settlement`,
@@ -3283,7 +3306,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const netAmount = Number(discountSplit.netCents) / 100;
     const discountAmount = Number(discountSplit.discountCents) / 100;
     const grossAmount = Number(discountSplit.grossCents) / 100;
-    const rationale = template.rationale + ' Settlement discount allowed on early/agreed invoice settlement is recognized as an expense; derecognise the gross trade receivable settled.';
+    const receiptInstrument = pair.debit?.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
+    const rationale = template.rationale + ` Settlement discount allowed on early/agreed invoice settlement is recognized as an expense; derecognise the gross trade receivable settled.${receiptInstrument ? ` Receipt ${bankViaPhrase}.` : ''}`;
 
     const lines: JournalLine[] = isComplete && pair.debit && pair.credit ? [
       {
@@ -3293,7 +3317,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
         category: pair.debit.category,
         debit: netAmount,
         credit: 0,
-        lineExplanation: 'Net cash received from customer after settlement discount.'
+        lineExplanation: `Net cash received from customer${receiptInstrument} after settlement discount.`
       },
       {
         id: 'basic-receipt-discount',
@@ -3439,7 +3463,8 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const netAmount = Number(supplierDiscountSplit.netCents) / 100;
     const discountAmount = Number(supplierDiscountSplit.discountCents) / 100;
     const grossAmount = Number(supplierDiscountSplit.grossCents) / 100;
-    const rationale = template.rationale + ' Settlement discount received on prompt payment reduces the payable liability and is recognized as discount received revenue / income.';
+    const payInstrument = pair.credit?.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
+    const rationale = template.rationale + ` Settlement discount received on prompt payment reduces the payable liability and is recognized as discount received revenue / income.${payInstrument ? ` Payment made ${bankViaPhrase}.` : ''}`;
 
     const lines: JournalLine[] = isComplete && pair.debit && pair.credit ? [
       {
@@ -3458,7 +3483,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
         category: pair.credit.category,
         debit: 0,
         credit: netAmount,
-        lineExplanation: 'Net payment to supplier from bank/cash account.'
+        lineExplanation: `Net payment to supplier from ${pair.credit.name}${payInstrument}.`
       },
       {
         id: 'basic-supplier-discount',
@@ -3506,8 +3531,9 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     const liabAmount = Number(currentTaxDetails.liabilityCents!) / 100;
     const prepAmount = Number(currentTaxDetails.prepaidAssetCents!) / 100;
     const title = 'Current tax payment with prepaid tax asset';
-    const rationale = 'Settlement of existing current tax payable with excess payment recognized as a prepaid income tax asset under SFRS(I) 1-12 §12.';
     const creditAcct = pair.credit ?? bank();
+    const taxInstrument = creditAcct.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
+    const rationale = `Settlement of existing current tax payable with excess payment recognized as a prepaid income tax asset under SFRS(I) 1-12 §12.${taxInstrument ? ` Payment made ${bankViaPhrase}.` : ''}`;
 
     const lines: JournalLine[] = isComplete ? [
       {
@@ -3535,7 +3561,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
         category: 'ASSET',
         debit: 0,
         credit: paidAmount,
-        lineExplanation: 'Disbursement of tax payment to IRAS from bank/cash account.'
+        lineExplanation: `Disbursement of tax payment to IRAS from ${creditAcct.name}${taxInstrument}.`
       }
     ] : [];
 
@@ -3993,6 +4019,10 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     dynamicRationale = 'Recognise the immediate cash or bank receipt and revenue when control passes to the customer (credit terms were settled immediately).';
   }
 
+  const bankLineExists = pair.debit?.code === '1010' || pair.credit?.code === '1010';
+  const branchDRationaleSuffix = bankLineExists && bankViaPhrase
+    ? ` ${pair.credit?.code === '1010' ? 'Payment' : 'Receipt'} ${bankViaPhrase}.`
+    : '';
   const rationale = dynamicRationale + (periodAdjustment?.note ? periodAdjustment.note : '');
 
   const laterSettlement = (template.id === 'INVENTORY_PURCHASE_ON_CREDIT' || template.id === 'CREDIT_SALE')
@@ -4001,12 +4031,13 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 
   if (isComplete && amount !== undefined && laterSettlement?.kind === 'SEPARATE_DATED') {
     const settlementAccount = resolveCashOrBankAccount(query, 'bank').account ?? bank();
+    const settlementInstrument = settlementAccount.code === '1010' && bankViaPhrase ? ` ${bankViaPhrase}` : '';
     const isPurchase = template.id === 'INVENTORY_PURCHASE_ON_CREDIT';
     const recognitionTitle = isPurchase ? 'Inventory purchased on supplier credit' : 'Credit sale';
     const settlementTitle = isPurchase ? 'Settlement of supplier payable' : 'Settlement of customer receivable';
     const settlementRationale = isPurchase
-      ? `Subsequent settlement of Trade Payables from ${settlementAccount.name} on ${laterSettlement.settlementDate}.`
-      : `Subsequent collection of Trade Receivables into ${settlementAccount.name} on ${laterSettlement.settlementDate}.`;
+      ? `Subsequent settlement of Trade Payables from ${settlementAccount.name}${settlementInstrument} on ${laterSettlement.settlementDate}.`
+      : `Subsequent collection of Trade Receivables into ${settlementAccount.name}${settlementInstrument} on ${laterSettlement.settlementDate}.`;
     const recognitionTxId = `tx-${template.id.toLowerCase()}-recognition`;
     const settlementTxId = `tx-${template.id.toLowerCase()}-settlement`;
 
@@ -4138,7 +4169,9 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       category: pair.debit!.category,
       debit: amount,
       credit: 0,
-      lineExplanation: rationale
+      lineExplanation: pair.debit!.code === '1010' && bankViaPhrase
+        ? `${rationale} Receipt ${bankViaPhrase} into ${pair.debit!.name}.`
+        : rationale
     },
     {
       id: 'basic-credit',
@@ -4147,10 +4180,13 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       category: pair.credit!.category,
       debit: 0,
       credit: amount,
-      lineExplanation: rationale
+      lineExplanation: pair.credit!.code === '1010' && bankViaPhrase
+        ? `${rationale} Settlement ${bankViaPhrase} from ${pair.credit!.name}.`
+        : rationale
     }
   ];
 
+  const summaryRationale = `${rationale}${branchDRationaleSuffix}`;
   return {
     scenarioType: 'BASIC_BOOKKEEPING',
     authorityStatus: isComplete ? 'DETERMINISTIC' : 'CONDITIONAL',
@@ -4161,18 +4197,18 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     functionalCurrency: 'SGD',
     transactionCurrency: 'SGD',
     amount,
-    accountingTreatmentSummary: rationale,
+    accountingTreatmentSummary: summaryRationale,
     directGroups: isComplete && amount !== undefined ? [{
       id: 'basic-' + template.id.toLowerCase(),
       eventDate,
       title: dynamicTitle,
-      summary: dynamicTitle + ' — SGD ' + amount.toFixed(2),
+      summary: dynamicTitle + ' — SGD ' + amount.toFixed(2) + (bankLineExists && bankViaPhrase ? ` (${bankViaPhrase})` : ''),
       lines,
       totalDebit: amount,
       totalCredit: amount,
       isBalanced: true,
       citations: [],
-      rationalePoints: [rationale],
+      rationalePoints: [summaryRationale],
       authorityStatus: 'DETERMINISTIC'
     }] : [],
     isComplete,

@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 
 mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-11T05:00:00Z') });
 const { processAccountingQuery } = await import('../../src/services/geminiService.ts');
 const { defaultSourceCache } = await import('../../src/retrieval/sourceCache.ts');
-const { validateSemanticQuestionInterpretation } = await import('../../src/services/semanticQuestionUnderstanding.ts');
+const { validateSemanticQuestionInterpretation, reconcileQuestionUnderstanding } = await import('../../src/services/semanticQuestionUnderstanding.ts');
+const { classifyQuestion } = await import('../../src/classification/questionClassifier.ts');
 const { buildAuthorityWorkstreams } = await import('../../src/services/authorityWorkstreams.ts');
 const { hasUnqualifiedCorporateWhtRate } = await import('../../src/retrieval/irasMasKnowledge20261027b.ts');
 const { REVIEWED_STATUTORY_GUIDANCE } = await import('../../src/standards/reviewedStatutoryGuidance.ts');
+const { tryGenerateGroundedSynthesis } = await import('../../src/services/evidenceGroundedSynthesis.ts');
+const { resolveMappedOfficialSourceFallback } = await import('../../src/services/groundingContextBuilder.ts');
+const { defaultAdvancedSourceRetriever } = await import('../../src/retrieval/advancedSourceRetriever.ts');
+const { ControlledWebRetriever } = await import('../../src/retrieval/controlledWebRetriever.ts');
+const { SourceCache } = await import('../../src/retrieval/sourceCache.ts');
+const { supportGeneralIrasRuleConcept } = await import('../../src/retrieval/irasRuleConceptSupport.ts');
 
 const urlsForAuthority = authority => REVIEWED_STATUTORY_GUIDANCE
   .filter(record => record.authority === authority).map(record => record.officialSourceUrl);
@@ -186,4 +194,411 @@ assert.ok(urlsForAuthority('IRAS').every(url => canceled.workstreams.some(stream
 
 assert.equal(hasUnqualifiedCorporateWhtRate('The WHT rate is 17%. This sometimes includes fees paid to a non-resident company for work performed in Singapore.'), true);
 assert.equal(hasUnqualifiedCorporateWhtRate('For covered services performed in Singapore by a non-resident company, 17% may apply subject to the relevant DTA.'), false);
+assert.equal(hasUnqualifiedCorporateWhtRate('For services provided in Singapore by a non-resident company, the prevailing Corporate Income Tax rate of 17% applies, subject to any applicable DTA.'), false);
+assert.equal(hasUnqualifiedCorporateWhtRate('For services carried out in Singapore by a non-resident company, 17% withholding tax applies subject to DTA relief.'), false);
+assert.equal(hasUnqualifiedCorporateWhtRate('For services supplied in Singapore by a non-resident company, 17% withholding tax applies subject to DTA relief.'), false);
+assert.equal(hasUnqualifiedCorporateWhtRate('Payments to a non-resident company for services are subject to 17% withholding tax.'), true);
+assert.equal(hasUnqualifiedCorporateWhtRate('For services provided in Singapore, 17% withholding tax applies.'), true);
+assert.equal(hasUnqualifiedCorporateWhtRate('For fees paid to a non-resident company attributable to work outside Singapore, 17% withholding tax applies.'), true);
+assert.equal(hasUnqualifiedCorporateWhtRate('For fees paid to a non-resident company attributable to work not in Singapore, 17% withholding tax applies.'), true);
+assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singapore by a non-resident company, 17% withholding tax applies.'), true);
+
+// ---------------------------------------------------------------------------
+// Phase 6D: AUD-01 MOM 7-day paraphrases + counterfactuals, and 17% WHT paraphrase
+// ---------------------------------------------------------------------------
+{
+  const targetDate = '2026-12-11';
+  const momRecord = REVIEWED_STATUTORY_GUIDANCE.find(r => r.id === 'MOM_REVIEWED_SALARY_PAYMENT');
+  const whtRecord = REVIEWED_STATUTORY_GUIDANCE.find(r => r.id === 'IRAS_REVIEWED_WHT_SERVICES');
+  assert.ok(momRecord && whtRecord);
+
+  const makeSynthInput = (record, query, domain, auth, quote) => {
+    const issueId = 'issue-' + record.id.toLowerCase();
+    const population = auth === 'MOM' ? 'EMPLOYEE' : 'COMPANY';
+    const claimObj = {
+      recordId: record.id, quote, text: quote, supportKind: 'EXACT_SOURCE_QUOTE',
+      canonicalUrl: record.officialSourceUrl, sourceAdmissionOptions: { targetDate }
+    };
+    const issue = {
+      issueId, subject: record.principleSummary || record.ruleTitle || record.id,
+      population, domain, operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE',
+      governingAuthority: auth, sourceSections: [], lifecycle: {},
+      evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED',
+      verifiedClaims: [claimObj], sources: [record], gaps: []
+    };
+    return {
+      query, standard: 'SFRS_I', provider, history: [],
+      response: {
+        scenarioState: {
+          scenarioType: 'STATUTORY_ADVISORY', transactionTitle: query, amount: 0,
+          transactionCurrency: 'SGD', functionalCurrency: 'SGD', transactionDate: '', eventDate: '',
+          directGroups: [], missingFacts: [], missingFields: [], isComplete: true
+        },
+        evidenceQuality: { eligibleRecords: [record], missingFacts: [], targetDate }
+      },
+      workstreams: {
+        query, issuePlan: {}, requestCompletenessContext: {},
+        workstreams: [{
+          id: 'ws-' + issueId, authority: auth, domain, sourceSections: [], populations: [population],
+          issues: [issue], evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED',
+          verifiedClaims: [claimObj], sources: [record], gaps: []
+        }],
+        evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED', status: 'VERIFIED', gaps: []
+      }
+    };
+  };
+
+  const runAud01 = async (record, query, domain, auth, quote, claimText) => {
+    const call = async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        return JSON.stringify({ verdicts: packet.claims.map(item => ({ claimId: item.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+      }
+      const passage = packet.evidencePassages[0];
+      return JSON.stringify({
+        claims: [{ id: 'test-claim', kind: 'RULE', text: claimText, supportIds: [passage.id], factRefs: [], issueId: passage.issueId }]
+      });
+    };
+    return tryGenerateGroundedSynthesis(makeSynthInput(record, query, domain, auth, quote), { call });
+  };
+
+  const momQuote = 'Employee resigns and does not serve the notice period | Within 7 days of the last day of employment.';
+  for (const faithful of [
+    'If an employee resigns without serving the notice period, payment is due within 7 days after the last day of employment.',
+    'If an employee resigns without serving the notice period, payment is due within 7 days from the last day of employment.'
+  ]) {
+    const res = await runAud01(momRecord, 'When must final salary be paid if an employee resigns without notice?', 'MOM_EMPLOYMENT', 'MOM', momQuote, faithful);
+    assert.ok(res, `MOM 7-day paraphrase should be retained: ${faithful}`);
+    assert.ok(res.verification.admittedClaimIds.includes('test-claim'));
+  }
+
+  for (const counterfactual of [
+    'If an employee resigns without serving the notice period, payment is due within 7 working days of the last day of employment.',
+    'If an employee resigns without serving the notice period, payment is due within 7 days before the last day of employment.',
+    'If an employee resigns without serving the notice period, payment is due within 7 days prior to the last day of employment.',
+    'If an employee resigns without serving the notice period, payment is due within 14 days of the last day of employment.'
+  ]) {
+    await assert.rejects(
+      runAud01(momRecord, 'When must final salary be paid if an employee resigns without notice?', 'MOM_EMPLOYMENT', 'MOM', momQuote, counterfactual),
+      /no supportable claims/,
+      `Counterfactual MOM claim must be withheld: ${counterfactual}`
+    );
+  }
+
+  const whtRateQuote = 'For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees. This is not the final tax.';
+  const whtParaphrase = 'For services provided in Singapore by a non-resident company, the prevailing Corporate Income Tax rate of 17% applies, subject to any applicable DTA.';
+  const whtRes = await runAud01(whtRecord, 'What WHT rate applies to services provided in Singapore by a non-resident company?', 'IRAS_INCOME_TAX', 'IRAS', whtRateQuote, whtParaphrase);
+  assert.ok(whtRes, 'Faithfully scoped 17% WHT paraphrase must pass AUD-01');
+  assert.ok(whtRes.verification.admittedClaimIds.includes('test-claim'));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6D: Multi-concept live-style replays for 6b and 6c -> 0 live fetches
+// ---------------------------------------------------------------------------
+{
+  const multiConceptReplays = [
+    {
+      label: '6b multi-concept live-style',
+      authority: 'IRAS',
+      query: 'When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?',
+      interpretation: {
+        schemaVersion: 2,
+        jurisdiction: ['Singapore'],
+        authorityCandidates: ['IRAS'],
+        contextualAuthorities: [],
+        domain: 'IRAS_INCOME_TAX',
+        population: 'COMPANY',
+        primarySubject: 'Withholding tax on non-resident service fees, treaty relief and filing deadline',
+        concepts: [
+          { concept: 'WHT applicability on non-resident service fees', role: 'PRIMARY' },
+          { concept: 'Tax treaty effect on withholding tax', role: 'PRIMARY' },
+          { concept: 'WHT filing and payment deadline', role: 'PRIMARY' }
+        ],
+        requestedOperation: 'EXPLAIN_RULE',
+        requiresUserSpecificFacts: true,
+        factsExplicitlyProvided: [],
+        confidence: 0.97,
+        issues: [{
+          subject: 'Withholding tax on non-resident service fees, treaty relief and filing deadline',
+          population: 'COMPANY',
+          domain: 'IRAS_INCOME_TAX',
+          governingAuthorities: ['IRAS'],
+          contextualAuthorities: [],
+          operation: 'EXPLAIN_RULE',
+          mappedTopicIds: ['iras-withholding-tax-management-fees', 'iras-wht-treaty-relief', 'iras-wht-filing-payment-due-date'],
+          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+          confidence: 0.97
+        }]
+      }
+    },
+    {
+      label: '6c multi-concept COMPANY / DETERMINE_TREATMENT',
+      authority: 'CPF',
+      query: 'What is the CPF contribution due date, grace period, and late-payment interest for a company?',
+      interpretation: {
+        schemaVersion: 2,
+        jurisdiction: ['Singapore'],
+        authorityCandidates: ['CPF'],
+        contextualAuthorities: [],
+        domain: 'CPF_PAYROLL',
+        population: 'COMPANY',
+        primarySubject: 'CPF contribution due date, grace period and late-payment interest',
+        concepts: [
+          { concept: 'Month-end CPF contribution due date', role: 'PRIMARY' },
+          { concept: 'Grace period cutoff by 14th of following month', role: 'PRIMARY' },
+          { concept: 'Late-payment interest at 1.5% per month and $5 minimum', role: 'PRIMARY' }
+        ],
+        requestedOperation: 'DETERMINE_TREATMENT',
+        requiresUserSpecificFacts: true,
+        factsExplicitlyProvided: [],
+        confidence: 0.97,
+        issues: [{
+          subject: 'CPF contribution due date, grace period and late-payment interest',
+          population: 'COMPANY',
+          domain: 'CPF_PAYROLL',
+          governingAuthorities: ['CPF'],
+          contextualAuthorities: [],
+          operation: 'DETERMINE_TREATMENT',
+          mappedTopicIds: ['cpf-contribution-due-dates'],
+          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+          confidence: 0.97
+        }]
+      }
+    }
+  ];
+
+  for (const replay of multiConceptReplays) {
+    assert.ok(validateSemanticQuestionInterpretation(replay.interpretation, replay.query), replay.label);
+    defaultSourceCache.clear();
+    let evaluated;
+    const fetches = [];
+    globalThis.fetch = async (input, init) => {
+      const url = String(input?.url || input);
+      if (new URL(url).hostname === 'api.openai.com') {
+        const messages = JSON.parse(init.body).messages;
+        if (messages.at(-1).content.includes('Interpret this question:')) return reply(replay.interpretation);
+        return reply({ claims: [] });
+      }
+      fetches.push(url);
+      throw new TypeError(`Unexpected live official fetch in ${replay.label}: ${url}`);
+    };
+    try {
+      const res = await processAccountingQuery(
+        replay.query, null, 'SFRS_I', provider, 'offline-test',
+        [{ id: 'q', sender: 'user', text: replay.query }],
+        { journal: false, statutory: true },
+        { onAuthorityWorkstreams: value => { evaluated = value; } }
+      );
+      assert.equal(fetches.length, 0, `${replay.label} must be satisfied locally with 0 live fetches (got ${fetches.length})`);
+      for (const pattern of expectedRules[replay.authority]) assert.match(res.messageText, pattern, replay.label);
+      const issues = evaluated?.workstreams.flatMap(s => s.issues) || [];
+      assert.ok(issues.length > 0, `${replay.label} must evaluate at least one issue`);
+      for (const issue of issues) {
+        assert.equal(issue.evidenceStatus, 'VERIFIED', `${replay.label} issue must be VERIFIED`);
+        assert.ok(!issue.gaps.some(g => g.code === 'ISSUE_CONCEPT_UNCOVERED'), `${replay.label} must have zero ISSUE_CONCEPT_UNCOVERED gaps`);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6D: Multi-clause specific WHT treaty queries must be withheld
+// ---------------------------------------------------------------------------
+{
+  const whtServicesSourceText = readFileSync(
+    new URL('../fixtures/statutoryKnowledge20261027b/iras-mas-wht-services-native.html', import.meta.url),
+    'utf8'
+  );
+  const canonicalTreatyConcept = {
+    id: 'semantic_effect_of_a_tax_treaty_on_withholding_tax_applic',
+    label: 'Effect of a tax treaty on withholding-tax applicability',
+    terms: ['tax treaty effect', 'withholding-tax applicability']
+  };
+  const arbitraryTreatyConcept = {
+    id: 'arbitrary-wht-treaty-effect',
+    label: 'Tax treaty effect on withholding tax',
+    terms: ['tax treaty', 'withholding tax']
+  };
+
+  for (const generalQuery of [
+    'When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?',
+    'How do tax treaties affect withholding tax on payments to non-residents?'
+  ]) {
+    for (const concept of [canonicalTreatyConcept, arbitraryTreatyConcept]) {
+      assert.equal(supportGeneralIrasRuleConcept({
+        sourceText: whtServicesSourceText,
+        query: generalQuery,
+        domainId: 'IRAS_CORPORATE_TAX',
+        topicIds: ['iras-withholding-tax', 'iras-wht-treaty-relief'],
+        subject: concept.label,
+        population: 'COMPANY',
+        concepts: [concept]
+      }), true, `General treaty query must stay supported (${concept.id}): ${generalQuery}`);
+    }
+  }
+
+  const specificMultiClauseTreatyQueries = [
+    'We are paying royalties to a Japanese company. How does a tax treaty affect it?',
+    'If our Singapore company pays royalties of S$50,000 to a UK licensor, how does a tax treaty affect WHT?',
+    'We pay consulting fees of S$50,000 to a Japanese company. How does a tax treaty affect it?',
+    'If a company pays service fees of S$50,000 to a UK consultant, how does a tax treaty affect WHT?',
+    'We pay service fees to a U.S. company. How does a tax treaty affect it?',
+    'We are engaging a U.K. consultant for work. How does a tax treaty affect WHT?'
+  ];
+
+  for (const specificQuery of specificMultiClauseTreatyQueries) {
+    for (const concept of [canonicalTreatyConcept, arbitraryTreatyConcept]) {
+      assert.equal(supportGeneralIrasRuleConcept({
+        sourceText: whtServicesSourceText,
+        query: specificQuery,
+        domainId: 'IRAS_CORPORATE_TAX',
+        topicIds: ['iras-withholding-tax', 'iras-wht-treaty-relief'],
+        subject: concept.label,
+        population: 'COMPANY',
+        concepts: [concept]
+      }), false, `Multi-clause specific treaty query must return false from supportGeneralIrasRuleConcept (${concept.id}): ${specificQuery}`);
+    }
+
+    const interpretation = {
+      schemaVersion: 2,
+      jurisdiction: ['Singapore'],
+      authorityCandidates: ['IRAS'],
+      contextualAuthorities: [],
+      domain: 'IRAS_INCOME_TAX',
+      population: 'COMPANY',
+      primarySubject: 'Effect of a tax treaty on withholding-tax applicability',
+      concepts: [{ concept: 'Tax treaty effect on withholding tax', role: 'PRIMARY' }],
+      requestedOperation: 'EXPLAIN_RULE',
+      requiresUserSpecificFacts: true,
+      factsExplicitlyProvided: [],
+      confidence: 0.97,
+      issues: [{
+        subject: 'Effect of a tax treaty on withholding-tax applicability',
+        population: 'COMPANY',
+        domain: 'IRAS_INCOME_TAX',
+        governingAuthorities: ['IRAS'],
+        contextualAuthorities: [],
+        operation: 'EXPLAIN_RULE',
+        mappedTopicIds: ['iras-withholding-tax', 'iras-wht-treaty-relief'],
+        evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+        confidence: 0.97
+      }]
+    };
+    assert.ok(validateSemanticQuestionInterpretation(interpretation, specificQuery), specificQuery);
+    const understanding = { mode: 'SEMANTIC_INTERPRETATION', interpretation };
+    const reconciled = reconcileQuestionUnderstanding(specificQuery, classifyQuestion(specificQuery), understanding);
+    const offlineWorkstreams = await buildAuthorityWorkstreams(specificQuery, reconciled.issuePlan, {
+      questionUnderstanding: understanding,
+      groundingOptions: {
+        fetchOptions: {
+          customFetch: async url => {
+            throw new TypeError(`Simulated official-source offline failure: ${String(url)}`);
+          }
+        }
+      }
+    });
+    const workstreamIssues = offlineWorkstreams.workstreams.flatMap(s => s.issues);
+    assert.ok(workstreamIssues.length > 0, `Specific treaty workstream must produce IRAS issue: ${specificQuery}`);
+    assert.ok(workstreamIssues.every(issue => issue.evidenceStatus !== 'VERIFIED'),
+      `Specific multi-clause treaty workstream must remain unresolved/unverified: ${specificQuery}`);
+
+    defaultSourceCache.clear();
+    let evaluated;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input?.url || input);
+      if (new URL(url).hostname === 'api.openai.com') {
+        const messages = JSON.parse(init.body).messages;
+        if (messages.at(-1).content.includes('Interpret this question:')) return reply(interpretation);
+        return reply({ claims: [] });
+      }
+      throw new TypeError(`Simulated official-source offline failure: ${url}`);
+    };
+    try {
+      const res = await processAccountingQuery(
+        specificQuery, null, 'SFRS_I', provider, 'offline-test',
+        [{ id: 'q-specific-treaty', sender: 'user', text: specificQuery }],
+        { journal: false, statutory: true },
+        { onAuthorityWorkstreams: value => { evaluated = value; } }
+      );
+      if (evaluated) {
+        const issues = evaluated.workstreams.flatMap(s => s.issues);
+        assert.ok(issues.every(issue => issue.evidenceStatus !== 'VERIFIED'),
+          `Specific multi-clause treaty query must remain unresolved/unverified: ${specificQuery}`);
+      }
+      assert.doesNotMatch(res.messageText, /DTA can change withholding-tax treatment for covered income/i,
+        `Specific multi-clause treaty query must withhold generic treaty conclusion: ${specificQuery}`);
+      assert.match(res.messageText, /unresolved|incomplete|not verified|cannot establish|cannot be established|does not cover|evidence gap/i,
+        `Specific multi-clause treaty query must report unresolved/withheld evidence: ${specificQuery}`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6D: Bounded per-request live discovery fan-out cap
+// ---------------------------------------------------------------------------
+{
+  const candidatePool = Array.from({ length: 12 }, (_, idx) =>
+    `https://www.iras.gov.sg/taxes/corporate-income-tax/company-tax-residency-eci-foreign-income-guide-${idx + 1}`
+  );
+  let uncachedDiscoveryFetches = 0;
+  const discoveryUrls = new Set(candidatePool);
+  const discoveryAdapter = {
+    async discoverOfficialSourceCandidates() {
+      return candidatePool.slice(0, 4);
+    },
+    getCandidateTitle() { return 'Company Tax Residency ECI Foreign-Sourced Income'; },
+    getLastFetchTrace() { return []; }
+  };
+  const officialDomainSearchAdapter = {
+    async searchOfficialDomainCandidates() {
+      return candidatePool.slice(4, 12);
+    },
+    getCandidateTitle() { return 'Company Tax Residency ECI Foreign-Sourced Income'; },
+    getLastSearchTrace() { return []; }
+  };
+  const customFetch = async (urlValue) => {
+    const url = String(urlValue);
+    if (discoveryUrls.has(url)) uncachedDiscoveryFetches++;
+    return new Response('<html><head><title>Company Tax Residency ECI Foreign-Sourced Income | IRAS</title></head><body><main><p>Unrelated general page.</p></main></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' }
+    });
+  };
+  const webRetriever = new ControlledWebRetriever(undefined, new SourceCache());
+  await resolveMappedOfficialSourceFallback(
+    ['iras-corporate-tax-residency', 'iras-cit-eci', 'iras-foreign-sourced-income'],
+    'company tax residency ECI foreign sourced income discovery cap test',
+    defaultAdvancedSourceRetriever,
+    {
+      webRetriever,
+      discoveryAdapter,
+      officialDomainSearchAdapter,
+      authorityLevelDiscovery: true,
+      fetchOptions: { customFetch, timeoutMs: 2000, useCache: false }
+    }
+  );
+  assert.ok(uncachedDiscoveryFetches > 0 && uncachedDiscoveryFetches <= 8,
+    `Discovery fan-out must be bounded to <= 8 uncached fetches overall (got ${uncachedDiscoveryFetches})`);
+
+  uncachedDiscoveryFetches = 0;
+  await resolveMappedOfficialSourceFallback(
+    ['iras-corporate-tax-residency', 'iras-cit-eci', 'iras-foreign-sourced-income'],
+    'company tax residency ECI foreign sourced income discovery cap with prior evidence',
+    defaultAdvancedSourceRetriever,
+    {
+      webRetriever: new ControlledWebRetriever(undefined, new SourceCache()),
+      discoveryAdapter,
+      officialDomainSearchAdapter,
+      localEvidenceAdequate: true,
+      fetchOptions: { customFetch, timeoutMs: 2000, useCache: false }
+    }
+  );
+  assert.ok(uncachedDiscoveryFetches > 0 && uncachedDiscoveryFetches <= 6,
+    `Discovery fan-out must be bounded to <= 6 uncached fetches when local/mapped evidence exists (got ${uncachedDiscoveryFetches})`);
+}
+
 mock.timers.reset();

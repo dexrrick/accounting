@@ -1682,11 +1682,13 @@ function practicalRuleIssueTextSupport(
     const cpfEmployeeRuleProof = topicAuthority === 'CPF' && topic.domainId === 'CPF_CONTRIBUTIONS' &&
       (supportStatutoryKnowledgeRule(coverageRequest) === true ||
         ['cpf-ordinary-wages', 'cpf-additional-wages', 'cpf-bonus-backpay'].includes(topic.id) && expansionSupport === true);
+    const cpfDueDateRuleProof = topic.id === 'cpf-contribution-due-dates' &&
+      supportIrasCpfCoverageRule({ ...coverageRequest, officialUrl: record?.officialSourceUrl }) === true;
     const allowedOperations = expansionSupport === true || topicAuthority === 'ACRA' || topicAuthority === 'MAS'
       ? ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT',
           ...(topic.id === 'mas-fund-management-exemptions' ? ['DETERMINE_TREATMENT'] : []),
           ...(topicAuthority === 'CPF' && supportStatutoryKnowledgeRule(coverageRequest) === true ? ['CALCULATE'] : [])]
-      : ['EXPLAIN_RULE', 'FILING_REQUIREMENT'];
+      : ['EXPLAIN_RULE', 'FILING_REQUIREMENT', ...(cpfDueDateRuleProof ? ['DETERMINE_TREATMENT'] : [])];
     const hasSpecificMOMPopulationRequest = /\b(?:my|our|this|that|a specific|named)\s+(?:employee|worker|person|annual leave|leave entitlement|leave balance)\b/i
       .test(`${query}\n${issue.subject}`);
     const unknownMOMGeneralRule = topicAuthority === 'MOM' && issue.population === 'UNKNOWN' &&
@@ -1695,7 +1697,9 @@ function practicalRuleIssueTextSupport(
     const populationMatches = topicAuthority === 'MOM'
       ? ['EMPLOYEE', 'EMPLOYER'].includes(issue.population) || unknownMOMGeneralRule
       : topicAuthority === 'CPF'
-        ? issue.population === 'EMPLOYER' || issue.population === 'EMPLOYEE' && cpfEmployeeRuleProof &&
+        ? issue.population === 'EMPLOYER' ||
+          (cpfDueDateRuleProof && issue.population === 'COMPANY') ||
+          issue.population === 'EMPLOYEE' && cpfEmployeeRuleProof &&
           ['EXPLAIN_RULE', 'CALCULATE'].includes(issue.operation)
         : issue.population === expectedPopulation ||
           topic.id === 'mas-fund-management-exemptions' && issue.population === 'FUND';
@@ -1726,7 +1730,7 @@ function practicalRuleIssueTextSupport(
     }
     if (coverageSupport !== true) return false;
     if (concept) {
-      const conceptRequest = { ...coverageRequest, subject: [concept.label, ...concept.terms].join(' ') };
+      const conceptRequest = { ...coverageRequest, subject: [concept.label, ...concept.terms].join(' '), officialUrl: record?.officialSourceUrl };
       const conceptSupport = supportPracticalExpansionRule(conceptRequest) ?? supportIrasCpfCoverageRule(conceptRequest) ??
         supportMomAcraMasCoverageRule(conceptRequest);
       if (conceptSupport !== true) return false;
@@ -2448,7 +2452,7 @@ function issueClaimCoverage(
           : textSupportsTopic(claim.quote, topic, requireAcraDeadlineTable) &&
             supportsIssueSubject(claim.quote, issue, topic, concepts, originalQuery) ||
             authority === 'IRAS' && concepts.some(concept => concept.topicIds.includes(topic.id) &&
-              generalIrasRuleConceptSupport(claim.quote, issue, [topic], [concept]) === true);
+              generalIrasRuleConceptSupport(claim.quote, issue, [topic], [concept], originalQuery) === true);
       return Boolean(record && passesBoundedStatutoryAdvisorySupport(claim.quote, authority, issue, topics, originalQuery) &&
         (issueTopicBound && (tableOwnsDeadlineIssue || supportsTopic) || momCanonicalAliasClaim));
     });
@@ -2491,7 +2495,7 @@ function issueClaimCoverage(
       if (concept.id.startsWith('acra_annual_return_')) {
         return supportsAcraAnnualReturnDeadlineConcept(claim.quote, concept.id);
       }
-      const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, topics, [concept]);
+      const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, topics, [concept], originalQuery);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
         ? matchesRequestedQuestionConcept(claim.quote, concept)
@@ -2988,7 +2992,7 @@ async function evaluateIssue(
       if (isGenericMomPartIvCoverageConcept(concept)) {
         return momPartIvCoverageConceptSupport(claim.quote, issue, evidenceTopics, concept, query);
       }
-      const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, evidenceTopics, [concept]);
+      const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, evidenceTopics, [concept], query);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
         ? matchesRequestedQuestionConcept(claim.quote, concept)

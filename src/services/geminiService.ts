@@ -8,8 +8,10 @@ import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenario
 import {
   extractAllExplicitTransactionDates,
   extractExplicitTransactionDate,
+  extractStatedPaymentInstrument,
   isOutgoingRentPaymentTransaction,
   isPendingRentPayment,
+  isPhysicalCashAccount,
   matchBasicTransaction,
   RENT_PAYMENT_TREATMENT_FIELD,
   resolveBasicOwnerDrawingsFollowUp,
@@ -1165,36 +1167,50 @@ function hasExclusiveAccountingJournalScope(
     interpretation.contextualAuthorities.every(authority => authority === 'UNKNOWN' || accountingAuthorities.includes(authority));
 }
 
-/** Keep a journal-selected payment statement on the accounting path when the model adds an unrequested tax outcome. */
+const EXPLICIT_STATUTORY_ADVISORY_CUE_PATTERN = /\b(?:confirm\s+whether|check\s+whether|determine\s+whether|can\s+we\s+claim|deductib(?:le|ility)|explain|advise|assess|eligib\w*|qualif\w*|treaty|filing\s+deadline|due\s+date|under\s+(?:iras|mom|acra|mas|cpf))\b/i;
+
+/** Keep a journal-selected declarative bookkeeping statement on the accounting path when the model adds unrequested tax issues. */
 function scopeSelectedPaymentJournal(
   query: string,
   understanding: SemanticQuestionUnderstanding,
   classification: QuestionClassificationResult
 ): SemanticQuestionUnderstanding {
   const interpretation = understanding.interpretation;
-  if (understanding.assessmentStatus !== 'PASSED' || interpretation?.issues?.length !== 2 ||
-      classification.authorities.length || classification.taxAnalysisRequired || classification.regulatoryAnalysisRequired ||
-      /[?]|[.!]\s+\S|\b(?:and|or|deduct\w*|writ(?:e|ing)\b.+\boff|claim\w*)\b/i.test(query) ||
+  if (understanding.assessmentStatus !== 'PASSED' || !interpretation?.issues?.length ||
+      usesIrasEvidencePolicy(classification, query) || classification.regulatoryAnalysisRequired ||
+      query.includes('?') || EXPLICIT_STATUTORY_ADVISORY_CUE_PATTERN.test(query) ||
+      /\bs[- ]?plate\b|\bprivate\s+cars?\b|\b(?:private\s+)?(?:motor|passenger)\s+cars?\b|\bregulation\s*27\b|\breg\s*27\b/i.test(query) ||
       getSemanticQueryClauses(query).length !== 1) return understanding;
 
-  const journalIssue = interpretation.issues.find(issue => issue.domain === 'ACCOUNTING' &&
-    issue.operation === 'PREPARE_JOURNAL' && issue.contextualAuthorities.length === 0);
-  const taxIssue = interpretation.issues.find(issue => issue.domain === 'IRAS_INCOME_TAX' &&
-    issue.operation === 'CHECK_ELIGIBILITY' && issue.governingAuthorities.includes('IRAS'));
-  if (!journalIssue || !taxIssue || !hasAffirmativeCompletedSettlement(query)) return understanding;
-  const amounts = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(query, true);
-  if (amounts.length !== 1 || !amounts[0].rail) return understanding;
+  const journalIssues = interpretation.issues.filter(issue =>
+    issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL');
+  const onlyAccountingOrUnrequestedIras = interpretation.issues.every(issue =>
+    (issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL') ||
+    issue.domain === 'IRAS_GST' || issue.domain === 'IRAS_INCOME_TAX');
+  if (journalIssues.length === 0 || !onlyAccountingOrUnrequestedIras) return understanding;
+
+  const isAccountingOrUnknown = (authority: string) =>
+    authority === 'ACCOUNTING_STANDARDS' || authority === 'IFRS_FOUNDATION' || authority === 'UNKNOWN';
+  const primaryJournalIssue = journalIssues[0];
+  const scopedIssues = journalIssues.map(issue => ({
+    ...issue,
+    contextualAuthorities: issue.contextualAuthorities.filter(isAccountingOrUnknown)
+  }));
+  const alreadyScoped = scopedIssues.length === interpretation.issues.length &&
+    interpretation.contextualAuthorities.every(isAccountingOrUnknown) &&
+    journalIssues.every((issue, idx) => issue.contextualAuthorities.length === scopedIssues[idx].contextualAuthorities.length);
+  if (alreadyScoped) return understanding;
 
   const scoped = validateSemanticQuestionInterpretation({
     ...interpretation,
-    domain: journalIssue.domain,
-    population: journalIssue.population,
-    authorityCandidates: journalIssue.governingAuthorities,
+    domain: primaryJournalIssue.domain,
+    population: primaryJournalIssue.population,
+    authorityCandidates: primaryJournalIssue.governingAuthorities,
     contextualAuthorities: [],
-    primarySubject: journalIssue.subject,
-    concepts: [{ concept: journalIssue.subject, role: 'PRIMARY' }],
-    requestedOperation: journalIssue.operation,
-    issues: [journalIssue]
+    primarySubject: primaryJournalIssue.subject,
+    concepts: [{ concept: primaryJournalIssue.subject, role: 'PRIMARY' }],
+    requestedOperation: primaryJournalIssue.operation,
+    issues: scopedIssues
   }, query);
   return scoped ? { ...understanding, interpretation: scoped } : understanding;
 }
@@ -2034,8 +2050,7 @@ async function processAccountingQueryCore(
     outputJournalRequested
   );
   throwIfRequestAborted(signal);
-  const rawQuestionUnderstanding = outputJournalRequested && outputPreference?.statutory === false && !hasImages &&
-    !activeScenario && !semanticConversation?.turns.length && !semanticConversation?.extractiveSummary
+  const rawQuestionUnderstanding = outputJournalRequested && outputPreference?.statutory === false && !hasImages
     ? scopeSelectedPaymentJournal(userInput, providerQuestionUnderstanding, deterministicClassification)
     : providerQuestionUnderstanding;
   if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
@@ -2479,17 +2494,26 @@ async function processAccountingQueryCore(
         ? deterministicScenario
         : { ...deterministicScenario, directGroups: groups };
       profiler.recordFirstVisibleResponse();
+      const explicitBookkeepingOnlyPreference = Boolean(
+        outputJournalRequested &&
+        outputPreference?.statutory === false &&
+        !irasEvidenceRequired &&
+        !independentAdvisoryClause &&
+        !classification.regulatoryAnalysisRequired &&
+        !userInput.includes('?') &&
+        !EXPLICIT_STATUTORY_ADVISORY_CUE_PATTERN.test(userInput)
+      );
       const pureBookkeepingJournalScope = Boolean(
         !irasEvidenceRequired &&
-        (!authorityEvidencePresentation || accountingOnlyAuthorityPlan) &&
+        (!authorityEvidencePresentation || accountingOnlyAuthorityPlan || explicitBookkeepingOnlyPreference) &&
         !independentAdvisoryClause &&
-        !separateStatutoryIssue &&
+        (!separateStatutoryIssue || explicitBookkeepingOnlyPreference) &&
         !classification.regulatoryAnalysisRequired &&
         groundedScenario.queryIntent !== 'STATUTORY_ADVISORY' &&
         groundedScenario.queryIntent !== 'HYBRID'
       );
       if (leaseJournalScope || pureBookkeepingJournalScope) {
-        if (leaseJournalScope) authorityEvidencePresentation = undefined;
+        if (leaseJournalScope || explicitBookkeepingOnlyPreference) authorityEvidencePresentation = undefined;
         const journal = {
           ...groundedScenario,
           singaporeTaxTreatmentSummary: undefined,
@@ -3395,7 +3419,8 @@ export function renderStructuredOfflineResponse(
         .map(l => {
           const side = l.debit > 0 ? 'Debit' : 'Credit';
           const amt = l.debit > 0 ? l.debit : l.credit;
-          return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**`;
+          const bankNote = l.accountCode === '1010' && l.lineExplanation ? ` *(${l.lineExplanation})*` : '';
+          return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${bankNote}`;
         })
         .join('\n');
       const settlementFootnote = runningRemainingPayableCents > 0
@@ -3474,14 +3499,16 @@ export function renderStructuredOfflineResponse(
     const amt = parsed.amount;
     const exp = parsed.expenseAccountName;
     const pay = parsed.paymentMethodAccountName || 'Cash at Bank';
+    const expInstrument = !isPhysicalCashAccount(pay) ? extractStatedPaymentInstrument(parsed.rawQuery || '') : undefined;
+    const payViaNote = expInstrument ? ` *(${expInstrument === 'cheque' ? 'by cheque' : `via ${expInstrument}`})*` : '';
 
     const replyText = `### Under ${std1} (*Presentation of Financial Statements - Accrual Basis*)\n\n` +
       `Here is the complete double entry for your **${exp}** of **${parsed.functionalCurrency} ${amt.toLocaleString()}**:\n\n` +
       `* **Debit**: **${exp} (P&L - Operating Expense)** — **${parsed.functionalCurrency} ${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}**\n` +
-      `* **Credit**: **${pay} (Current Asset)** — **${parsed.functionalCurrency} ${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}**\n\n` +
+      `* **Credit**: **${pay} (Current Asset)** — **${parsed.functionalCurrency} ${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}**${payViaNote}\n\n` +
       `#### Accounting Rationale:\n` +
       `1. **Debit Reason**: Operating expenses increase on the debit side under ${std1} §28, reducing profit for the period.\n` +
-      `2. **Credit Reason**: Asset accounts (Cash at Bank) decrease on the credit side as funds flow out to settle the expense.\n` +
+      `2. **Credit Reason**: Asset accounts (${pay}${expInstrument ? `, ${expInstrument === 'cheque' ? 'by cheque' : `via ${expInstrument}`}` : ''}) decrease on the credit side as funds flow out to settle the expense.\n` +
       `3. **Balance Sheet & P&L Impact**: Total Assets decrease by ${parsed.functionalCurrency} ${amt.toLocaleString()}, and Net Profit decreases by ${parsed.functionalCurrency} ${amt.toLocaleString()}.`;
 
     return {

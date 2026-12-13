@@ -8,6 +8,7 @@ import type {
 } from '../types/accounting';
 import { getCitation } from '../standards/standardsKnowledge';
 import { formatSingaporeDate } from '../utils/dateUtils';
+import { extractStatedPaymentInstrument, isPhysicalCashAccount } from './basicTransactions';
 import { formatFxRateEquation } from '../utils/fxRatePresentation';
 
 export function calculateDoubleEntries(
@@ -134,7 +135,12 @@ export function calculateDoubleEntries(
         category: 'ASSET',
         debit: 0,
         credit: amt,
-        lineExplanation: `Settlement of expense via cash/bank fund transfer.`
+        lineExplanation: (() => {
+          const stated = !isPhysicalCashAccount(paymentAccount) ? extractStatedPaymentInstrument(scenario.rawQuery || '') : undefined;
+          return stated
+            ? `Settlement of expense ${stated === 'cheque' ? 'by cheque' : `via ${stated}`}.`
+            : `Settlement of expense via cash/bank fund transfer.`;
+        })()
       }
     ];
 

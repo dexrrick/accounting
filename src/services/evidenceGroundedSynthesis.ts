@@ -1345,9 +1345,9 @@ const NUMERIC_GENERIC_ANCHORS = new Set([
   'rate', 'rates', 'sum', 'tax', 'the', 'threshold', 'time', 'to', 'under', 'value', 'was', 'week', 'weeks', 'with',
   'within', 'year', 'years', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
   'september', 'october', 'november', 'december', 'pay', 'paid', 'payment', 'payments', 'payable', 'due',
-  'made', 'must', 'shall', 'be', 'been', 'is', 'are', 'was', 'were', 'has', 'have', 'had', 'can', 'cannot', 'not',
+  'made', 'must', 'shall', 'be', 'been', 'are', 'were', 'has', 'have', 'had', 'can', 'cannot', 'not',
   'could', 'will', 'company', 'claimed', 'claims', 'claim', 'last', 'final', 'end', 'ends', 'expiry',
-  'including'
+  'including', 'impose', 'imposed', 'subject', 'depending'
 ]);
 
 function numberWordValue(words: string): number | undefined {
@@ -1426,10 +1426,19 @@ function numericAssertions(text: string, sourceContext = ''): NumericAssertion[]
         temporalDirection = 'point';
       }
     } else if (unit.startsWith('duration:') || unit.startsWith('ordinal:')) {
-      const relation = /\b(after|following|before|prior to|preceding|from|since|until|through)\b/i.exec(immediateAfter);
+      const hasForwardDeadlineCue = unit.startsWith('duration:') &&
+        /\b(?:within|no\s+later\s+than|not\s+later\s+than)\s*$/i.test(before.replace(/[\s\-–—,:;]+$/, ''));
+      const relation = hasForwardDeadlineCue && /^\s*of\b/i.test(immediateAfter)
+        ? /^\s*(of)\b/i.exec(immediateAfter)
+        : /\b(after|following|before|prior to|preceding|from|since|until|through)\b/i.exec(immediateAfter);
       if (relation) {
-        temporalDirection = /^(?:after|following|since)$/i.test(relation[1]) ? 'after' :
-          /^(?:before|prior to|preceding)$/i.test(relation[1]) ? 'before' : relation[1].toLowerCase();
+        const relationWord = relation[1].toLowerCase();
+        temporalDirection = /^(?:after|following|since)$/i.test(relationWord) ||
+          (hasForwardDeadlineCue && /^(?:of|from)$/i.test(relationWord))
+          ? 'after'
+          : /^(?:before|prior to|preceding)$/i.test(relationWord)
+            ? 'before'
+            : relationWord;
         const triggerText = immediateAfter.slice(relation.index + relation[0].length);
         triggerAnchors = numericAnchors(triggerText);
         relativeAfterPeriodBoundary = temporalDirection === 'after' &&
