@@ -601,4 +601,262 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     `Discovery fan-out must be bounded to <= 6 uncached fetches when local/mapped evidence exists (got ${uncachedDiscoveryFetches})`);
 }
 
+// ---------------------------------------------------------------------------
+// Workstream 3A: IRAS WHT 17% company rate adjacent quote + general DTA sub-concepts
+// ---------------------------------------------------------------------------
+{
+  const { isIrasWhtCompanyRatePassage } = await import('../../src/retrieval/irasMasKnowledge20261027b.ts');
+  const whtUrl = 'https://www.iras.gov.sg/taxes/withholding-tax/payments-to-non-resident-company/payments-that-are-subject-to-withholding-tax';
+  const companyRatePara = 'For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees. This is not the final tax. If the non-resident company wishes to claim deduction for the expenses incurred in deriving the service income, it must submit the certified accounts and tax computation for IRAS\' examination. When the net income and tax have been determined, any tax withheld in excess of the tax on the net income will be refunded.';
+  const adjacentDtaPara = 'If the company is a resident of a jurisdiction with which Singapore has an Avoidance of Double Tax Agreement (DTA), the DTA may provide for relief from double taxation, depending on the provision of the DTA.';
+  assert.equal(isIrasWhtCompanyRatePassage(`${companyRatePara}\n\n${adjacentDtaPara}`, whtUrl), true,
+    'Verbatim 17% non-resident company rate passage with adjacent IRAS DTA paragraph must stay allowed');
+  assert.equal(isIrasWhtCompanyRatePassage(`${companyRatePara}\n\nAnother fee is taxed at 17%.`, whtUrl), false,
+    'An unqualified 17% outside the verbatim non-resident company rate passage must still be blocked');
+
+  const whtServicesSourceText = readFileSync(
+    new URL('../fixtures/statutoryKnowledge20261027b/iras-mas-wht-services-native.html', import.meta.url),
+    'utf8'
+  );
+  const dtaOnlySubConcept = {
+    id: 'c-dta-subconcept',
+    label: 'DTA relief applicability',
+    terms: ['double tax agreement', 'tax treaty effect']
+  };
+  assert.equal(supportGeneralIrasRuleConcept({
+    sourceText: whtServicesSourceText,
+    query: 'How do tax treaties affect withholding tax on payments to non-residents?',
+    domainId: 'IRAS_CORPORATE_TAX',
+    topicIds: ['iras-withholding-tax', 'iras-wht-treaty-relief'],
+    subject: 'Effect of a tax treaty on withholding-tax applicability',
+    population: 'COMPANY',
+    concepts: [dtaOnlySubConcept]
+  }), true, 'General DTA sub-concept without explicit "withholding tax" binds under general WHT treaty subject');
+  assert.equal(supportGeneralIrasRuleConcept({
+    sourceText: whtServicesSourceText,
+    query: 'We pay royalties to a Japanese company. How does a tax treaty affect it?',
+    domainId: 'IRAS_CORPORATE_TAX',
+    topicIds: ['iras-withholding-tax', 'iras-wht-treaty-relief'],
+    subject: 'Effect of a tax treaty on withholding-tax applicability',
+    population: 'COMPANY',
+    concepts: [dtaOnlySubConcept]
+  }), false, 'Specific-country/payment treaty query must still fail closed for DTA sub-concepts');
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 3B: MAS VCFM vs LFMC Fund + Determine_Treatment local coverage + quantitative exclusion
+// ---------------------------------------------------------------------------
+{
+  const vcfmQuery = 'We plan to launch a venture capital fund in Singapore. Should we apply as a VCFM or full LFMC, and what are the admission requirements?';
+  const vcfmReplay = {
+    schemaVersion: 2,
+    jurisdiction: ['Singapore'],
+    authorityCandidates: ['MAS'],
+    contextualAuthorities: [],
+    domain: 'MAS_FUNDS',
+    population: 'FUND',
+    primarySubject: 'VCFM versus LFMC licensing path and admission criteria',
+    concepts: [
+      { concept: 'VCFM vs LFMC', role: 'PRIMARY' },
+      { concept: 'Simplified admission criteria', role: 'PRIMARY' },
+      { concept: 'Dedicated office and representative requirements', role: 'PRIMARY' }
+    ],
+    requestedOperation: 'DETERMINE_TREATMENT',
+    requiresUserSpecificFacts: true,
+    factsExplicitlyProvided: [],
+    confidence: 0.96,
+    issues: [{
+      subject: 'VCFM versus LFMC licensing path and admission criteria',
+      population: 'FUND',
+      domain: 'MAS_FUNDS',
+      governingAuthorities: ['MAS'],
+      contextualAuthorities: [],
+      operation: 'DETERMINE_TREATMENT',
+      mappedTopicIds: ['mas-vcfm', 'mas-lfmc'],
+      evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+      confidence: 0.96
+    }]
+  };
+  assert.ok(validateSemanticQuestionInterpretation(vcfmReplay, vcfmQuery), '6f-Sibling VCFM replay must validate');
+  defaultSourceCache.clear();
+  let evaluated;
+  const fetches = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input?.url || input);
+    if (new URL(url).hostname === 'api.openai.com') {
+      const messages = JSON.parse(init.body).messages;
+      if (messages.at(-1).content.includes('Interpret this question:')) return reply(vcfmReplay);
+      return reply({ claims: [] });
+    }
+    fetches.push(url);
+    throw new TypeError(`Unexpected live official fetch in 6f-Sibling: ${url}`);
+  };
+  try {
+    const res = await processAccountingQuery(
+      vcfmQuery, null, 'SFRS_I', provider, 'offline-test',
+      [{ id: 'q-vcfm', sender: 'user', text: vcfmQuery }],
+      { journal: false, statutory: true },
+      { onAuthorityWorkstreams: value => { evaluated = value; } }
+    );
+    assert.equal(fetches.length, 0, `6f-Sibling VCFM/LFMC must resolve locally with 0 live fetches (got ${fetches.length})`);
+    const masIssues = evaluated?.workstreams.flatMap(s => s.issues) || [];
+    assert.ok(masIssues.length > 0);
+    for (const issue of masIssues) {
+      assert.equal(issue.evidenceStatus, 'VERIFIED', '6f-Sibling MAS issue must be VERIFIED');
+      assert.equal(issue.applicationStatus, 'UNRESOLVED', '6f-Sibling MAS applicationStatus must stay UNRESOLVED');
+      assert.ok(!issue.gaps.some(g => g.code === 'ISSUE_CONCEPT_UNCOVERED'), '6f-Sibling must have zero ISSUE_CONCEPT_UNCOVERED gaps');
+    }
+    assert.match(res.messageText, /simplified VCFM regime/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Negative control: quantitative portfolio threshold query must NOT be answered locally by MAS_REVIEWED_VCFM_LICENSING
+  const quantVcfmQuery = 'What is the portfolio percentage threshold for qualifying investments under the MAS VCFM regime?';
+  const quantInterpretation = {
+    ...vcfmReplay,
+    primarySubject: 'VCFM portfolio percentage threshold for qualifying investments',
+    concepts: [{ concept: 'portfolio percentage threshold for qualifying investments', role: 'PRIMARY' }],
+    issues: [{
+      ...vcfmReplay.issues[0],
+      subject: 'VCFM portfolio percentage threshold for qualifying investments',
+      mappedTopicIds: ['mas-vcfm']
+    }]
+  };
+  const quantUnderstanding = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: quantInterpretation };
+  const quantReconciled = reconcileQuestionUnderstanding(quantVcfmQuery, classifyQuestion(quantVcfmQuery), quantUnderstanding);
+  const quantWs = await buildAuthorityWorkstreams(quantVcfmQuery, quantReconciled.issuePlan, {
+    questionUnderstanding: quantUnderstanding,
+    groundingOptions: { localOnly: true }
+  });
+  assert.ok(quantWs.workstreams.flatMap(s => s.issues).every(i => i.evidenceStatus !== 'VERIFIED'),
+    'Quantitative VCFM threshold question must remain unverified when only overview guidance exists');
+}
+
+// ---------------------------------------------------------------------------
+// Workstream 3C: IRAS commercial delivery van GST under iras-gst-input-tax and iras-gst-motor-vehicles
+// ---------------------------------------------------------------------------
+{
+  const { createAuthorityEvidencePresentation } = await import('../../src/utils/authorityEvidencePresentation.ts');
+  const { renderAuthorityEvidenceResponseText } = await import('../../src/services/authorityEvidenceResponse.ts');
+  const q6g = 'A GST-registered company purchased a commercial delivery van on 01/10/2026 for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.';
+  for (const mappedTopicIds of [['iras-gst-input-tax'], ['iras-gst-motor-vehicles']]) {
+    const interp6g = {
+      schemaVersion: 2,
+      jurisdiction: ['Singapore'],
+      authorityCandidates: ['ACCOUNTING_STANDARDS', 'IRAS'],
+      contextualAuthorities: [],
+      domain: 'ACCOUNTING',
+      population: 'COMPANY',
+      primarySubject: 'Commercial delivery van purchase and input GST claimability',
+      concepts: [
+        { concept: 'Commercial delivery van purchase journal entry', role: 'PRIMARY' },
+        { concept: 'Input GST claimability on commercial delivery van purchase', role: 'PRIMARY' }
+      ],
+      requestedOperation: 'PREPARE_JOURNAL',
+      requiresUserSpecificFacts: true,
+      factsExplicitlyProvided: [],
+      confidence: 0.96,
+      issues: [
+        {
+          subject: 'Commercial delivery van purchase journal entry',
+          population: 'COMPANY',
+          domain: 'ACCOUNTING',
+          governingAuthorities: ['ACCOUNTING_STANDARDS'],
+          contextualAuthorities: [],
+          operation: 'PREPARE_JOURNAL',
+          mappedTopicIds: [],
+          evidenceRequirement: 'CASE_FACTS',
+          confidence: 0.96
+        },
+        {
+          subject: 'Input GST claimability on commercial delivery van purchase',
+          population: 'COMPANY',
+          domain: 'IRAS_GST',
+          governingAuthorities: ['IRAS'],
+          contextualAuthorities: [],
+          operation: 'DETERMINE_TREATMENT',
+          mappedTopicIds,
+          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+          confidence: 0.94
+        }
+      ]
+    };
+    const valid6g = validateSemanticQuestionInterpretation(interp6g, q6g);
+    assert.ok(valid6g, `6g interpretation must validate (${mappedTopicIds.join(',')})`);
+    const understanding6g = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: valid6g };
+    const reconciled6g = reconcileQuestionUnderstanding(q6g, classifyQuestion(q6g), understanding6g);
+    const ws6g = await buildAuthorityWorkstreams(q6g, reconciled6g.issuePlan, {
+      questionUnderstanding: understanding6g,
+      groundingOptions: { localOnly: true }
+    });
+    const irasStream = ws6g.workstreams.find(s => s.authority === 'IRAS');
+    assert.equal(irasStream?.evidenceStatus, 'VERIFIED', `6g IRAS stream must be VERIFIED (${mappedTopicIds.join(',')})`);
+    assert.equal(irasStream?.applicationStatus, 'UNRESOLVED', `6g IRAS applicationStatus must stay UNRESOLVED (${mappedTopicIds.join(',')})`);
+    assert.ok(irasStream?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'), '6g must admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS');
+    const rendered6g = renderAuthorityEvidenceResponseText(createAuthorityEvidencePresentation(ws6g), true);
+    assert.match(rendered6g, /lorries|van|motorcycle/i, '6g rendered answer must surface non-motor-car commercial vehicle exception');
+    assert.match(rendered6g, /conditions-for-claiming-input-tax/, '6g rendered answer must cite IRAS input-tax page');
+  }
+
+  // Counterfactual: pre-2023 dated commercial delivery van query must NOT admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS locally
+  {
+    const qPre2023 = 'A GST-registered company purchased a commercial delivery van on 01/06/2021 for SGD 60,000 plus 9% GST paid by bank transfer. Prepare the journal entry and confirm whether the input GST can be claimed under IRAS rules.';
+    const interpPre2023 = {
+      schemaVersion: 2,
+      jurisdiction: ['Singapore'],
+      authorityCandidates: ['ACCOUNTING_STANDARDS', 'IRAS'],
+      contextualAuthorities: [],
+      domain: 'ACCOUNTING',
+      population: 'COMPANY',
+      primarySubject: 'Commercial delivery van purchase and input GST claimability',
+      concepts: [
+        { concept: 'Commercial delivery van purchase journal entry', role: 'PRIMARY' },
+        { concept: 'Input GST claimability on commercial delivery van purchase', role: 'PRIMARY' }
+      ],
+      requestedOperation: 'PREPARE_JOURNAL',
+      requiresUserSpecificFacts: true,
+      factsExplicitlyProvided: [],
+      confidence: 0.96,
+      issues: [
+        {
+          subject: 'Commercial delivery van purchase journal entry',
+          population: 'COMPANY',
+          domain: 'ACCOUNTING',
+          governingAuthorities: ['ACCOUNTING_STANDARDS'],
+          contextualAuthorities: [],
+          operation: 'PREPARE_JOURNAL',
+          mappedTopicIds: [],
+          evidenceRequirement: 'CASE_FACTS',
+          confidence: 0.96
+        },
+        {
+          subject: 'Input GST claimability on commercial delivery van purchase',
+          population: 'COMPANY',
+          domain: 'IRAS_GST',
+          governingAuthorities: ['IRAS'],
+          contextualAuthorities: [],
+          operation: 'DETERMINE_TREATMENT',
+          mappedTopicIds: ['iras-gst-input-tax'],
+          evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS',
+          confidence: 0.94
+        }
+      ]
+    };
+    const validPre2023 = validateSemanticQuestionInterpretation(interpPre2023, qPre2023);
+    assert.ok(validPre2023, 'pre-2023 counterfactual interpretation must validate');
+    const understandingPre2023 = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: validPre2023 };
+    const reconciledPre2023 = reconcileQuestionUnderstanding(qPre2023, classifyQuestion(qPre2023), understandingPre2023);
+    const wsPre2023 = await buildAuthorityWorkstreams(qPre2023, reconciledPre2023.issuePlan, {
+      questionUnderstanding: understandingPre2023,
+      groundingOptions: { localOnly: true }
+    });
+    const irasStreamPre2023 = wsPre2023.workstreams.find(s => s.authority === 'IRAS');
+    assert.ok(!irasStreamPre2023?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'),
+      'pre-2023 dated query must NOT admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS locally');
+    assert.notEqual(irasStreamPre2023?.evidenceStatus, 'VERIFIED',
+      'pre-2023 dated query must not mark IRAS stream VERIFIED locally');
+  }
+}
+
 mock.timers.reset();

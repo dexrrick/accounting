@@ -405,4 +405,66 @@ assert.match(differentRateAnswer.text, /total wages/i);
 assert.doesNotMatch(differentRateAnswer.text, /\d+(?:\.\d+)?\s*%/,
   'The natural qualitative wording never emits numeric contribution rates.');
 
+for (const subConceptSubject of [
+  'Month-end CPF contribution due date',
+  'Grace period cutoff by 14th of following month',
+  'Late-payment interest at 1.5% per month and $5 minimum'
+]) {
+  assert.equal(
+    supportIrasCpfCoverageRule(cpfDueInput(
+      'What is the CPF contribution due date, grace period, and late-payment interest for a company?',
+      cpfEnforcement,
+      subConceptSubject,
+      cpfEnforcementUrl
+    )),
+    true,
+    `CPF due-date sub-concept must be supported locally: ${subConceptSubject}`
+  );
+}
+const cpfCompanyDeterminePresentation = presentedEvidence({
+  authority: 'CPF', domain: 'CPF_PAYROLL',
+  query: 'What is the CPF contribution due date, grace period, and late-payment interest for a company?',
+  subject: 'CPF contribution due date, grace period and late-payment interest',
+  population: 'Company', operation: 'DETERMINE_TREATMENT', sourceUrl: cpfEnforcementUrl,
+  title: 'Enforcement and penalties for non-compliance', quote: cpfEnforcementQuote[0]
+});
+assert.ok(
+  getIrasCpfCoverageEvidence(
+    'What is the CPF contribution due date, grace period, and late-payment interest for a company?',
+    cpfCompanyDeterminePresentation.stream,
+    cpfCompanyDeterminePresentation.issue
+  ),
+  'CPF due-date renderer accepts Company + DETERMINE_TREATMENT issues'
+);
+assert.equal(
+  supportIrasCpfCoverageRule(cpfDueInput(
+    'What is the CPF payment deadline?',
+    cpfEnforcement,
+    'CPF Contribution Due Dates',
+    cpfEnforcementUrl
+  )),
+  true,
+  'CPF payment deadline query with CPF Contribution Due Dates subject supports complete enforcement excerpt'
+);
+assert.equal(
+  supportIrasCpfCoverageRule(cpfDueInput(
+    'What is the CPF payment deadline?',
+    'The due date for CPF contributions is on the last day of the calendar month.',
+    'CPF Contribution Due Dates',
+    cpfEnforcementUrl
+  )),
+  false,
+  'CPF payment deadline query rejects incomplete due-date excerpt without 14th-day and weekend conditions'
+);
+assert.equal(
+  supportIrasCpfCoverageRule(cpfDueInput(
+    'What is the CPF contribution due date, grace period, and late-payment interest for a company?',
+    cpfEnforcement,
+    'late payment interest',
+    cpfEnforcementUrl
+  )),
+  true,
+  'CPF due-date rule supports late payment interest sub-concept'
+);
+
 console.log('IRAS GST filing and CPF due-date/rate-factor practical-rule regressions passed.');

@@ -751,20 +751,68 @@ async function processAccountingQueryWithinDeadline(
         const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
         return buildGroundedSynthesisFailureResponse(
           authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER',
-          deterministicScenario, currentScenario, synthesisUserEvidenceTexts
+          deterministicScenario, currentScenario, synthesisUserEvidenceTexts, outputPreference
         );
       }
       return response;
     }
+    const responseEngineGroups = (response.scenarioState.directGroups || []).filter(
+      g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
+    );
+    const snapshotEngineGroups = (deterministicScenario?.directGroups || []).filter(
+      g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
+    );
+    const engineGroups = responseEngineGroups.length > 0
+      ? responseEngineGroups
+      : (outputPreference?.journal !== false &&
+          response.answerPath !== 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION' &&
+          deterministicScenario?.isComplete &&
+          snapshotEngineGroups.length > 0)
+        ? snapshotEngineGroups
+        : [];
+    const hasTrustedDeterministicGroups = Boolean(
+      outputPreference?.journal !== false &&
+      snapshotEngineGroups.length > 0 &&
+      engineGroups.length > 0 &&
+      validateJournalGroups(engineGroups).isValid
+    );
+    let finalMessageText = synthesis.messageText;
+    if (hasTrustedDeterministicGroups) {
+      const missingJournalDetail = engineGroups.some(grp => {
+        const titlePresent = Boolean(grp.title && finalMessageText.includes(grp.title));
+        const paymentNotes = grp.lines
+          .filter(l => (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation)
+          .map(l => l.lineExplanation!);
+        const paymentNoteMissing = paymentNotes.some(note => !finalMessageText.includes(note));
+        return !titlePresent || paymentNoteMissing;
+      });
+      if (missingJournalDetail) {
+        const currency = response.scenarioState.transactionCurrency || response.scenarioState.functionalCurrency || 'SGD';
+        const fmt2 = (val: number) => val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const journalMarkdown = engineGroups.map(grp => {
+          const linesMd = grp.lines.map(l => {
+            const side = l.debit > 0 ? 'Debit' : 'Credit';
+            const amt = l.debit > 0 ? l.debit : l.credit;
+            const note = (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation
+              ? ` *(${l.lineExplanation})*`
+              : '';
+            return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${note}`;
+          }).join('\n');
+          return `**${grp.title}** (${grp.eventDate})\n\n${linesMd}`;
+        }).join('\n\n');
+        finalMessageText = `${finalMessageText}\n\n### Double-Entry Journal\n\n${journalMarkdown}`;
+      }
+    }
     return {
       ...response,
-      messageText: synthesis.messageText,
+      messageText: finalMessageText,
       displayFullAnswer: true,
       answerPath: 'AI_GROUNDED_SYNTHESIS',
       providerStatus: 'SUCCEEDED',
       synthesisVerification: synthesis.verification,
       scenarioState: {
         ...response.scenarioState,
+        ...(hasTrustedDeterministicGroups && responseEngineGroups.length === 0 ? { directGroups: engineGroups } : {}),
         officialAnswerLinks: synthesis.officialAnswerLinks
       }
     };
@@ -775,7 +823,7 @@ async function processAccountingQueryWithinDeadline(
     const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
     return buildGroundedSynthesisFailureResponse(
       authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext,
-      advisoryFailureStatus, deterministicScenario, currentScenario, synthesisUserEvidenceTexts
+      advisoryFailureStatus, deterministicScenario, currentScenario, synthesisUserEvidenceTexts, outputPreference
     );
   }
 }
@@ -793,7 +841,8 @@ function buildGroundedSynthesisFailureResponse(
   advisoryFailureStatus: AdvisoryFailureStatus,
   deterministicScenario?: AccountingScenarioState,
   priorScenario?: AccountingScenarioState | null,
-  evidenceTexts?: string[]
+  evidenceTexts?: string[],
+  outputPreference?: OutputPreference
 ): GeminiResponse {
   const baseScenario = deterministicScenario || getUntrustedFallbackScenario(response.scenarioState);
   const snapshotGroups = [
@@ -912,6 +961,56 @@ function buildGroundedSynthesisFailureResponse(
   } else {
     messageText = '### Statutory evidence unresolved\n\nThe available evidence did not support a verified answer to the statutory question.' +
       (balancedJournalAvailable ? '\n\nThe deterministic journal remains available in the Double Entry Journal tab.' : '');
+  }
+  const hasValidatedEngineJournal = Boolean(
+    balancedJournalAvailable ||
+    (deterministicScenario?.directGroups?.some(g => g.isBalanced && g.lines?.length) &&
+      validateJournalGroups(deterministicScenario.directGroups).isValid)
+  );
+  const renderableFallbackGroups = safeDirectGroups.filter(
+    g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
+  );
+  const trustedEnginePaymentNotes = new Map<string, string>();
+  for (const grp of deterministicScenario?.directGroups || []) {
+    if (!grp.isBalanced || !grp.lines?.length || !validateJournalGroups([grp]).isValid) continue;
+    for (const line of grp.lines) {
+      if ((line.accountCode !== '1010' && line.accountCode !== '1000') || !line.lineExplanation) continue;
+      const key = `${grp.id}:${line.id}`;
+      const isTrustedLine = trustedAccountNames.has(line.accountName) ||
+        trustedConditionalLineAccounts.get(key) === line.accountName;
+      if (isTrustedLine) {
+        trustedEnginePaymentNotes.set(key, line.lineExplanation);
+      }
+    }
+  }
+  const getPaymentNote = (grpId: string, l: JournalEntryGroup['lines'][number]): string | undefined => {
+    if (l.accountCode !== '1010' && l.accountCode !== '1000') return undefined;
+    if (l.lineExplanation) return l.lineExplanation;
+    const key = `${grpId}:${l.id}`;
+    const isTrustedLine = trustedAccountNames.has(l.accountName) ||
+      trustedConditionalLineAccounts.get(key) === l.accountName;
+    return isTrustedLine ? trustedEnginePaymentNotes.get(key) : undefined;
+  };
+  const missingBankOrCashNote = renderableFallbackGroups.some(grp =>
+    grp.lines.some(l => {
+      const paymentNote = getPaymentNote(grp.id, l);
+      return Boolean(paymentNote) && !messageText.includes(paymentNote!);
+    })
+  );
+  if (outputPreference?.journal !== false && hasValidatedEngineJournal && renderableFallbackGroups.length > 0 && missingBankOrCashNote) {
+    const currency = sanitizedScenario.transactionCurrency || sanitizedScenario.functionalCurrency || 'SGD';
+    const fmt2 = (val: number) => val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const journalMarkdown = renderableFallbackGroups.map(grp => {
+      const linesMd = grp.lines.map(l => {
+        const side = l.debit > 0 ? 'Debit' : 'Credit';
+        const amt = l.debit > 0 ? l.debit : l.credit;
+        const paymentNote = getPaymentNote(grp.id, l);
+        const note = paymentNote ? ` *(${paymentNote})*` : '';
+        return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${note}`;
+      }).join('\n');
+      return `**${grp.title}** (${grp.eventDate})\n\n${linesMd}`;
+    }).join('\n\n');
+    messageText = `${messageText}\n\n### Double-Entry Journal\n\n${journalMarkdown}`;
   }
   const fallbackResponse: GeminiResponse = {
     ...response,
@@ -3361,7 +3460,8 @@ export function renderStructuredOfflineResponse(
       .map(l => {
         const side = l.debit > 0 ? 'Debit' : 'Credit';
         const amt = l.debit > 0 ? l.debit : l.credit;
-        return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**`;
+        const bankNote = l.accountCode === '1010' && l.lineExplanation ? ` *(${l.lineExplanation})*` : '';
+        return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${bankNote}`;
       })
       .join('\n');
 

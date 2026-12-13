@@ -537,7 +537,7 @@ const GST_FILING_SUBJECT_WORDS = new Set([
 
 const CPF_DUE_DATE_SUBJECT_WORDS = new Set([
   'cpf', 'contribution', 'contributions', 'legal', 'due', 'date', 'dates', 'late', 'payment', 'payments', 'enforcement',
-  'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'interest', 'arrears', 'penalty', 'penalties', 'employer', 'employers', 'last', 'day',
+  'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'interest', 'arrears', 'penalty', 'penalties', 'employer', 'employers', 'company', 'companies', 'grace', 'period', 'monthly', '14th', 'fourteenth', 'last', 'day',
   'calendar', 'month', 'and', 'or', 'a', 'an', 'the', 'for', 'of', 'to', 'by', 'after', 'following'
 ]);
 
@@ -621,8 +621,9 @@ function hasBoundedCpfDueDateIssue(
   independentlyRecognizedTopicIds: ReadonlySet<string>
 ): boolean {
   const words = normalizedSubjectWords(subject);
-  return domain === 'CPF_PAYROLL' && population === 'EMPLOYER' && (operation === 'FILING_REQUIREMENT' ||
-    operation === 'EXPLAIN_RULE' && /\b(?:interest|arrears|penalt\w*)\b/i.test(query)) &&
+  return domain === 'CPF_PAYROLL' && ['EMPLOYER', 'COMPANY'].includes(population) &&
+    (operation === 'FILING_REQUIREMENT' || operation === 'DETERMINE_TREATMENT' ||
+      operation === 'EXPLAIN_RULE' && /\b(?:interest|arrears|penalt\w*|grace)\b/i.test(query)) &&
     governingAuthorities.length === 1 && governingAuthorities[0] === 'CPF' &&
     independentlyRecognizedTopicIds.has('cpf-contribution-due-dates') &&
     hasOnlyBoundedSubjectWords(subject, CPF_DUE_DATE_SUBJECT_WORDS) &&

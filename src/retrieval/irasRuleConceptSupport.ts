@@ -671,20 +671,30 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
     ? [singleConcept.label, ...singleConcept.terms].filter(Boolean).join(' ')
     : '';
   const hasCanonicalTreatyConceptPrefix = concepts.some(concept => concept.id?.startsWith(WHT_TREATY_EFFECT_CONCEPT_ID) === true);
+  const isWhtTreatyEffectSubject = input.domainId === 'IRAS_CORPORATE_TAX' &&
+    (input.population === undefined || input.population === 'COMPANY') &&
+    input.topicIds.some(topicId => WHT_TREATY_EFFECT_TOPIC_IDS.has(topicId)) &&
+    isGeneralIrasWhtTreatyEffectQuestion(input.subject);
+  const queryHasSpecificTreatyScope = Boolean(input.query && queryHasSpecificWhtTreatyScope(input.query));
+  const treatyConceptEvaluationText = singleConcept &&
+    !hasCanonicalTreatyConceptPrefix &&
+    isWhtTreatyEffectSubject &&
+    !queryHasSpecificTreatyScope &&
+    !/\b(?:wht|withholding[ -]tax)\b/i.test(singleConceptText) &&
+    /\b(?:tax\s+treat(?:y|ies)|dtas?|double\s+tax(?:ation)?(?:\s+agreements?)?)\b/i.test(singleConceptText) &&
+    !hasSpecificIrasWhtTreatyScope(singleConceptText)
+    ? `withholding tax ${singleConceptText}`
+    : singleConceptText;
   const isGeneralArbitraryTreatyConcept = Boolean(
     singleConcept &&
     !hasCanonicalTreatyConceptPrefix &&
     input.domainId === 'IRAS_CORPORATE_TAX' &&
     (input.population === undefined || input.population === 'COMPANY') &&
     input.topicIds.some(topicId => WHT_TREATY_EFFECT_TOPIC_IDS.has(topicId)) &&
-    isGeneralIrasWhtTreatyEffectQuestion(singleConceptText) &&
-    !hasSpecificIrasWhtTreatyScope(singleConceptText)
+    isGeneralIrasWhtTreatyEffectQuestion(treatyConceptEvaluationText) &&
+    !hasSpecificIrasWhtTreatyScope(treatyConceptEvaluationText)
   );
-  const isWhtTreatyEffectSubject = input.domainId === 'IRAS_CORPORATE_TAX' &&
-    (input.population === undefined || input.population === 'COMPANY') &&
-    input.topicIds.some(topicId => WHT_TREATY_EFFECT_TOPIC_IDS.has(topicId)) &&
-    isGeneralIrasWhtTreatyEffectQuestion(input.subject);
-  if (isWhtTreatyEffectSubject && input.query && queryHasSpecificWhtTreatyScope(input.query)) return false;
+  if (isWhtTreatyEffectSubject && queryHasSpecificTreatyScope) return false;
   // Treaty-effect requests need their own scope checks below before any generic
   // IRAS source-family adapter can accept the same concept label.
   if (!hasCanonicalTreatyConceptPrefix && !isGeneralArbitraryTreatyConcept &&
@@ -693,7 +703,11 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
     for (const topicId of input.topicIds) {
       const request = { authority: 'IRAS', topicId, query: input.subject, subject: input.subject,
         sourceText: input.sourceText };
-      const support = supportIrasMasKnowledgeRule(request) ?? supportStatutoryWorkflowRule(request);
+      const gstQueryFallbackRequest = input.domainId === 'IRAS_GST' && input.query
+        ? { authority: 'IRAS', topicId, query: input.query, subject: input.subject, sourceText: input.sourceText }
+        : undefined;
+      const support = supportIrasMasKnowledgeRule(request) ?? supportStatutoryWorkflowRule(request) ??
+        (gstQueryFallbackRequest ? supportIrasMasKnowledgeRule(gstQueryFallbackRequest) : undefined);
       if (support === true && concepts.every(concept => {
         const conceptText = [concept.label, ...concept.terms].filter(Boolean).join(' ');
         const conceptQuery = /\b(?:wht|withholding[ -]tax)\b/i.test(conceptText)
@@ -706,11 +720,23 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
           subject: conceptQuery,
           sourceText: input.sourceText
         };
-        return (supportIrasMasKnowledgeRule(conceptRequest) ?? supportStatutoryWorkflowRule(conceptRequest)) === true;
+        const directSupport = supportIrasMasKnowledgeRule(conceptRequest) ?? supportStatutoryWorkflowRule(conceptRequest);
+        if (directSupport !== undefined) return directSupport === true;
+        if (input.domainId === 'IRAS_GST' && input.query) {
+          return supportIrasMasKnowledgeRule({
+            authority: 'IRAS',
+            topicId,
+            query: input.query,
+            subject: conceptQuery,
+            sourceText: input.sourceText
+          }) === true;
+        }
+        return false;
       })) return true;
       // Incomplete new-family proof may use the bounded legacy semantic proof;
       // only an explicit new-family contradiction/scope veto blocks fallback.
-      if (support === false && hasIrasMasKnowledgeContradiction(request)) return false;
+      if (support === false && (hasIrasMasKnowledgeContradiction(request) ||
+          Boolean(gstQueryFallbackRequest && hasIrasMasKnowledgeContradiction(gstQueryFallbackRequest)))) return false;
     }
   }
   const treatyEffectConcepts = concepts.filter(concept => concept.id?.startsWith(WHT_TREATY_EFFECT_CONCEPT_ID) === true);
@@ -720,9 +746,9 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
         input.domainId !== 'IRAS_CORPORATE_TAX' ||
         input.population !== undefined && input.population !== 'COMPANY' ||
         !input.topicIds.some(topicId => WHT_TREATY_EFFECT_TOPIC_IDS.has(topicId)) ||
-        hasSpecificIrasWhtTreatyScope(singleConceptText) ||
-        !isGeneralIrasWhtTreatyEffectQuestion(singleConceptText) ||
-        (input.query ? queryHasSpecificWhtTreatyScope(input.query) : false) ||
+        hasSpecificIrasWhtTreatyScope(treatyConceptEvaluationText) ||
+        !isGeneralIrasWhtTreatyEffectQuestion(treatyConceptEvaluationText) ||
+        queryHasSpecificTreatyScope ||
         input.subject.split(/[,.;!?\r\n]+/).some(part =>
           /\b(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)\b/i.test(part) &&
           hasSpecificIrasWhtTreatyScope(part))) return false;
@@ -733,8 +759,8 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
     return supportIrasMasKnowledgeRule({
       authority: 'IRAS',
       topicId: 'iras-wht-treaty-relief',
-      query: singleConceptText,
-      subject: singleConceptText,
+      query: treatyConceptEvaluationText,
+      subject: treatyConceptEvaluationText,
       sourceText: input.sourceText
     }) === true;
   }

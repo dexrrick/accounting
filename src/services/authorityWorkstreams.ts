@@ -1,4 +1,4 @@
-import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
+import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote, supportIrasMasKnowledgeRule } from '../retrieval/irasMasKnowledge20261027b';
 import type { StatutoryAuthority, QueryDomain } from '../types/accounting';
 import type {
   AuthorityApplicationStatus,
@@ -728,7 +728,7 @@ function topiclessSemanticConceptCouldBelongToIssue(
   const issueAuthorityScopeMatches = authority === 'ACRA'
     ? issue.domain === 'ACRA_CORPORATE' && issue.population === 'COMPANY'
     : authority === 'CPF'
-      ? issue.domain === 'CPF_PAYROLL' && ['EMPLOYER', 'EMPLOYEE'].includes(issue.population)
+      ? issue.domain === 'CPF_PAYROLL' && (['EMPLOYER', 'EMPLOYEE'].includes(issue.population) || issue.population === 'COMPANY' && issue.mappedTopicIds.includes('cpf-contribution-due-dates'))
       : authority === 'MOM'
         ? issue.domain === 'MOM_EMPLOYMENT' && ['EMPLOYEE', 'EMPLOYER'].includes(issue.population)
         : authority === 'MAS'
@@ -1686,7 +1686,7 @@ function practicalRuleIssueTextSupport(
       supportIrasCpfCoverageRule({ ...coverageRequest, officialUrl: record?.officialSourceUrl }) === true;
     const allowedOperations = expansionSupport === true || topicAuthority === 'ACRA' || topicAuthority === 'MAS'
       ? ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT',
-          ...(topic.id === 'mas-fund-management-exemptions' ? ['DETERMINE_TREATMENT'] : []),
+          ...(['mas-fund-management-exemptions', 'mas-vcfm', 'mas-lfmc'].includes(topic.id) || (topicAuthority === 'IRAS' && ['iras-gst-input-tax', 'iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id) && supportIrasMasKnowledgeRule({ ...coverageRequest, ...(record?.officialSourceUrl ? { officialUrl: record.officialSourceUrl } : {}) }) === true) ? ['DETERMINE_TREATMENT'] : []),
           ...(topicAuthority === 'CPF' && supportStatutoryKnowledgeRule(coverageRequest) === true ? ['CALCULATE'] : [])]
       : ['EXPLAIN_RULE', 'FILING_REQUIREMENT', ...(cpfDueDateRuleProof ? ['DETERMINE_TREATMENT'] : [])];
     const hasSpecificMOMPopulationRequest = /\b(?:my|our|this|that|a specific|named)\s+(?:employee|worker|person|annual leave|leave entitlement|leave balance)\b/i
@@ -1702,7 +1702,7 @@ function practicalRuleIssueTextSupport(
           issue.population === 'EMPLOYEE' && cpfEmployeeRuleProof &&
           ['EXPLAIN_RULE', 'CALCULATE'].includes(issue.operation)
         : issue.population === expectedPopulation ||
-          topic.id === 'mas-fund-management-exemptions' && issue.population === 'FUND';
+          ['mas-fund-management-exemptions', 'mas-vcfm', 'mas-lfmc'].includes(topic.id) && issue.population === 'FUND';
     const scopeMatches = issue.status === 'MAPPED' && topicAuthority &&
       issue.domain === expectedDomain[topicAuthority] && issue.governingAuthorities.length === 1 &&
       issue.governingAuthorities[0] === topicAuthority && issue.mappedTopicIds.includes(topic.id) &&

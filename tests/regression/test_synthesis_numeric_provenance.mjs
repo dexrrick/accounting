@@ -493,4 +493,205 @@ await reject(
   }
 }
 
+// 1. Singapore official $ <-> SGD/S$ equivalence + USD negative controls
+{
+  const acraRecord = {
+    ...records.badDebt,
+    id: 'ACRA_SMALL_COMPANY_TEST',
+    authority: 'ACRA',
+    sourceAuthority: 'ACRA',
+    authorityName: 'ACRA',
+    sourcePublisher: 'ACRA',
+    documentTitle: 'Audit Exemptions',
+    legalOrStandardInstrument: 'Companies Act 1967',
+    officialSourceUrl: 'https://www.acra.gov.sg/manage/companies/legal-requirements-common-offences/preparing-financial-statements/audit-exemptions/',
+    canonicalSourceUrl: 'https://www.acra.gov.sg/manage/companies/legal-requirements-common-offences/preparing-financial-statements/audit-exemptions/'
+  };
+  const acraRev = 'Total annual revenue of $10 million or less, based on your financial statements prepared in accordance with the accounting standards.';
+  const acraEmployees = '50 employees or fewer, based on the number of full-time employees at the end of your financial year.';
+  const acraCriteria1 = 'Your company meets at least two of these quantitative criteria for the immediate past two consecutive financial years.';
+  const acraCriteria2 = 'You do not meet at least two out of three criteria for the immediate past two consecutive financial years.';
+  const iasbRecord = {
+    ...records.badDebt,
+    id: 'IASB_GENERIC_TEST',
+    authority: 'IFRS',
+    sourceAuthority: 'IFRS',
+    authorityName: 'IFRS Foundation',
+    sourcePublisher: 'IFRS Foundation',
+    domain: 'ACCOUNTING',
+    documentTitle: 'IASB Standard',
+    legalOrStandardInstrument: 'IFRS',
+    officialSourceUrl: 'https://www.ifrs.org/issued-standards/list-of-standards/',
+    canonicalSourceUrl: 'https://www.ifrs.org/issued-standards/list-of-standards/'
+  };
+  const cpfRecord = {
+    ...records.badDebt,
+    id: 'CPF_LATE_INTEREST_TEST',
+    authority: 'CPF',
+    sourceAuthority: 'CPF',
+    authorityName: 'CPF Board',
+    sourcePublisher: 'Central Provident Fund Board',
+    domain: 'CPF_BOARD',
+    documentTitle: 'Enforcement and penalties for non-compliance',
+    legalOrStandardInstrument: 'CPF Act',
+    officialSourceUrl: 'https://www.cpf.gov.sg/employer/compliance-and-rectifications/enforcement-and-penalties-for-non-compliance',
+    canonicalSourceUrl: 'https://www.cpf.gov.sg/employer/compliance-and-rectifications/enforcement-and-penalties-for-non-compliance'
+  };
+  const cpfInterest = 'The CPF Board charges late payment interest at 1.5% per month, starting from the day after the due date, subject to a minimum amount of $5.';
+  const momRecord = {
+    ...records.badDebt,
+    id: 'MOM_FINAL_SALARY_TEST',
+    authority: 'MOM',
+    sourceAuthority: 'MOM',
+    authorityName: 'Ministry of Manpower',
+    sourcePublisher: 'Ministry of Manpower',
+    domain: 'MOM_EMPLOYMENT',
+    documentTitle: 'Paying Salary',
+    legalOrStandardInstrument: 'Employment Act',
+    officialSourceUrl: 'https://www.mom.gov.sg/employment-practices/salary/paying-salary',
+    canonicalSourceUrl: 'https://www.mom.gov.sg/employment-practices/salary/paying-salary'
+  };
+  const momNoNotice = 'Employee resigns and does not serve the notice period | Within 7 days of the last day of employment.';
+
+  const makeSgInput = (rec, quotes) => ({
+    query: 'Explain Singapore statutory rules.',
+    standard: 'SFRS_I',
+    provider: { activeProvider: 'openai', openai: { apiKey: 'test-key-for-mocked-synthesis', model: 'test-model' }, gemini: {}, azure: {} },
+    history: [],
+    response: {
+      scenarioState: { directGroups: [] },
+      evidenceQuality: { eligibleRecords: [rec], missingFacts: [], targetDate: '2026-10-27' }
+    },
+    workstreams: {
+      query: 'Explain Singapore statutory rules.',
+      issuePlan: { issues: [] },
+      workstreams: [{
+        id: 'ws-sg', authority: rec.authority, domain: rec.domain, sourceSections: [], populations: ['COMPANY'],
+        issues: [{
+          issueId: 'issue-sg', subject: 'Statutory rule', population: 'COMPANY', domain: rec.domain,
+          operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE', governingAuthority: rec.authority,
+          sourceSections: [], lifecycle: {}, evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED',
+          verifiedClaims: quotes.map(q => ({ recordId: rec.id, quote: q, text: q, supportKind: 'EXACT_SOURCE_QUOTE', canonicalUrl: rec.canonicalSourceUrl })),
+          sources: [rec], gaps: []
+        }],
+        evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED', verifiedClaims: [], sources: [rec], gaps: []
+      }],
+      evidenceStatus: 'VERIFIED', applicationStatus: 'NOT_REQUIRED', status: 'VERIFIED', gaps: []
+    }
+  });
+
+  // ACRA: S$10M/SGD 10 million, bare 50 employees, spelled-out two/three cardinals, plus counterfactuals
+  const acraRes = await tryGenerateGroundedSynthesis(makeSgInput(acraRecord, [acraRev, acraEmployees, acraCriteria1, acraCriteria2]), {
+    call: async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+      }
+      const idOf = q => packet.evidencePassages.find(p => p.completeAdmittedPassage === q).id;
+      return JSON.stringify({ claims: [
+        { id: 'sgd-10m', kind: 'RULE', text: 'Total annual revenue of S$10M or less is required.', supportIds: [idOf(acraRev)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'sgd-word-10m', kind: 'RULE', text: 'Total annual revenue of SGD 10 million or less is required.', supportIds: [idOf(acraRev)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'usd-10m', kind: 'RULE', text: 'Total annual revenue of USD 10 million or less is required.', supportIds: [idOf(acraRev)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'emp-50-fewer', kind: 'RULE', text: '50 or fewer full-time employees are required.', supportIds: [idOf(acraEmployees)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'emp-no-more-50', kind: 'RULE', text: 'No more than 50 full-time employees are allowed.', supportIds: [idOf(acraEmployees)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'emp-wrong-noun', kind: 'RULE', text: '50 directors are required.', supportIds: [idOf(acraEmployees)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'criteria-2-of-3', kind: 'RULE', text: 'A company must meet at least 2 of 3 criteria for the immediate past 2 consecutive financial years.', supportIds: [idOf(acraCriteria1), idOf(acraCriteria2)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'criteria-wrong-1-of-3', kind: 'RULE', text: 'A company must meet at least 1 of 3 criteria for the immediate past 2 consecutive financial years.', supportIds: [idOf(acraCriteria1), idOf(acraCriteria2)], factRefs: [], issueId: 'issue-sg' },
+        { id: 'criteria-wrong-4-years', kind: 'RULE', text: 'A company must meet at least 2 of 3 criteria for the immediate past 4 consecutive financial years.', supportIds: [idOf(acraCriteria1), idOf(acraCriteria2)], factRefs: [], issueId: 'issue-sg' }
+      ] });
+    }
+  });
+  assert.deepEqual(acraRes.verification.admittedClaimIds, ['sgd-10m', 'sgd-word-10m', 'emp-50-fewer', 'emp-no-more-50', 'criteria-2-of-3']);
+  for (const withheldId of ['usd-10m', 'emp-wrong-noun', 'criteria-wrong-1-of-3', 'criteria-wrong-4-years']) {
+    const decision = acraRes.verification.claims.find(c => c.claimId === withheldId);
+    assert.equal(decision?.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION', `${withheldId} must fail AUD-01 numeric provenance`);
+  }
+
+  // Non-Singapore passage: bare $10 million cannot be rewritten as SGD 10 million
+  await assert.rejects(
+    tryGenerateGroundedSynthesis(makeSgInput(iasbRecord, [acraRev]), {
+      call: async (prompt, system) => {
+        const packet = JSON.parse(prompt);
+        if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+          return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+        }
+        return JSON.stringify({ claims: [
+          { id: 'non-sg-sgd', kind: 'RULE', text: 'Total annual revenue of SGD 10 million or less is required.', supportIds: [packet.evidencePassages[0].id], factRefs: [], issueId: 'issue-sg' }
+        ] });
+      }
+    }),
+    /no supportable claims/,
+    'Non-Singapore source $ must not silently become SGD'
+  );
+
+  // CPF: comma-delimited trailing clause + S$5 equivalence + counterfactual
+  const cpfRes = await tryGenerateGroundedSynthesis(makeSgInput(cpfRecord, [cpfInterest]), {
+    call: async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+      }
+      const pId = packet.evidencePassages[0].id;
+      return JSON.stringify({ claims: [
+        { id: 'cpf-interest-ok', kind: 'RULE', text: 'The CPF Board charges late payment interest at 1.5% per month starting from the day after the due date, subject to a minimum amount of S$5.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' },
+        { id: 'cpf-interest-wrong', kind: 'RULE', text: 'The CPF Board charges late payment interest at 1.5% per month compounded daily.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' }
+      ] });
+    }
+  });
+  assert.deepEqual(cpfRes.verification.admittedClaimIds, ['cpf-interest-ok']);
+  assert.equal(cpfRes.verification.claims.find(c => c.claimId === 'cpf-interest-wrong')?.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION');
+
+  // MOM: leading conditional-clause anchor across comma + counterfactual
+  const momRes = await tryGenerateGroundedSynthesis(makeSgInput(momRecord, [momNoNotice]), {
+    call: async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+      }
+      const pId = packet.evidencePassages[0].id;
+      return JSON.stringify({ claims: [
+        { id: 'mom-cond-ok', kind: 'RULE', text: 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' },
+        { id: 'mom-cond-wrong', kind: 'RULE', text: 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of termination.', supportIds: [pId], factRefs: [], issueId: 'issue-sg' }
+      ] });
+    }
+  });
+  assert.deepEqual(momRes.verification.admittedClaimIds, ['mom-cond-ok']);
+  assert.equal(momRes.verification.claims.find(c => c.claimId === 'mom-cond-wrong')?.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION');
+
+  // MOM: multi-sentence claim verifying sentence 2 If-clause conditionAnchors when index > 0
+  const momRegularSalary = 'For employees covered by the Employment Act, salary must be paid at least once a month and within 7 days after the end of the salary period.';
+  const momMultiSentenceRes = await tryGenerateGroundedSynthesis(makeSgInput(momRecord, [momRegularSalary, momNoNotice]), {
+    call: async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        return JSON.stringify({ verdicts: packet.claims.map(c => ({ claimId: c.claimId, support: 'SUPPORTED', claimType: 'RULE' })) });
+      }
+      const idOf = q => packet.evidencePassages.find(p => p.completeAdmittedPassage === q).id;
+      return JSON.stringify({ claims: [
+        {
+          id: 'mom-multi-cond-ok',
+          kind: 'RULE',
+          text: 'Salary must be paid within 7 days after the end of the salary period. If an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.',
+          supportIds: [idOf(momRegularSalary), idOf(momNoNotice)],
+          factRefs: [],
+          issueId: 'issue-sg'
+        },
+        {
+          id: 'mom-multi-cond-wrong',
+          kind: 'RULE',
+          text: 'Salary must be paid within 7 days after the end of the salary period. If an employee resigns without serving the notice period, final salary must be paid within 7 days of termination.',
+          supportIds: [idOf(momRegularSalary), idOf(momNoNotice)],
+          factRefs: [],
+          issueId: 'issue-sg'
+        }
+      ] });
+    }
+  });
+  assert.deepEqual(momMultiSentenceRes.verification.admittedClaimIds, ['mom-multi-cond-ok']);
+  assert.equal(
+    momMultiSentenceRes.verification.claims.find(c => c.claimId === 'mom-multi-cond-wrong')?.withheldReason,
+    'UNSUPPORTED_NUMERIC_OR_PROVISION'
+  );
+}
+
 console.log('PASS: typed numeric provenance covers ordinal deadlines, spelled amounts, currency, rates, dates and faithful paraphrases');

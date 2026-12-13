@@ -46,11 +46,16 @@ export interface AuthorityPresentedSource {
 function canonicalizeClaimTextForComparison(text: string): string {
   const entities: Record<string, string> = {
     '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'",
-    '&rsquo;': '’', '&lsquo;': '‘', '&rdquo;': '”', '&ldquo;': '“',
+    '&rsquo;': "'", '&lsquo;': "'", '&rdquo;': '"', '&ldquo;': '"',
     '&ndash;': '–', '&mdash;': '—'
   };
-  return text.replace(/&(amp|lt|gt|quot|apos|rsquo|lsquo|rdquo|ldquo|ndash|mdash);/gi,
-    (entity) => entities[entity.toLowerCase()] ?? entity);
+  return text
+    .replace(/&(amp|lt|gt|quot|apos|rsquo|lsquo|rdquo|ldquo|ndash|mdash);/gi,
+      (entity) => entities[entity.toLowerCase()] ?? entity)
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Keep complete-rule premises inside one verified document revision and issue. */

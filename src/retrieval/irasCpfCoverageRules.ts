@@ -72,8 +72,9 @@ function ruleFor(input: Pick<CoverageRuleRequest, 'authority' | 'topicId' | 'que
     return 'IRAS_GST_FILING';
   }
   if (input.authority === 'CPF' && input.topicId === 'cpf-contribution-due-dates' &&
-      /\bcpf\b/i.test(text) && /\b(?:contribution|contributions)\b/i.test(text) &&
-      /\b(?:when|due|deadline|date|pay|payment|remit|remittance|interest|arrears|penalt\w*)\b/i.test(input.query)) {
+      /\bcpf\b/i.test(text) && /\b(?:contribution|contributions|payment|remittance)\b/i.test(text) &&
+      /\b(?:when|due|deadline|date|pay|payment|remit|remittance|enforc\w*|cut-?off|interest|arrears|penalt\w*)\b/i.test(input.query) &&
+      /\b(?:cpf|due|deadlines?|remittance|contributions?|payment|interest|enforcement|arrears|penalt\w*|grace|cut[- ]?off|month[- ]?end|14th|late|non[- ]?compliance|statutory|timelines?|schedules?|minimum)\b/i.test(input.subject)) {
     return 'CPF_DUE_DATE';
   }
   if (input.authority === 'CPF' && ['cpf_contribution_rates', 'cpf-pr-contribution-rates'].includes(input.topicId) &&
@@ -397,8 +398,10 @@ export function getIrasCpfCoverageEvidence(
   const authority = rule === 'IRAS_GST_FILING' ? 'IRAS' : 'CPF';
   const domain = authority === 'IRAS' ? 'IRAS_GST' : 'CPF_PAYROLL';
   const expectedPopulations = rule === 'CPF_RATE_FACTORS' ? ['Employer', 'Employee']
+    : rule === 'CPF_DUE_DATE' ? ['Employer', 'Company']
     : authority === 'IRAS' ? ['Company'] : ['Employer'];
-  const expectedOperation = rule === 'IRAS_GST_FILING' ? ['EXPLAIN_RULE', 'FILING_REQUIREMENT']
+  const expectedOperation = rule === 'CPF_DUE_DATE'
+    ? ['EXPLAIN_RULE', 'FILING_REQUIREMENT', 'DETERMINE_TREATMENT']
     : ['EXPLAIN_RULE', 'FILING_REQUIREMENT'];
   if (stream.authority !== authority || stream.domain !== domain ||
       !expectedOperation.includes(issue.operation) ||

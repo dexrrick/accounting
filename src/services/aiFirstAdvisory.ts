@@ -122,8 +122,8 @@ function isStatutoryObligationQuestion(query: string): boolean {
 
 function isMaterialDeadlineQuestion(query: string): boolean {
   const normalized = normalizeAdvisoryText(query);
-  return /\b(?:when|by\s+when|what\s+(?:date|day)|which\s+(?:date|day)|deadline|due\s+date)\b[^?]{0,120}\b(?:file|filing|submit|pay|report\w*|notify|register|lodge|tax(?:ed|able)|recogniz\w*)\b/i.test(normalized) ||
-    /\b(?:file|filing|submit|pay|report\w*|notify|register|lodge)\b[^?]{0,120}\b(?:by\s+when|deadline|due\s+date)\b/i.test(normalized);
+  return /\b(?:when|by\s+when|what\s+(?:date|day)|which\s+(?:date|day)|deadline|due\s+date)\b[^?]{0,120}\b(?:file|filing|submit|pay|payments?|paid|remit(?:tance|ted|ting)?|contributions?|arrears|enforc(?:e|ement)|late[- ]payment|interest|penalt\w*|cut-?off|report\w*|notify|register|lodge|tax(?:ed|able)|recogniz\w*)\b/i.test(normalized) ||
+    /\b(?:file|filing|submit|pay|payments?|paid|remit(?:tance|ted|ting)?|contributions?|arrears|enforc(?:e|ement)|late[- ]payment|interest|penalt\w*|cut-?off|report\w*|notify|register|lodge)\b[^?]{0,120}\b(?:by\s+when|deadline|due\s+date)\b/i.test(normalized);
 }
 
 function isStatutoryCategoryListQuestion(query: string): boolean {
@@ -139,9 +139,9 @@ export function isAiFirstAdvisoryEligible(
   provider: ProviderSettings | string | undefined,
   hasImages: boolean,
   currentScenario: AccountingScenarioState | null,
-  outputPreference?: { journal?: boolean; shareStructure?: boolean }
+  outputPreference?: { journal?: boolean; shareStructure?: boolean; statutory?: boolean }
 ): boolean {
-  if (!query.trim() || !hasConfiguredProvider(provider) || hasImages || outputPreference?.journal || outputPreference?.shareStructure) return false;
+  if (!query.trim() || !hasConfiguredProvider(provider) || hasImages || outputPreference?.journal || outputPreference?.shareStructure || outputPreference?.statutory) return false;
   const normalizedQuery = normalizeAdvisoryText(query);
   const classification = classifyQuestion(normalizedQuery);
   if (classification.journalEntryRequired || classification.calculationRequired) return false;
