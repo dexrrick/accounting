@@ -692,9 +692,10 @@ function resolveIssueTopicIds(
     independentlyRecognizedTopicIds.has('iras-wht-treaty-relief') &&
     subjectTopicIds.includes('iras-wht-treaty-relief');
   const whtDeadlineOwnsIssue = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
-    operation === 'FILING_REQUIREMENT' &&
+    ['FILING_REQUIREMENT', 'EXPLAIN_RULE', 'DETERMINE_TREATMENT'].includes(operation) &&
     independentlyRecognizedTopicIds.has('iras-wht-filing-payment-due-date') &&
-    subjectTopicIds.includes('iras-wht-filing-payment-due-date');
+    subjectTopicIds.includes('iras-wht-filing-payment-due-date') &&
+    !/\b(?:services?|management fees?|consultancy|technical|professional|treat(?:y|ies)|dtas?|double tax(?:ation)? agreements?)\b/i.test(subject);
   const contextualizeCpfRates = (bindRecognizedCpfDueDateTopic && !hasCpfRateOrAmountOutcome(query, subject)) || generalCpfFamily;
   const contextualizeMasLfmc = bindRecognizedMasClassExemptionTopic && issueCount === 1 &&
     independentlyRecognizedTopicIds.has('mas-lfmc') && !hasSeparateMasLfmcLicensingAsk(query);

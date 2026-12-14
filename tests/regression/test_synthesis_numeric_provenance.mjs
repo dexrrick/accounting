@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
+import { IRAS_ORDINARY_INPUT_TAX_CONDITIONS } from '../../src/standards/irasReviewedGstGuidance.ts';
+import { REVIEWED_STATUTORY_GUIDANCE } from '../../src/standards/reviewedStatutoryGuidance.ts';
 import { tryGenerateGroundedSynthesis } from '../../src/services/evidenceGroundedSynthesis.ts';
 
 const provider = {
@@ -439,7 +441,9 @@ await reject(
   const weight = 'A motor car has an unladen weight of not more than 3,000 kilograms.';
   const list = '(f) A car supplied to or imported by a taxable motor car dealer for hire or resale.\n\n(h) A registered driving-school car used for paid instruction.';
   const unrelated = 'A footnote refers to the text (z) in a sentence.';
-  const quotes = [provision, restriction, count, weight, list, unrelated];
+  const ordinaryRestriction = IRAS_ORDINARY_INPUT_TAX_CONDITIONS.split('\n')
+    .find(line => line.includes('Regulations 26 and 27')).replace(/^7\. /, '');
+  const quotes = [provision, restriction, count, weight, list, unrelated, ordinaryRestriction];
   const record = { ...records.formCsLite, sourceText: quotes.join('\n\n') };
   const input = makeInput(record, 'What criteria and exclusions apply to the motor car definition?', 'IRAS_GST', 'IRAS', quotes);
   const supported = 'A motor car carries no more than 7 passengers exclusive of the driver and weighs no more than 3,000 kg unladen.';
@@ -467,6 +471,13 @@ await reject(
         rule('weight-after-comma', 'Cars carrying up to 7 passengers, with unladen weight up to 3,000 kg, are covered.', [count, weight]),
         rule('articles-after-regulations', 'Under Regulation 27, a private motor car is blocked, and under Regulation 25(1), an excluded vehicle may qualify.', [restriction]),
         rule('article-after-conjunction', 'Input tax is blocked under Regulation 27 and a motor car exclusion may apply under Regulation 25(1).', [restriction]),
+        rule('regulation-only-26', 'The input tax claim must not be disallowed under Regulation 26.', [ordinaryRestriction]),
+        rule('regulation-only-27', 'The input tax claim must not be disallowed under Regulation 27.', [ordinaryRestriction]),
+        rule('regulation-list-reordered', 'The input tax claim must not be disallowed under Regulations 27 and 26.', [ordinaryRestriction]),
+        rule('wrong-regulation-25', 'The input tax claim must not be disallowed under Regulation 25.', [ordinaryRestriction]),
+        rule('wrong-regulation-28', 'The input tax claim must not be disallowed under Regulation 28.', [ordinaryRestriction]),
+        rule('wrong-provision-type', 'The input tax claim must not be disallowed under Section 26.', [ordinaryRestriction]),
+        rule('partly-unsupported-regulation-list', 'The input tax claim must not be disallowed under Regulations 26 and 28.', [ordinaryRestriction]),
         rule('supported-subparagraphs', 'Regulation 25(1)(f) and 25(1)(h) set out exclusions for qualifying dealer and driving-school vehicles.', [provision, list]),
         rule('uncited-provision', 'Regulation 25(1) sets out motor car exclusions.', [list]),
         rule('uncited-parent', 'Regulation 25(1)(f) sets out a dealer exclusion.', [list]),
@@ -483,7 +494,8 @@ await reject(
   });
   assert.deepEqual(sentToVerifier, [
     'combined-figures', 'weight-without-comma', 'weight-after-comma',
-    'articles-after-regulations', 'article-after-conjunction', 'supported-subparagraphs'
+    'articles-after-regulations', 'article-after-conjunction', 'regulation-only-26', 'regulation-only-27',
+    'regulation-list-reordered', 'supported-subparagraphs'
   ]);
   assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier.filter(id => id !== 'supported-subparagraphs'));
   for (const decision of result.verification.claims) {
@@ -652,6 +664,10 @@ await reject(
       const idOf = quote => packet.evidencePassages.find(passage => passage.completeAdmittedPassage === quote).id;
       const claims = [
         ['mom-if', 'If an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-compound-if', 'If an employee resigns and does not serve the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-compound-when', 'When an employee resigns and does not serve the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-transition', 'However, if an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
+        ['mom-transition-compound', 'By contrast, if an employee resigns and does not serve the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
         ['mom-for', 'For an employee who resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
         ['mom-case', 'In the case of an employee who resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.', momNoNotice],
         ['mom-trailing-if', 'Final salary must be paid within 7 days of the last day of employment if an employee resigns without serving the notice period.', momNoNotice],
@@ -666,7 +682,10 @@ await reject(
       })) });
     }
   });
-  assert.deepEqual(momRes.verification.admittedClaimIds, ['mom-if', 'mom-for', 'mom-case', 'mom-trailing-if']);
+  assert.deepEqual(momRes.verification.admittedClaimIds, [
+    'mom-if', 'mom-compound-if', 'mom-compound-when', 'mom-transition', 'mom-transition-compound',
+    'mom-for', 'mom-case', 'mom-trailing-if'
+  ]);
   for (const id of ['mom-termination', 'mom-trailing-termination', 'mom-working-days', 'mom-before', 'mom-overtime']) {
     assert.equal(momRes.verification.claims.find(claim => claim.claimId === id)?.withheldReason,
       'UNSUPPORTED_NUMERIC_OR_PROVISION', id);
@@ -690,6 +709,14 @@ await reject(
           issueId: 'issue-sg'
         },
         {
+          id: 'mom-contrastive-cond-ok',
+          kind: 'RULE',
+          text: 'Salary must be paid within 7 days after the end of the salary period, whereas if an employee resigns without serving the notice period, final salary must be paid within 7 days of the last day of employment.',
+          supportIds: [idOf(momRegularSalary), idOf(momNoNotice)],
+          factRefs: [],
+          issueId: 'issue-sg'
+        },
+        {
           id: 'mom-multi-cond-wrong',
           kind: 'RULE',
           text: 'Salary must be paid within 7 days after the end of the salary period. If an employee resigns without serving the notice period, final salary must be paid within 7 days of termination.',
@@ -700,11 +727,64 @@ await reject(
       ] });
     }
   });
-  assert.deepEqual(momMultiSentenceRes.verification.admittedClaimIds, ['mom-multi-cond-ok']);
+  assert.deepEqual(momMultiSentenceRes.verification.admittedClaimIds, ['mom-multi-cond-ok', 'mom-contrastive-cond-ok']);
   assert.equal(
     momMultiSentenceRes.verification.claims.find(c => c.claimId === 'mom-multi-cond-wrong')?.withheldReason,
     'UNSUPPORTED_NUMERIC_OR_PROVISION'
   );
+}
+
+{
+  const wht = REVIEWED_STATUTORY_GUIDANCE.find(record => record.id === 'IRAS_REVIEWED_WHT_SERVICES');
+  const rate = wht.sourceText.split('\n\n').find(paragraph => paragraph.startsWith(
+    'For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%'));
+  assert.ok(rate, 'the official non-resident company rate passage is retained');
+  const query = 'How does withholding tax apply to service fees paid to a non-resident company?';
+  const sentToVerifier = [];
+  const result = await tryGenerateGroundedSynthesis(makeInput(wht, query, 'IRAS_INCOME_TAX', 'IRAS', [rate]), {
+    call: async (prompt, system) => {
+      const packet = JSON.parse(prompt);
+      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+        sentToVerifier.push(...packet.claims.map(claim => claim.claimId));
+        return JSON.stringify({ verdicts: packet.claims.map(claim => ({
+          claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
+        })) });
+      }
+      const passage = packet.evidencePassages[0];
+      const claims = [
+        ['scoped-wht', 'For a non-resident company with services provided in Singapore, WHT is 17% on the gross service fees.'],
+        ['scoped-wht-previous-sentence', 'The payee is a non-resident company. WHT is 17% on gross service fees for services provided in Singapore.'],
+        ['scoped-overseas-provider', 'If the overseas service provider is a non-resident company, WHT is 17% on gross service fees for services performed in Singapore.'],
+        ['scoped-overseas-provider-previous-sentence', 'If the overseas service provider is a non-resident company, withholding tax applies to services performed in Singapore. For services performed in Singapore, withholding tax is imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees.'],
+        ['provider-alone', 'For an overseas service provider supplying services in Singapore, WHT is 17% on the gross service fees.'],
+        ['scope-broken-by-overseas-provider', 'WHT may apply to a non-resident company. For an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
+        ['company-or-overseas-provider', 'For a non-resident company or an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
+        ['overseas-provider-or-company', 'For an overseas service provider or a non-resident company, WHT is 17% on fees for services provided in Singapore.'],
+        ['companies-and-foreign-consultants', 'For non-resident companies and foreign consultants, WHT is 17% on fees for services provided in Singapore.'],
+        ['foreign-company-alone', 'For a foreign company supplying services in Singapore, WHT is 17% on gross service fees.'],
+        ['provider-previous-sentence', 'The payee is an overseas service provider. WHT is 17% on gross fees for services provided in Singapore.'],
+        ['unscoped-wht', 'WHT is 17%.'],
+        ['no-corporate-payee', 'For non-resident corporate tax, WHT is 17% on fees for services provided in Singapore.'],
+        ['broadened-scope-wht', 'WHT may apply to a non-resident company. For any recipient, WHT is 17% on fees for services provided in Singapore.'],
+        ['mixed-scope-wht', 'The payees are non-resident companies and individuals. WHT is 17% on gross fees for services provided in Singapore.']
+      ];
+      return JSON.stringify({ claims: claims.map(([id, text]) => ({
+        id, text, kind: 'RULE', factRefs: [], supportIds: [passage.id], issueId: passage.issueId
+      })) });
+    }
+  });
+  assert.deepEqual(sentToVerifier, [
+    'scoped-wht', 'scoped-wht-previous-sentence', 'scoped-overseas-provider', 'scoped-overseas-provider-previous-sentence'
+  ]);
+  assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
+  for (const id of [
+    'provider-alone', 'provider-previous-sentence', 'unscoped-wht', 'no-corporate-payee', 'broadened-scope-wht', 'mixed-scope-wht',
+    'scope-broken-by-overseas-provider', 'company-or-overseas-provider', 'overseas-provider-or-company',
+    'companies-and-foreign-consultants', 'foreign-company-alone'
+  ]) {
+    assert.equal(result.verification.claims.find(claim => claim.claimId === id)?.withheldReason,
+      'UNSUPPORTED_NUMERIC_OR_PROVISION', id);
+  }
 }
 
 console.log('PASS: typed numeric provenance covers ordinal deadlines, spelled amounts, currency, rates, dates and faithful paraphrases');

@@ -795,14 +795,15 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     assert.ok(valid6g, `Vehicle interpretation must validate (${vehicle}, ${mappedTopicIds.join(',')})`);
     const understanding6g = { mode: 'SEMANTIC_INTERPRETATION', assessmentStatus: 'PASSED', interpretation: valid6g };
     const reconciled6g = reconcileQuestionUnderstanding(query, classifyQuestion(query), understanding6g);
-    return buildAuthorityWorkstreams(query, reconciled6g.issuePlan, {
+    const workstreams = await buildAuthorityWorkstreams(query, reconciled6g.issuePlan, {
       questionUnderstanding: understanding6g, groundingOptions
     });
+    return { query, workstreams };
   }
 
   for (const mappedTopicIds of [['iras-gst-input-tax'], ['iras-gst-motor-vehicles']]) {
     const fetches = [];
-    const ws6g = await resolveVehicleInputTax('commercial delivery van', '01/10/2026', mappedTopicIds, {
+    const { query, workstreams: ws6g } = await resolveVehicleInputTax('commercial delivery van', '01/10/2026', mappedTopicIds, {
       fetchOptions: { customFetch: async url => {
         fetches.push(String(url));
         return new Response('', { status: 500 });
@@ -814,24 +815,61 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     assert.equal(irasStream?.applicationStatus, 'UNRESOLVED', `6g IRAS applicationStatus must stay UNRESOLVED (${mappedTopicIds.join(',')})`);
     assert.ok(irasStream?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'), '6g must admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS');
     const motorClaims = irasStream?.verifiedClaims.filter(claim => claim.recordId === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS') ?? [];
-    assert.ok(motorClaims.some(claim => /Yes, input tax claims are allowed on motor vehicles \(e\.g\. lorry, van, motorcycle\)/.test(claim.quote)),
-      'the issue must retain the verbatim commercial-vehicle exception');
+    const vehicleRule = motorClaims.find(claim =>
+      /Yes, input tax claims are allowed on motor vehicles \(e\.g\. lorry, van, motorcycle\).*?'motor car'\*, if the conditions for claiming input tax are met\.\s*\*Constructed or adapted for the carriage of not more than seven passengers excluding the driver, and the weight of which unladen does not exceed 3,000 kilograms\./s.test(claim.quote));
+    assert.equal(vehicleRule?.supportKind, 'EXACT_SOURCE_QUOTE',
+      'the issue must retain the verbatim commercial-vehicle exception with its asterisk footnote');
     assert.ok(motorClaims.some(claim => claim.quote === IRAS_ORDINARY_INPUT_TAX_CONDITIONS &&
       claim.supportKind === 'EXACT_SOURCE_QUOTE' && /conditions-for-claiming-input-tax$/.test(claim.canonicalUrl)),
       'the same issue must retain the complete IRAS ordinary conditions as a cited quote');
     const rendered6g = renderAuthorityEvidenceResponseText(createAuthorityEvidencePresentation(ws6g), true);
     assert.match(rendered6g, /lorries|van|motorcycle/i, '6g rendered answer must surface non-motor-car commercial vehicle exception');
     assert.match(rendered6g, /conditions-for-claiming-input-tax/, '6g rendered answer must cite IRAS input-tax page');
+
+    const result = await tryGenerateGroundedSynthesis({
+      query, standard: 'SFRS_I', provider, history: [], workstreams: ws6g,
+      response: { scenarioState: { directGroups: [], missingFields: [] }, messageText: '' }
+    }, {
+      async call(rawPrompt, system) {
+        const packet = JSON.parse(rawPrompt);
+        if (!system.startsWith('EVIDENCE_GROUNDED_SYNTHESIS')) {
+          return JSON.stringify({ verdicts: packet.claims.map(claim => ({
+            claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
+          })) });
+        }
+        const vehiclePassage = packet.evidencePassages.find(passage => passage.completeAdmittedPassage === vehicleRule.quote);
+        const conditionsPassage = packet.evidencePassages.find(passage => passage.issueId === vehiclePassage?.issueId &&
+          passage.completeAdmittedPassage === IRAS_ORDINARY_INPUT_TAX_CONDITIONS);
+        assert.ok(vehiclePassage && conditionsPassage, '6g must supply both source passages to the same synthesis issue');
+        const text = [
+          'The ordinary input-tax conditions include business use, a valid tax invoice for local purchases, and attribution to taxable supplies or supplies that would be taxable if made in Singapore.',
+          'Input tax must not be disallowed under Regulation 26 or Regulation 27.',
+          'Other motor vehicles such as lorries, vans and motorcycles may qualify if they meet the ordinary input-tax conditions and fall outside the motor car definition.',
+          'A motor car is constructed or adapted to carry no more than 7 passengers excluding the driver and has an unladen weight not exceeding 3,000 kg.'
+        ].join(' ');
+        return JSON.stringify({ claims: [{ id: 'commercial-input-tax', kind: 'RULE', text,
+          issueId: vehiclePassage.issueId, supportIds: [vehiclePassage.id, conditionsPassage.id], factRefs: [] }] });
+      }
+    });
+    assert.ok(result?.verification.admittedClaimIds.includes('commercial-input-tax'),
+      'AUD-01 must admit the combined input-tax conditions and motor car definition');
+    assert.match(result.messageText, /for the purpose of your business/);
+    assert.match(result.messageText, /valid tax invoices/);
+    assert.match(result.messageText, /directly attributable to taxable supplies/);
+    assert.match(result.messageText, /Regulation 26 or Regulation 27/);
+    assert.match(result.messageText, /7 passengers excluding the driver.*?3,000 kg/);
+    assert.deepEqual(fetches, [], '6g synthesis uses the locally admitted IRAS rules');
   }
 
   // Counterfactual: pre-2023 dated commercial delivery van query must NOT admit IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS locally
-  const pre2023 = await resolveVehicleInputTax('commercial delivery van', '01/06/2021', ['iras-gst-input-tax'], { localOnly: true });
+  const { workstreams: pre2023 } = await resolveVehicleInputTax('commercial delivery van', '01/06/2021',
+    ['iras-gst-input-tax'], { localOnly: true });
   const irasPre2023 = pre2023.workstreams.find(s => s.authority === 'IRAS');
   assert.ok(!irasPre2023?.sources.some(src => src.id === 'IRAS_GST_MOTOR_CAR_CLAIM_CONDITIONS'),
     'pre-2023 queries cannot use the current motor-vehicle guidance');
   assert.notEqual(irasPre2023?.evidenceStatus, 'VERIFIED');
 
-  const privateCar = await resolveVehicleInputTax('private passenger motor car', '01/10/2026',
+  const { workstreams: privateCar } = await resolveVehicleInputTax('private passenger motor car', '01/10/2026',
     ['iras-gst-motor-vehicles'], { localOnly: true });
   const privateCarText = renderAuthorityEvidenceResponseText(createAuthorityEvidencePresentation(privateCar), true);
   assert.match(privateCarText, /disallowed under Regulation 27/);
@@ -978,6 +1016,43 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
       /15 th of the second month/.test(claim.quote)));
   }
 
+  for (const [query, serviceLabel, treatyLabel, deadlineLabel] of [
+    ['When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?',
+      'Withholding tax applicability', 'Tax treaty', 'When must we file and pay'],
+    ['What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how can a tax treaty affect it, and what is the filing and payment deadline?',
+      'Singapore withholding tax', 'Double tax agreement', 'Filing and payment']
+  ]) {
+    assert.ok(!topicsFor(query).includes('iras-individual-double-tax-agreements'), query);
+    const result = await evaluation(query, 'IRAS', 'IRAS_INCOME_TAX', 'COMPANY', [
+      { ...whtIssues[0], operation: 'CHECK_ELIGIBILITY' },
+      { ...whtIssues[1], subject: 'How a tax treaty affects withholding tax', operation: 'CHECK_ELIGIBILITY',
+        evidenceRequirement: 'AUTHORITATIVE_SOURCE' },
+      { ...whtIssues[2], subject: 'When to file and pay withholding tax', operation: 'EXPLAIN_RULE',
+        evidenceRequirement: 'AUTHORITATIVE_SOURCE',
+        mappedTopicIds: ['iras-withholding-tax', 'iras-wht-filing-payment-due-date'] }
+    ], { conceptLabels: [serviceLabel, treatyLabel, deadlineLabel] });
+    const [service, treaty, deadline] = result.workstreams.find(stream => stream.authority === 'IRAS').issues;
+    assert.equal(treaty.operation, 'CHECK_ELIGIBILITY');
+    assert.equal(deadline.operation, 'EXPLAIN_RULE');
+    const [serviceIssue, treatyIssue, deadlineIssue] = result.issuePlan.issues;
+    assert.ok([serviceIssue, treatyIssue, deadlineIssue].every(issue =>
+      !issue.mappedTopicIds.includes('iras-individual-double-tax-agreements')));
+    assert.ok(deadlineIssue.mappedTopicIds.includes('iras-wht-filing-payment-due-date'));
+    assert.ok(!deadlineIssue.mappedTopicIds.includes('iras-withholding-tax'));
+    for (const issue of [service, treaty, deadline]) {
+      assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify(issue.gaps));
+      assert.equal(issue.applicationStatus, 'UNRESOLVED', issue.subject);
+    }
+    assert.ok(service.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]+will be refunded\./.test(claim.quote)));
+    assert.ok(treaty.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /DTA may provide for relief from double taxation/.test(claim.quote)));
+    assert.ok(deadline.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
+      /15 th of the second month/.test(claim.quote)));
+  }
+  const individualDtaQuery = 'How does a tax treaty affect withholding tax on employment income of an individual employee on overseas secondment?';
+  assert.ok(topicsFor(individualDtaQuery).includes('iras-individual-double-tax-agreements'), individualDtaQuery);
+
   const { getCoverageTopicsByIds } = await import('../../src/standards/coverageRegistry.ts');
   const whtConceptEvidence = (label, index, topicId) => whtConceptQuotes(
     getCoverageTopicsByIds([topicId])[0],
@@ -991,6 +1066,12 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
   assert.ok(whtConceptEvidence(conciseLabels[0], 0, 'iras-withholding-tax').some(quote => /rate of 17%/.test(quote)));
   assert.ok(whtConceptEvidence(conciseLabels[1], 1, 'iras-wht-treaty-relief').some(quote => /DTA may provide/.test(quote)));
   assert.ok(whtConceptEvidence(conciseLabels[2], 2, 'iras-wht-filing-payment-due-date').some(quote => /15 th/.test(quote)));
+  assert.ok(whtConceptEvidence('Withholding tax rate', 0, 'iras-withholding-tax').some(quote => /rate of 17%/.test(quote)));
+  assert.ok(whtConceptEvidence('DTA', 1, 'iras-wht-treaty-relief').some(quote => /DTA may provide/.test(quote)));
+  for (const label of ['Royalties', 'Loan interest', 'Dividends', 'Rent', 'Domestic service fees', 'Late payment fine']) {
+    assert.deepEqual(whtConceptEvidence(label, 0, 'iras-withholding-tax'), [], label);
+  }
+
   for (const [label, index, topicId] of [
     ['Withholding tax late filing penalty', 2, 'iras-wht-filing-payment-due-date'],
     ['Withholding tax late filing penalty and filing deadline', 2, 'iras-wht-filing-payment-due-date'],
