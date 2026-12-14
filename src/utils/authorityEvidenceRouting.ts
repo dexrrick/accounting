@@ -9,7 +9,7 @@ import {
 } from '../services/semanticQuestionUnderstanding';
 import { hasValidatedUnmappedGovernedAdvisoryIssue, planAuthorityWorkstreams } from '../services/authorityWorkstreams';
 import { getCoverageTopicsByIds } from '../standards/coverageRegistry';
-import { hasSpecificIrasWhtTreatyScope } from '../retrieval/irasMasKnowledge20261027b';
+import { hasSpecificIrasWhtTreatyScope, isIrasWhtTopic, queryHasSpecificWhtTreatyScope } from '../retrieval/irasMasKnowledge20261027b';
 
 const NON_IRAS_STATUTORY_AUTHORITIES = new Set(['ACRA', 'CPF', 'MOM', 'MAS']);
 
@@ -101,6 +101,17 @@ function hasMappedGeneralIrasRuleIssue(
       [topic.domainId, issue.domain, ...topic.legacyDomains].some(domain => classifiedDomains.has(domain))
     );
   });
+}
+
+// Corporate WHT can carry only the tax flag after semantic reconciliation.
+function hasMappedCorporateWhtIssues(issuePlan: SemanticIssueReconciliation, query: string): boolean {
+  return issuePlan.issues.length > 0 && issuePlan.issues.every(issue =>
+    issue.status === 'MAPPED' && issue.domain === 'IRAS_INCOME_TAX' && issue.population === 'COMPANY' &&
+    issue.governingAuthorities.length === 1 && issue.governingAuthorities[0] === 'IRAS' &&
+    issue.mappedTopicIds.length > 0 && issue.mappedTopicIds.every(isIrasWhtTopic) &&
+    (['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'CHECK_ELIGIBILITY', 'FILING_REQUIREMENT'].includes(issue.operation) ||
+      issue.operation === 'EXPLAIN_INTERACTION' && issue.mappedTopicIds.includes('iras-wht-treaty-relief')) &&
+    (!issue.mappedTopicIds.includes('iras-wht-treaty-relief') || !queryHasSpecificWhtTreatyScope(query)));
 }
 
 function hasUnresolvedSpecificIrasWhtTreatyIssue(issuePlan: SemanticIssueReconciliation): boolean {
@@ -237,11 +248,12 @@ export function shouldUseAuthorityEvidenceRuntime(input: {
       hasValidatedUnmappedGovernedAdvisoryIssue(issuePlan, input.questionUnderstanding, input.rawQuery)) return true;
 
   if (input.explicitIrasEvidenceRequest &&
-      classification.intent === 'STATUTORY_ADVISORY' && classification.regulatoryAnalysisRequired &&
+      classification.intent === 'STATUTORY_ADVISORY' &&
       classification.authorities.includes('IRAS') && !classification.accountingAnalysisRequired &&
       !classification.journalEntryRequired && !classification.calculationRequired &&
-      (hasMappedGeneralIrasRuleIssue(issuePlan, classification) ||
-        hasUnresolvedSpecificIrasWhtTreatyIssue(issuePlan))) {
+      (classification.regulatoryAnalysisRequired && (hasMappedGeneralIrasRuleIssue(issuePlan, classification) ||
+        hasUnresolvedSpecificIrasWhtTreatyIssue(issuePlan)) ||
+       classification.taxAnalysisRequired && input.rawQuery && hasMappedCorporateWhtIssues(issuePlan, input.rawQuery))) {
     return true;
   }
 

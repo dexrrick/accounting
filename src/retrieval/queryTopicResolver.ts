@@ -142,9 +142,11 @@ function filterContextualTopics<T extends QueryTopic>(query: string, topics: rea
     !asksForCpfContributionRatesOrAmounts(query);
   const generalWhtTreatyEffect = topics.some(topic => topic.id === 'iras-wht-treaty-relief') &&
     !queryHasSpecificWhtTreatyScope(query);
+  const individualDtaScope = /\b(?:individuals?|employees?|employment|secondments?|personal(?:\s+(?:income|tax))?)\b/i.test(q);
   return topics.filter(topic =>
     !(cpfTimingOnly && topic.id === 'cpf_contribution_rates') &&
     !(generalWhtTreatyEffect && topic.id === 'iras-double-tax-agreements') &&
+    !(generalWhtTreatyEffect && !individualDtaScope && topic.id === 'iras-individual-double-tax-agreements') &&
     !(passengerCarInputTaxContext && !hasSeparateGstWorkstream && topic.domainId === 'IRAS_GST' &&
       !['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id)) &&
     !(hasCashTopUpReliefRequest && !hasSeparateCompulsoryCpfReliefRequest && topic.id === 'iras-individual-cpf-relief') &&
@@ -439,6 +441,11 @@ function topicMatchesResidualFragment(topic: QueryTopic, fragment: ResidualFragm
   if ((topic.exclusionKeywords ?? []).some(keyword => lowerFragment.includes(keyword.toLowerCase()))) return false;
   if (topic.keywords.some(keyword => keywordMatches(lowerFragment, keyword)) ||
       (topic.queryPatterns ?? []).some(pattern => new RegExp(pattern, 'i').test(lowerFragment))) return true;
+
+  // A filing question can inherit the tax name from the same request sentence.
+  if (topic.id === 'iras-wht-filing-payment-due-date' &&
+      /^when\s+(?:to|(?:must|should|do)\s+(?:we|i|you))\s+file(?:\s+and\s+pay)?\??$/i.test(lowerFragment) &&
+      /\b(?:wht|withholding[ -]tax)\b/i.test(getLocalAntecedentContext(query, fragment.startIndex).currentPrefix)) return true;
 
   // A mixed question may place a concrete scenario fact in the immediately
   // preceding sentence and its recognized ask in the next one. Require both a

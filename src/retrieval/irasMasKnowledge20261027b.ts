@@ -313,7 +313,7 @@ const FOREIGN_JURISDICTION_NAME_PATTERN = new RegExp(
 );
 const FOREIGN_JURISDICTION_ABBREVIATION_PATTERN = /(?<![\p{L}\p{N}])(?:US|U\.S\.|USA|U\.S\.A\.|UK|U\.K\.|UAE)(?![\p{L}\p{N}])/u;
 const FOREIGN_DEMONYM_PATTERN = /\b(?:japanese|australian|malaysian|chinese|indonesian|british|american|german|french|korean|indian|thai|vietnamese|swiss|dutch|taiwanese|filipino|philippine|bruneian|canadian|irish|spanish|italian|belgian|danish|swedish|norwegian|finnish|austrian|polish|portuguese|saudi|emirati|qatari|mauritian)\b/i;
-const NON_SERVICE_WHT_PAYMENT_PATTERN =
+export const NON_SERVICE_WHT_PAYMENT_PATTERN =
   /\b(?:royalt(?:y|ies)|interest|dividends?|rent(?:al)?|director(?:['’]s|s['’])?\s+fees?|directors? remuneration|commission|guarantee fees?)\b/i;
 const GENERIC_COVERED_SERVICE_NOUN_PATTERN =
   /\b(?:service(?:s)?|management|consultancy|professional|technical)\b/gi;
@@ -353,7 +353,7 @@ export function queryHasSpecificWhtTreatyScope(text: string): boolean {
 export function isGeneralIrasWhtTreatyEffectQuestion(text: string): boolean {
   const hasWht = /\b(?:wht|withholding[ -]tax)\b/i.test(text);
   const hasTreaty = /\b(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)\b/i.test(text);
-  const asksForEffect = /\b(?:affect|effect|apply|applicability|reduce|exempt|treatment|rate)\b/i.test(text);
+  const asksForEffect = /\b(?:affect(?:s|ing)?|impact(?:s|ing)?|effect|apply|applicability|reduce|exempt|treatment|rate)\b/i.test(text);
   return hasWht && hasTreaty && asksForEffect && !hasSpecificIrasWhtTreatyScope(text) &&
     !/\b(?:all|every|always|automatically)\b[^.!?;]{0,80}\b(?:exempt|free of tax|no withholding)\b/i.test(text) &&
     !/\b(?:fil\w*|submit\w*|deadline|due date|date of payment)\b/i.test(text);
@@ -394,7 +394,7 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
     isGeneralIrasWhtTreatyEffectQuestion(input.subject) ||
     (input.topicId === 'iras-wht-treaty-relief' && isWhtQuestion &&
       /\b(?:treat(?:y|ies)|dtas?|double tax(?:ation)? agreements?)\b/i.test(input.subject) &&
-      /\b(?:affect|effect|impact|applicability|relief|treatment)\b/i.test(text));
+      /\b(?:affect(?:s|ing)?|impact(?:s|ing)?|effect|applicability|relief|treatment)\b/i.test(text));
   if (input.authority === 'IRAS' &&
       ['iras-withholding-tax', 'iras-wht-treaty-relief'].includes(input.topicId) &&
       requestsGeneralTreatyEffect && !queryHasSpecificWhtTreatyScope(input.query)) {
@@ -412,7 +412,7 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
     !/\b(?:how\s+(?:does|can|could|would)\s+a\s+(?:tax\s+)?treaty|treaty\s+relief|dta\s+relief)\b/i.test(filingText);
   if (input.authority === 'IRAS' && isWhtQuestion && (
       (['iras-withholding-tax', 'iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(input.topicId) &&
-        (/\b(?:due date|deadline|when to file|date of payment|second month|file by|payment date)\b/i.test(
+        (/\b(?:due date|deadline|when (?:to|(?:must|should|do) (?:we|i|you)) file|filing and payment|date of payment|second month|file by|payment date)\b/i.test(
           filingText
         ) || asksTreatyZeroFilingDuty)) ||
       (input.topicId === 'iras-wht-treaty-relief' && asksTreatyZeroFilingDuty))) {
@@ -492,7 +492,7 @@ function passagePatterns(rule: Rule): RegExp[] {
       /Yes, from 1 Jan 2023, where you incur expenses on a motor car that is used by a third party,[\s\S]{0,550}?conditions for claiming input tax are met/i,
       /Input tax claims on motor car expenses for cars used by you or your employees are disallowed under Regulation 27[\s\S]{0,500}?economic use[\s\S]{0,250}?fee\)\./i,
       /No, from 1 Jan 2023, where you incur expenses on a motor car used by a person connected to you[\s\S]{0,600}?primary supply made by you to the connected person\./i,
-      /Yes, input tax claims are allowed on motor vehicles[\s\S]{0,250}?conditions for claiming input tax are met\./i
+      /Yes, input tax claims are allowed on motor vehicles[\s\S]{0,250}?conditions for claiming input tax are met\.(?:\s*\*Constructed or adapted for the carriage of not more than seven passengers excluding the driver, and the weight of which unladen does not exceed 3,000 kilograms\.)?/i
     ];
     case 'IRAS_ECI_PRACTICAL_WAIVER': return [
       /ECI is an estimate of your company's taxable profits \(after deducting tax-allowable expenses\) for a Year of Assessment \(YA\)\./i,
@@ -643,11 +643,28 @@ export function isIrasWhtCompanyRatePassage(quote: string, officialUrl?: string)
 }
 
 export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
-  return text.split(/(?<=[.!?])\s+|[;\n]/).some(statement => /\b17\s*(?:%|percent|per cent)/i.test(statement) &&
-    (!/\bnon[- ]resident compan(?:y|ies)\b/i.test(statement) || !/\b(?:services?|fees?|work)\b/i.test(statement) ||
-      !(/\b(?:(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered|services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b/i.test(statement) &&
-        !/\battributable\s+to\b[^.!?]{0,40}\b(?:outside|not\s+in)\s+Singapore\b/i.test(statement) &&
-        !/\bnot\s+(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)\s+in\s+Singapore\b/i.test(statement))));
+  const corporateRate = /\b17\s*(?:%|percent|per cent)/i;
+  if (!corporateRate.test(text)) return false;
+  const nonResidentCompany = /\bnon[- ]resident (?:compan(?:y|ies)|corporates|corporate\s+(?:entit(?:y|ies)|payees?|providers?)|corporate(?=\s*(?:[,.;:!?]|$)|\s+(?:for|that|which|providing|performing|rendering|supplying|is|with)\b))\b/i;
+  const individualPayee = /\b(?:individuals?|professionals?(?!\s+services?\b)|sole proprietors?)\b/i;
+  const otherPayeeScope = /\b(?:all|any|every|other|overseas|foreign|local|domestic|(?<!non[- ])resident) (?:service providers?|payees?|recipients?|consultants?|compan(?:y|ies))\b/i;
+  const singaporeService = /\b(?:(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered|services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b/i;
+  const outsideSingapore = /\battributable\s+to\b[^.!?]{0,40}\b(?:outside|not\s+in)\s+Singapore\b|\bnot\s+(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)\s+in\s+Singapore\b/i;
+  let priorCompanyScope = false;
+  for (const statement of text.split(/(?<=[.!?])\s+|[;\n]/)) {
+    const company = nonResidentCompany.test(statement);
+    // An expressly different payee breaks the inherited scope, even when
+    // a preceding sentence discussed a non-resident company.
+    const otherPayee = individualPayee.test(statement) ||
+      otherPayeeScope.test(statement);
+    if (corporateRate.test(statement) &&
+        (otherPayee || !(company || priorCompanyScope) ||
+          !/\b(?:services?|fees?|work)\b/i.test(statement) ||
+          !singaporeService.test(statement) || outsideSingapore.test(statement))) return true;
+    if (otherPayee) priorCompanyScope = false;
+    else if (company) priorCompanyScope = true;
+  }
+  return false;
 }
 
 function sourceFor(rule: Rule, source: AuthorityPresentedSource, issueId: string): boolean {

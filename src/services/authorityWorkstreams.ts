@@ -1,4 +1,4 @@
-import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isGeneralIrasWhtTreatyEffectQuestion, isIrasWhtCompanyRatePassage, queryHasSpecificWhtTreatyScope, selectIrasMasKnowledgeQuotes, selectIrasWhtDeadlineQuote, supportIrasMasKnowledgeRule } from '../retrieval/irasMasKnowledge20261027b';
+import { IRAS_WHT_CASE_FACTS, NON_SERVICE_WHT_PAYMENT_PATTERN, isIrasWhtTopic, hasUnqualifiedCorporateWhtRate, isGeneralIrasWhtTreatyEffectQuestion, isIrasWhtCompanyRatePassage, queryHasSpecificWhtTreatyScope, selectIrasMasKnowledgeQuotes, selectIrasWhtDeadlineQuote, supportIrasMasKnowledgeRule } from '../retrieval/irasMasKnowledge20261027b';
 import type { StatutoryAuthority, QueryDomain } from '../types/accounting';
 import type {
   AuthorityApplicationStatus,
@@ -1810,7 +1810,7 @@ function scopedIrasWhtRule(
       issue.governingAuthorities.length !== 1 || issue.governingAuthorities[0] !== 'IRAS' ||
       !issue.mappedTopicIds.includes(topic.id) ||
       (!treatyInteraction &&
-        !['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'FILING_REQUIREMENT'].includes(issue.operation))) return undefined;
+        !['EXPLAIN_RULE', 'DETERMINE_TREATMENT', 'FILING_REQUIREMENT', 'CHECK_ELIGIBILITY'].includes(issue.operation))) return undefined;
   if (isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && queryHasSpecificWhtTreatyScope(query)) return undefined;
   return { authority: 'IRAS', topicId: topic.id, query, subject: issue.subject, sourceText, officialUrl };
 }
@@ -1823,17 +1823,29 @@ export function whtConceptQuotes(
   concept: RequestedQuestionConcept
 ): string[] {
   if (concept.topicIds.length && !concept.topicIds.includes(topic.id)) return [];
-  const label = concept.label;
-  if (/\b(?:penalt\w*|fines?|certificate of (?:tax )?residence|directors?(?:['’]s?)?\s+fees?)\b/i.test(label)) return [];
+  const label = concept.label.trim();
+  const domesticScope = /\b(?:local|domestic|singapore[- ]resident|(?<!non[- ])resident (?:compan(?:y|ies)|payees?|providers?|consultants?|individuals?|professionals?|entities|entity))\b/i;
+  if (NON_SERVICE_WHT_PAYMENT_PATTERN.test(label) || domesticScope.test(label) ||
+      /\b(?:penalt\w*|fines?|certificate of (?:tax )?residence)\b/i.test(label)) return [];
+
   const serviceFeeTopic = topic.id === 'iras-withholding-tax' || topic.id === 'iras-withholding-tax-management-fees';
-  const serviceFeeConcept = serviceFeeTopic && /\b(?:services?|management|consultancy|technical|professional)\b/i.test(label);
-  if (serviceFeeConcept &&
-      /\b(?:local|domestic|singapore[- ]resident|(?<!non[- ])resident (?:compan(?:y|ies)|payee|provider|consultant))\b/i.test(label)) return [];
-  const subject = /\b(?:wht|withholding[ -]tax)\b/i.test(label) ? label : 'withholding tax ' + label;
+  const serviceTerms = /\b(?:services?|management|consultancy|technical|professional)\b/i;
+  const foreignScope = /\b(?:non[- ]resident|overseas|foreign)\b/i;
+  const genericServiceLabel = /^(?:singapore\s+)?(?:wht|withholding[ -]tax)(?:\s+(?:applicability|rates?))?$/i.test(label);
+  const scopedServiceLabel = serviceFeeTopic && genericServiceLabel &&
+    [issue.subject, query].every(text => serviceTerms.test(text) && foreignScope.test(text) &&
+      !domesticScope.test(text) && !NON_SERVICE_WHT_PAYMENT_PATTERN.test(text));
+  const treatyLabel = topic.id === 'iras-wht-treaty-relief' &&
+    /^(?:tax treat(?:y|ies)|double tax(?:ation)? agreements?|dtas?)$/i.test(label) &&
+    isGeneralIrasWhtTreatyEffectQuestion(issue.subject);
+  const conceptSubject = scopedServiceLabel ? issue.subject : treatyLabel ? label + ' effect' : label;
+  const subject = /\b(?:wht|withholding[ -]tax)\b/i.test(conceptSubject) ? conceptSubject : 'withholding tax ' + conceptSubject;
   const rule = scopedIrasWhtRule(topic, { ...issue, subject }, query, record.sourceText, record.officialSourceUrl);
   if (!rule) return [];
   // Carry only the service-scope qualifier into the concept-specific check.
-  const serviceScope = serviceFeeConcept ? /\b(?:non[- ]resident|overseas|Singapore)\b/i.exec(query)?.[0] : undefined;
+  const serviceScope = serviceFeeTopic && serviceTerms.test(label)
+    ? /\b(?:non[- ]resident|overseas|foreign|Singapore)\b/i.exec(query)?.[0]
+    : undefined;
   const conceptQuery = serviceScope ? subject + ' ' + serviceScope : subject;
   const bounded = selectIrasMasKnowledgeQuotes(rule);
   return selectIrasMasKnowledgeQuotes({ ...rule, query: conceptQuery }).filter(quote => bounded.includes(quote));
@@ -2645,12 +2657,15 @@ function applicationForIssue(
   const needsCaseFacts = issue.evidenceRequirement === 'CASE_FACTS' ||
     issue.evidenceRequirement === 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS' ||
     issue.evidenceRequirement === 'UNRESOLVED' && ['DETERMINE_TREATMENT', 'CHECK_ELIGIBILITY', 'CALCULATE', 'PREPARE_JOURNAL'].includes(issue.operation);
-  const whtApplicability = isWhtIssue(issue, authority) && issue.mappedTopicIds.some(id =>
-    !['iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(id));
-  const whtTreatyInteraction = issue.operation === 'EXPLAIN_INTERACTION' && issue.mappedTopicIds.includes('iras-wht-treaty-relief');
-  if (whtApplicability && (needsCaseFacts || whtTreatyInteraction || issue.mappedTopicIds.includes('iras-wht-filing-payment-due-date') ||
-      /\b(?:filing|deadline|when to file|payment date)\b/i.test(issue.subject))) {
-    return { status: 'UNRESOLVED', requiredFacts: IRAS_WHT_CASE_FACTS };
+  if (isWhtIssue(issue, authority)) {
+    const filingDeadline = issue.mappedTopicIds.includes('iras-wht-filing-payment-due-date');
+    const whtApplicability = issue.mappedTopicIds.some(id =>
+      !['iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(id));
+    const treatyInteraction = issue.operation === 'EXPLAIN_INTERACTION' && issue.mappedTopicIds.includes('iras-wht-treaty-relief');
+    if (filingDeadline || (whtApplicability && (needsCaseFacts || treatyInteraction || issue.operation === 'CHECK_ELIGIBILITY' ||
+        /\b(?:filing|deadline|when to file|payment date)\b/i.test(issue.subject)))) {
+      return { status: 'UNRESOLVED', requiredFacts: IRAS_WHT_CASE_FACTS };
+    }
   }
   if (!needsCaseFacts) return { status: 'NOT_REQUIRED' };
   return {
@@ -2756,10 +2771,13 @@ async function evaluateIssue(
   const issue = plannedIssue.issue;
   // The treaty topic owns the general interaction. The overlapping parent
   // topic otherwise asks the provider for a separate service-fee proof.
-  const generalWhtTreatyInteraction = plan.authority === 'IRAS' && issue.operation === 'EXPLAIN_INTERACTION' &&
+  const generalWhtTreatyEffect = plan.authority === 'IRAS' &&
     plannedIssue.topicIds.includes('iras-wht-treaty-relief') &&
-    isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && !queryHasSpecificWhtTreatyScope(query);
-  const topicIds = generalWhtTreatyInteraction
+    isGeneralIrasWhtTreatyEffectQuestion(issue.subject) && !queryHasSpecificWhtTreatyScope(query) &&
+    (issue.operation === 'EXPLAIN_INTERACTION' || candidateIssues.some(candidate =>
+      candidate.id !== issue.id && candidate.mappedTopicIds.includes('iras-withholding-tax') &&
+      !candidate.mappedTopicIds.includes('iras-wht-treaty-relief')));
+  const topicIds = generalWhtTreatyEffect
     ? plannedIssue.topicIds.filter(id => id !== 'iras-withholding-tax')
     : plannedIssue.topicIds;
   const topics = getCoverageTopicsByIds(topicIds);

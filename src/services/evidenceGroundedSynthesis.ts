@@ -1391,6 +1391,7 @@ function numericValueOf(text: string): number | undefined {
 
 function normalizeAnchor(word: string): string {
   const lower = word.toLowerCase().replace(/'s$/, '');
+  if (lower === 'wht') return 'withholding';
   return lower.endsWith('ies') ? `${lower.slice(0, -3)}y` : lower.endsWith('s') ? lower.slice(0, -1) : lower;
 }
 
@@ -1407,6 +1408,12 @@ function numericContextText(text: string): string {
     /\d|\b(?:am|is|are|was|were|must|shall|will|would|should|can|could|may|not|no|without)\b/i.test(alternative) ||
     [...alternative.matchAll(/[a-z]+/gi)].some(match => NUMERIC_WORD_TOKENS.has(match[0].toLowerCase()))
       ? alternative : ' ');
+}
+
+/** A condition governing the clause, up to its separating comma. */
+function leadingNumericCondition(text: string): string | undefined {
+  return /^(?:[•◦▪*-]\s*)?(?:(?:however|conversely|otherwise|additionally|alternatively|in contrast|on the other hand|by contrast)(?:\s*,\s*|\s+))?(?:(?:whereas|while|but)\s+)?((?:if|when|where|for|in\s+the\s+case\s+of)\b[^,;.!?\r\n]*)$/i
+    .exec(text.trim())?.[1];
 }
 
 function numericAssertions(
@@ -1646,10 +1653,13 @@ function numericAssertions(
           normalized.lastIndexOf('\n', delimiter - 1)
         ) + 1
       : 0;
-    if (delimiter >= 0 && normalized[delimiter] === ',' && (index === 0 || sorted[index - 1].end <= sentenceStart)) {
-      const preCommaText = normalized.slice(sentenceStart, delimiter).trimStart();
-      if (/^(?:[•◦▪*-]\s*)?(?:if|when|where|for|in\s+the\s+case\s+of)\b/i.test(preCommaText)) {
-        assertion.conditionAnchors = numericAnchors(numericContextText(normalized.slice(sentenceStart, delimiter)));
+    if (delimiter >= 0 && normalized[delimiter] === ',') {
+      const previousComma = normalized.lastIndexOf(',', delimiter - 1);
+      const contrastiveClause = previousComma >= sentenceStart ? normalized.slice(previousComma + 1, delimiter) : '';
+      const conditionStart = /^\s*(?:whereas|while|but)\s+/i.test(contrastiveClause) ? previousComma + 1 : sentenceStart;
+      if (index === 0 || sorted[index - 1].end <= conditionStart) {
+        const condition = leadingNumericCondition(normalized.slice(conditionStart, delimiter));
+        if (condition) assertion.conditionAnchors = numericAnchors(numericContextText(condition));
       }
     }
     const previousNumericEnd = index > 0 ? sorted[index - 1].end : 0;
@@ -1836,7 +1846,9 @@ function numericClaimPredicateSegments(text: string): string[] {
     const matchEnd = matchStart + match[0].length;
     const overlapsNumericSpan = numericSpans.some(assertion =>
       matchStart < assertion.end && matchEnd > assertion.start);
-    if (overlapsNumericSpan) continue;
+    const segmentHasNumber = numericSpans.some(assertion => assertion.start >= segmentStart && assertion.start < matchStart);
+    // A coordinated predicate can be part of the condition, rather than a new rule.
+    if (overlapsNumericSpan || (!segmentHasNumber && leadingNumericCondition(normalizedText.slice(segmentStart, matchStart)))) continue;
     segments.push(normalizedText.slice(segmentStart, match.index));
     segmentStart = matchEnd;
   }
@@ -1863,14 +1875,9 @@ function numericAssertionsMatchSource(
 
 function supportsProvisionReference(reference: string, sourceReferences: Set<string>, listMarkers: Set<string>): boolean {
   if (sourceReferences.has(reference)) return true;
-  const [type, identifiers] = reference.split(':');
-  const subparagraph = /^(\d+[a-z]*(?:\(\d+\))+)\(([a-z])\)$/;
-  const parts = identifiers.split(',');
-  return parts.some(part => subparagraph.test(part)) && parts.every(part => {
-    if (sourceReferences.has(`${type}:${part}`)) return true;
-    const match = subparagraph.exec(part);
-    return Boolean(match && sourceReferences.has(`${type}:${match[1]}`) && listMarkers.has(match[2]));
-  });
+  const [type, identifier] = reference.split(':');
+  const subparagraph = /^(\d+[a-z]*(?:\(\d+\))+)\(([a-z])\)$/.exec(identifier);
+  return Boolean(subparagraph && sourceReferences.has(`${type}:${subparagraph[1]}`) && listMarkers.has(subparagraph[2]));
 }
 
 function unsupportedNumericAssertion(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
@@ -1953,9 +1960,9 @@ function provisionReferences(text: string): string[] {
   for (const match of text.matchAll(pattern)) {
     const type = match[1] ? 'regulation' : match[3].toLowerCase().replace(/s$/, '');
     const component = match[1] ? `^${PROVISION_COMPONENT}|${REGULATION_COMPONENT}` : PROVISION_COMPONENT;
-    const referencesInMatch = [...(match[2] || match[4]).matchAll(new RegExp(component, 'gi'))]
-      .map(item => normalizeProvisionIdentifier(type, item[0]));
-    references.push(type + ':' + referencesInMatch.join(','));
+    for (const identifier of (match[2] || match[4]).matchAll(new RegExp(component, 'gi'))) {
+      references.push(`${type}:${normalizeProvisionIdentifier(type, identifier[0])}`);
+    }
   }
   return references;
 }
