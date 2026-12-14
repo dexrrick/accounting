@@ -647,16 +647,23 @@ export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
   if (!corporateRate.test(text)) return false;
   const nonResidentCompany = /\bnon[- ]resident (?:compan(?:y|ies)|corporates|corporate\s+(?:entit(?:y|ies)|payees?|providers?)|corporate(?=\s*(?:[,.;:!?]|$)|\s+(?:for|that|which|providing|performing|rendering|supplying|is|with)\b))\b/i;
   const individualPayee = /\b(?:individuals?|professionals?(?!\s+services?\b)|sole proprietors?)\b/i;
-  const otherPayeeScope = /\b(?:all|any|every|other|overseas|foreign|local|domestic|(?<!non[- ])resident) (?:service providers?|payees?|recipients?|consultants?|compan(?:y|ies))\b/i;
+  const payee = /(?:service providers?|payees?|recipients?|consultants?|compan(?:y|ies))/;
+  const otherPayeeScope = new RegExp(String.raw`\b(?:all|any|every|other|local|domestic|(?<!non[- ])resident) ${payee.source}\b`, 'i');
+  const genericForeignPayee = new RegExp(String.raw`\b(?:overseas|foreign) ${payee.source}\b`, 'i');
+  const payeeJoin = /\s*,?\s+(?:and(?:\/or)?|or|as well as|along with|plus|together with|in addition to)\s+(?:(?:for|to|by)\s+)?(?:(?:an?|the)\s+)?/;
+  const widenedPayeeScope = new RegExp(
+    `${nonResidentCompany.source}${payeeJoin.source}${genericForeignPayee.source}|${genericForeignPayee.source}${payeeJoin.source}${nonResidentCompany.source}`,
+    'i'
+  );
   const singaporeService = /\b(?:(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered|services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b/i;
   const outsideSingapore = /\battributable\s+to\b[^.!?]{0,40}\b(?:outside|not\s+in)\s+Singapore\b|\bnot\s+(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)\s+in\s+Singapore\b/i;
   let priorCompanyScope = false;
   for (const statement of text.split(/(?<=[.!?])\s+|[;\n]/)) {
     const company = nonResidentCompany.test(statement);
-    // An expressly different payee breaks the inherited scope, even when
-    // a preceding sentence discussed a non-resident company.
-    const otherPayee = individualPayee.test(statement) ||
-      otherPayeeScope.test(statement);
+    // A generic foreign payee can be narrowed to a company in this statement.
+    // Coordinated payees still widen the scope and break any inheritance.
+    const otherPayee = individualPayee.test(statement) || otherPayeeScope.test(statement) ||
+      (company ? widenedPayeeScope.test(statement) : genericForeignPayee.test(statement));
     if (corporateRate.test(statement) &&
         (otherPayee || !(company || priorCompanyScope) ||
           !/\b(?:services?|fees?|work)\b/i.test(statement) ||

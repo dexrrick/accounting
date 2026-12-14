@@ -754,7 +754,14 @@ await reject(
       const claims = [
         ['scoped-wht', 'For a non-resident company with services provided in Singapore, WHT is 17% on the gross service fees.'],
         ['scoped-wht-previous-sentence', 'The payee is a non-resident company. WHT is 17% on gross service fees for services provided in Singapore.'],
+        ['scoped-overseas-provider', 'If the overseas service provider is a non-resident company, WHT is 17% on gross service fees for services performed in Singapore.'],
+        ['scoped-overseas-provider-previous-sentence', 'If the overseas service provider is a non-resident company, withholding tax applies to services performed in Singapore. For services performed in Singapore, withholding tax is imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees.'],
         ['provider-alone', 'For an overseas service provider supplying services in Singapore, WHT is 17% on the gross service fees.'],
+        ['scope-broken-by-overseas-provider', 'WHT may apply to a non-resident company. For an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
+        ['company-or-overseas-provider', 'For a non-resident company or an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
+        ['overseas-provider-or-company', 'For an overseas service provider or a non-resident company, WHT is 17% on fees for services provided in Singapore.'],
+        ['companies-and-foreign-consultants', 'For non-resident companies and foreign consultants, WHT is 17% on fees for services provided in Singapore.'],
+        ['foreign-company-alone', 'For a foreign company supplying services in Singapore, WHT is 17% on gross service fees.'],
         ['provider-previous-sentence', 'The payee is an overseas service provider. WHT is 17% on gross fees for services provided in Singapore.'],
         ['unscoped-wht', 'WHT is 17%.'],
         ['no-corporate-payee', 'For non-resident corporate tax, WHT is 17% on fees for services provided in Singapore.'],
@@ -766,9 +773,15 @@ await reject(
       })) });
     }
   });
-  assert.deepEqual(sentToVerifier, ['scoped-wht', 'scoped-wht-previous-sentence']);
+  assert.deepEqual(sentToVerifier, [
+    'scoped-wht', 'scoped-wht-previous-sentence', 'scoped-overseas-provider', 'scoped-overseas-provider-previous-sentence'
+  ]);
   assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
-  for (const id of ['provider-alone', 'provider-previous-sentence', 'unscoped-wht', 'no-corporate-payee', 'broadened-scope-wht', 'mixed-scope-wht']) {
+  for (const id of [
+    'provider-alone', 'provider-previous-sentence', 'unscoped-wht', 'no-corporate-payee', 'broadened-scope-wht', 'mixed-scope-wht',
+    'scope-broken-by-overseas-provider', 'company-or-overseas-provider', 'overseas-provider-or-company',
+    'companies-and-foreign-consultants', 'foreign-company-alone'
+  ]) {
     assert.equal(result.verification.claims.find(claim => claim.claimId === id)?.withheldReason,
       'UNSUPPORTED_NUMERIC_OR_PROVISION', id);
   }
