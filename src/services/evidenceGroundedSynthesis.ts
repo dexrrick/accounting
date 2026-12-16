@@ -1299,7 +1299,7 @@ interface NumericAssertion {
   hasPredicateLabel?: boolean;
   trailingClauseAnchors?: string[];
   singaporeOfficialCurrency?: boolean;
-  datePrefixContext?: { subject: string[]; predicate: string[] };
+  datePrefixContext?: { subject: string[]; predicate: string[]; negated: boolean };
   vehicleMeasurement?: boolean;
   differentMeasurementSubject?: boolean;
   triggerAnchors: string[];
@@ -1774,13 +1774,15 @@ function numericAssertions(
     }
     if (assertion.unit === 'date' && numericAnchors(prefixText).length === 0 && /^\s*,/.test(trailingText)) {
       const predicateText = trailingText.replace(/^\s*,\s*/, '').split(/[,.!?;\n]/, 1)[0];
-      const modal = /\b(?:must|shall|will|would|should|can|could|may|is|are|was|were)\b/i.exec(predicateText);
+      const modal = /\b(?:(?<negative>cannot|(?:must|sha|wo|would|should|ca|could|is|are|was|were|do|does|did|need)n['’]t)|must|shall|will|would|should|can|could|may|is|are|was|were|do|does|did|need)\b/i.exec(predicateText);
       const subject = modal ? numericAnchors(predicateText.slice(0, modal.index))
         .filter(anchor => !['all', 'any', 'each', 'every', 'your', 'our', 'their'].includes(anchor)) : [];
-      const predicate = modal ? numericAnchors(predicateText.slice(modal.index + modal[0].length)) : [];
+      const afterModal = modal ? predicateText.slice(modal.index + modal[0].length) : '';
+      const predicate = numericAnchors(afterModal);
       // Dates without an explicit following subject/predicate remain unbound.
       if (subject.length && predicate.length) {
-        assertion.datePrefixContext = { subject, predicate };
+        const negated = Boolean(modal?.groups?.negative) || /^\s+(?:not(?!\s+only\b)|never|no\s+longer)\b/i.test(afterModal);
+        assertion.datePrefixContext = { subject, predicate, negated };
         assertion.labelAnchors = [...subject, ...predicate].slice(0, 8);
         assertion.trailingLabelAnchors = [];
       }
@@ -1845,9 +1847,12 @@ function numericAssertionSignature(assertion: NumericAssertion): string {
 function numericAssertionContextMatches(claim: NumericAssertion, source: NumericAssertion): boolean {
   if (source.vehicleMeasurement && claim.differentMeasurementSubject) return false;
   if (claim.vehicleMeasurement && source.vehicleMeasurement) return true;
-  if (claim.datePrefixContext && source.datePrefixContext) {
-    return claim.datePrefixContext.subject.some(anchor => source.datePrefixContext!.subject.includes(anchor)) &&
-      claim.datePrefixContext.predicate.some(anchor => source.datePrefixContext!.predicate.includes(anchor));
+  const claimDate = claim.datePrefixContext;
+  const sourceDate = source.datePrefixContext;
+  if (claimDate && sourceDate) {
+    return claimDate.negated === sourceDate.negated &&
+      claimDate.subject.some(anchor => sourceDate.subject.includes(anchor)) &&
+      claimDate.predicate.some(anchor => sourceDate.predicate.includes(anchor));
   }
   const matchingLabelAnchor = claim.labelAnchors.some(anchor => source.labelAnchors.includes(anchor));
   const sourceConditionAnchors = source.conditionAnchors?.length ? source.conditionAnchors : source.labelAnchors;
@@ -2241,6 +2246,12 @@ interface SemanticSupportVerdict {
   claimType: 'RULE' | 'CONDITIONAL_APPLICATION' | 'DEFINITIVE_APPLICATION';
 }
 
+function isExactSourceRule(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
+  if (claim.kind !== 'RULE' || claim.supportIds.length !== 1) return false;
+  const passage = packet.passages.find(candidate => candidate.id === claim.supportIds[0]);
+  return Boolean(passage && normalizeAdvisoryText(claim.text) === normalizeAdvisoryText(passage.verifiedQuote));
+}
+
 function claimRequiresSemanticVerification(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
   if (isExactValidatedJournalSummary(claim, packet)) return false;
   const isAccountingPassage = (passage: EvidencePassage) => /^ACCOUNTING/.test(passage.domain) ||
@@ -2253,9 +2264,13 @@ function claimRequiresSemanticVerification(claim: SynthesisClaim, packet: Return
       ['IRAS', 'CPF', 'MOM', 'ACRA', 'MAS', 'AGC'].includes(authority)));
   if (!hasStatutoryScope) return false;
   const citedPassages = packet.passages.filter(passage => claim.supportIds.includes(passage.id));
-  return citedPassages.some(passage => passage.needsSemanticSupport === true) ||
-    claim.kind === 'APPLICATION' ||
-    (claim.kind === 'LIMITATION' && citedPassages.length === 0);
+  if (citedPassages.some(passage => passage.needsSemanticSupport === true)) return true;
+  if (isExactSourceRule(claim, packet)) return false;
+  return claim.kind === 'APPLICATION' ||
+    claim.kind === 'ACCOUNTING' ||
+    (claim.kind === 'LIMITATION' && citedPassages.length === 0) ||
+    claimHasUnresolvedScope(claim, packet) ||
+    claim.factRefs.length > 0;
 }
 
 async function verifySelectedClaimSupport(

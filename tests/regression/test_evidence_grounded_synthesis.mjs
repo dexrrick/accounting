@@ -711,7 +711,12 @@ const supportedRule = quote;
     assert.equal(packetFrom(prompt).evidencePassages[0].completeAdmittedPassage, quote);
     return { claims: [rule, limitation] };
   });
-  const result = await tryGenerateGroundedSynthesis(makeInput(), { call: scripted.call });
+  const result = await tryGenerateGroundedSynthesis(makeInput({
+    issues: [makeIssue('issue-gst', {
+      operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE', applicationStatus: 'NOT_REQUIRED', gaps: []
+    })],
+    evidenceQuality: { eligibleRecords: [record], missingFacts: [], targetDate: '2026-11-03' }
+  }), { call: scripted.call });
   assert.ok(result);
   assert.deepEqual(result.verification.admittedClaimIds, [rule.id, limitation.id]);
   assert.equal(result.verification.providerCalls, 1);
@@ -719,7 +724,24 @@ const supportedRule = quote;
   assert.equal(result.verification.claimValidation, 'DETERMINISTIC_PACKET_CHECKS');
 }
 
-{
+for (const { contradiction, missingFacts, factLinkedLimitation } of [
+  {
+    contradiction: claim('rule-private-motor-car-recoverable',
+      'Input GST on a blocked private motor car purchase is always recoverable.'),
+    missingFacts: ['The vehicle registration was not provided.']
+  },
+  {
+    contradiction: claim('application-private-motor-car-recoverable',
+      'You can recover the input GST on this blocked private motor car purchase.', ['passage-1'], {
+        kind: 'APPLICATION', factRefs: ['fact-current-question']
+      }),
+    missingFacts: [],
+    factLinkedLimitation: claim('limitation-private-motor-car-recoverable',
+      'Your purchase qualifies for input tax recovery.', ['passage-1'], {
+        kind: 'LIMITATION', factRefs: ['fact-current-question']
+      })
+  }
+]) {
   const issue = makeIssue('issue-gst-rule', {
     subject: 'input GST recovery for blocked motor car purchases',
     operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE', applicationStatus: 'NOT_REQUIRED'
@@ -727,32 +749,30 @@ const supportedRule = quote;
   const truthfulRule = claim('rule-blocked-category', supportedRule, ['passage-1'], {
     issueId: 'issue-gst-rule'
   });
-  const contradiction = claim('application-private-motor-car-recoverable',
-    'You can recover the input GST on this blocked private motor car purchase.', ['passage-1'], {
-      kind: 'APPLICATION', factRefs: ['fact-current-question'], issueId: 'issue-gst-rule'
-    });
-  const scripted = scriptedCall(() => ({ claims: [truthfulRule, contradiction] }), ({ prompt, system }) => {
+  const selected = factLinkedLimitation ? [contradiction, factLinkedLimitation] : [contradiction];
+  const scripted = scriptedCall(() => ({ claims: [truthfulRule, ...selected] }), ({ prompt, system }) => {
     assert.match(system, /full legal meaning.*every conclusion, exception, qualification, and contradiction/i);
     const input = JSON.parse(prompt);
-    assert.deepEqual(input.claims.map(item => item.claimId), [contradiction.id],
-      'an APPLICATION is verified even when issue routing says EXPLAIN_RULE and NOT_REQUIRED');
-    return { verdicts: [
-      { claimId: contradiction.id, support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION' }
-    ] };
+    assert.deepEqual(input.claims.map(item => item.claimId), selected.map(item => item.id));
+    return { verdicts: selected.map(item => ({
+      claimId: item.id, support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION'
+    })) };
   });
   const result = await tryGenerateGroundedSynthesis(makeInput({
     query: 'Explain the input GST rule for a blocked private motor car purchase.',
-    issues: [issue], evidenceQuality: { eligibleRecords: [record], missingFacts: [], targetDate: '2026-11-03' }
+    issues: [issue], evidenceQuality: { eligibleRecords: [record], missingFacts, targetDate: '2026-11-03' }
   }), { call: scripted.call });
   assert.ok(result);
   assert.ok(result.messageText.includes(supportedRule), 'the independently supported rule remains available');
-  assert.ok(!result.messageText.includes(contradiction.text), 'a valid IRAS source citation cannot rescue a contradictory conclusion');
   assert.equal(result.verification.providerCalls, 2);
   assert.equal(result.verification.semanticVerificationCalls, 1);
   assert.equal(result.verification.claimValidation, 'DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK');
-  assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.semanticSupport, 'UNSUPPORTED');
-  assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.withheldReason,
-    'SEMANTIC_VERIFICATION_REJECTED');
+  for (const item of selected) {
+    assert.ok(!result.messageText.includes(item.text), 'a valid IRAS source citation cannot rescue a contradictory conclusion');
+    const decision = result.verification.claims.find(candidate => candidate.claimId === item.id);
+    assert.equal(decision?.semanticSupport, 'UNSUPPORTED');
+    assert.equal(decision?.withheldReason, 'SEMANTIC_VERIFICATION_REJECTED');
+  }
 }
 
 {
@@ -983,8 +1003,8 @@ const supportedRule = quote;
 {
   const exactRule = claim('malformed-review-rule', supportedRule);
   const deceptiveLimitation = claim('malformed-review-limitation',
-    'Input GST on a blocked private motor car purchase is always recoverable.', [], {
-      kind: 'LIMITATION', factRefs: ['fact-current-question'], issueId: 'issue-gst'
+    'Input GST on a blocked private motor car purchase is always recoverable.', ['passage-1'], {
+      kind: 'LIMITATION', issueId: 'issue-gst'
     });
   const malformedVerdicts = [
     {},
@@ -1565,17 +1585,21 @@ const supportedRule = quote;
     const output = packet.trustedDeterministicOutputs.find(item => item.kind === 'VALIDATED_JOURNAL');
     return { claims: [
       claim('valid-summary', output.accountingSummary, [output.id], { kind: 'ACCOUNTING' }),
-      claim('appended-statutory-assertion', `${output.accountingSummary} The expense also qualifies for GST input tax recovery.`, [output.id], {
-        kind: 'APPLICATION', factRefs: ['fact-current-question']
-      })
+      claim('appended-statutory-assertion', `${output.accountingSummary} The expense also qualifies for GST input tax recovery.`, [output.id], { kind: 'ACCOUNTING' })
     ] };
+  }, ({ prompt }) => {
+    const packet = packetFrom(prompt);
+    assert.deepEqual(packet.claims.map(item => item.claimId), ['appended-statutory-assertion']);
+    return { verdicts: [{ claimId: 'appended-statutory-assertion', support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION' }] };
   });
   const appendedResult = await tryGenerateGroundedSynthesis(makeInput({ scenarioState }), { call: appendedStatutoryCall.call });
   assert.ok(appendedResult.messageText.includes(inspectedJournalSummary), 'the exact summary remains independently available');
   assert.doesNotMatch(appendedResult.messageText, /also qualifies for GST input tax recovery/i,
     'a statutory assertion appended to the summary is withheld');
-  assert.equal(appendedResult.verification.claims.find(item => item.claimId === 'appended-statutory-assertion')?.withheldReason,
-    'MISSING_PASSAGE_SUPPORT', 'the journal output cannot establish a statutory application');
+  const appendedDecision = appendedResult.verification.claims.find(item => item.claimId === 'appended-statutory-assertion');
+  assert.equal(appendedResult.verification.semanticVerificationCalls, 1);
+  assert.equal(appendedDecision?.semanticSupport, 'UNSUPPORTED');
+  assert.equal(appendedDecision?.withheldReason, 'SEMANTIC_VERIFICATION_REJECTED');
 
   for (const alteredSummary of [
     inspectedJournalSummary.replace('SGD 1,250', 'SGD 1,251'),
@@ -1977,20 +2001,20 @@ function plannedNarrativeIssue(issue) {
   };
 }
 
-async function runNumericProductionClaims({ query: queryText, issues, candidates, verificationHandler }) {
+async function runNumericProductionClaims({ query: queryText, issues, candidates }) {
   let admittedPassages;
   const scripted = scriptedCall(({ prompt }) => {
     const packet = packetFrom(prompt);
     admittedPassages = packet.evidencePassages;
     return {
-      claims: candidates.map(({ id, text, issueId, supportPassageIds, kind = 'RULE', factRefs = [] }) => {
+      claims: candidates.map(({ id, text, issueId, supportPassageIds }) => {
         const passageIds = supportPassageIds ?? admittedPassages
           .filter(passage => passage.issueId === issueId)
           .map(passage => passage.id);
-        return claim(id, text, passageIds, { issueId, kind, factRefs });
+        return claim(id, text, passageIds, { issueId });
       })
     };
-  }, verificationHandler);
+  });
   const sources = issues.flatMap(issue => issue.sources);
   const result = await tryGenerateGroundedSynthesis(makeInput({
     query: queryText,
@@ -2079,18 +2103,9 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
       { id: 'mom-c5-changed-effective-year', text: recordsClaim.replace('1 April 2016', '1 April 2017'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
       { id: 'mom-c5-reversed-effective-direction', text: recordsClaim.replace('From 1 April 2016', 'Until 1 April 2016'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
       { id: 'mom-c5-reversed-employee-employer', text: recordsClaim.replace('employers must issue', 'employees must issue').replace('to employees covered', 'to employers covered'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
-      { id: 'mom-c5-negated-duty',
-        text: 'For your first employee, you do not have to issue itemised payslips or keep employment records.',
-        issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'],
-        kind: 'APPLICATION', factRefs: ['fact-current-question'] },
+      { id: 'mom-c5-negated-duty', text: recordsClaim.replace('employers must issue', 'employers are not required to issue'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
       { id: 'mom-c5-unrelated-cpf-duty', text: 'From 1 April 2016, employers must remit CPF contributions.', issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] }
-    ],
-    verificationHandler: ({ prompt }) => {
-      assert.deepEqual(packetFrom(prompt).claims.map(item => item.claimId), ['mom-c5-negated-duty']);
-      return { verdicts: [
-        { claimId: 'mom-c5-negated-duty', support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION' }
-      ] };
-    }
+    ]
   });
   assert.deepEqual(result.verification.admittedClaimIds, ['mom-c4-faithful', 'mom-c5-faithful']);
   for (const id of [
@@ -2099,8 +2114,10 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   ]) assert.ok(result.verification.withheldClaimIds.includes(id), `${id} is withheld`);
   assert.ok(result.messageText.includes('within 7 days after the end of the salary period'));
   assert.ok(result.messageText.includes('From 1 April 2016'));
-  assert.equal(result.verification.claims.find(item => item.claimId === 'mom-c5-negated-duty')?.semanticSupport, 'UNSUPPORTED');
-  assert.equal(result.verification.semanticVerificationCalls, 1);
+  assert.equal(result.verification.claims.find(item => item.claimId === 'mom-c5-negated-duty')?.withheldReason,
+    'UNSUPPORTED_NUMERIC_OR_PROVISION');
+  assert.equal(result.verification.providerCalls, 1);
+  assert.equal(result.verification.semanticVerificationCalls, 0);
 }
 
 {
