@@ -412,7 +412,7 @@ function namedRule(input: Pick<IrasMasKnowledgeRequest, 'authority' | 'topicId' 
     !/\b(?:how\s+(?:does|can|could|would)\s+a\s+(?:tax\s+)?treaty|treaty\s+relief|dta\s+relief)\b/i.test(filingText);
   if (input.authority === 'IRAS' && isWhtQuestion && (
       (['iras-withholding-tax', 'iras-wht-filing-payment-due-date', 'iras-wht-deemed-payment-date'].includes(input.topicId) &&
-        (/\b(?:due date|deadline|when (?:to|(?:must|should|do) (?:we|i|you)) file|filing and payment|date of payment|second month|file by|payment date)\b/i.test(
+        (/\b(?:due date|deadline|when (?:to|(?:must|should|do) (?:we|i|you)) (?:file|pay|remit)|filing and payment|date of payment|second month|file by|payment date)\b/i.test(
           filingText
         ) || asksTreatyZeroFilingDuty)) ||
       (input.topicId === 'iras-wht-treaty-relief' && asksTreatyZeroFilingDuty))) {
@@ -655,23 +655,22 @@ export function hasUnqualifiedCorporateWhtRate(text: string): boolean {
     `${nonResidentCompany.source}${payeeJoin.source}${genericForeignPayee.source}|${genericForeignPayee.source}${payeeJoin.source}${nonResidentCompany.source}`,
     'i'
   );
-  const singaporeService = /\b(?:(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered|services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b/i;
-  const outsideSingapore = /\battributable\s+to\b[^.!?]{0,40}\b(?:outside|not\s+in)\s+Singapore\b|\bnot\s+(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)\s+in\s+Singapore\b/i;
-  let priorCompanyScope = false;
-  for (const statement of text.split(/(?<=[.!?])\s+|[;\n]/)) {
-    const company = nonResidentCompany.test(statement);
-    // A generic foreign payee can be narrowed to a company in this statement.
-    // Coordinated payees still widen the scope and break any inheritance.
-    const otherPayee = individualPayee.test(statement) || otherPayeeScope.test(statement) ||
-      (company ? widenedPayeeScope.test(statement) : genericForeignPayee.test(statement));
-    if (corporateRate.test(statement) &&
-        (otherPayee || !(company || priorCompanyScope) ||
-          !/\b(?:services?|fees?|work)\b/i.test(statement) ||
-          !singaporeService.test(statement) || outsideSingapore.test(statement))) return true;
-    if (otherPayee) priorCompanyScope = false;
-    else if (company) priorCompanyScope = true;
-  }
-  return false;
+  const serviceLocationVerb = /(?:work\s+done|performed|rendered|provided|carried\s+out|supplied|conducted|executed|delivered)/;
+  const singaporeService = new RegExp(String.raw`\b(?:${serviceLocationVerb.source}\s+(?:in|within)|(?:services?|work)\s+in|attributable\s+to\b[^.!?]{0,40})\s+Singapore\b|\bSingapore[- ](?:performed|rendered|provided|based)\s+(?:services?|work)\b`, 'i');
+  const outsideSingapore = new RegExp(String.raw`\b(?:outside|not\s+(?:in|within))\s+Singapore\b|\bnot\s+${serviceLocationVerb.source}\s+(?:in|within)\s+Singapore\b|\bnot\s+Singapore[- ](?:performed|rendered|provided|based)\b`, 'i');
+  const negatedCompanyScope = new RegExp(String.raw`\b(?:not|neither)\s+(?:(?:an?|the)\s+)?${nonResidentCompany.source}`, 'i');
+  const statements = text.split(/(?<=[.!?])\s+|[;\n]/);
+  if (!statements.some(statement => nonResidentCompany.test(statement))) return true;
+
+  // The company scope can precede or follow the rate within the same claim.
+  // Every statement must preserve that scope, and each rate needs local service facts.
+  return statements.some(statement =>
+    individualPayee.test(statement) || otherPayeeScope.test(statement) ||
+    widenedPayeeScope.test(statement) || negatedCompanyScope.test(statement) ||
+    (!nonResidentCompany.test(statement) && genericForeignPayee.test(statement)) ||
+    (corporateRate.test(statement) &&
+      (!/\b(?:services?|fees?|work)\b/i.test(statement) ||
+        !singaporeService.test(statement) || outsideSingapore.test(statement))));
 }
 
 function sourceFor(rule: Rule, source: AuthorityPresentedSource, issueId: string): boolean {

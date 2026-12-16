@@ -1831,7 +1831,7 @@ export function whtConceptQuotes(
   const serviceFeeTopic = topic.id === 'iras-withholding-tax' || topic.id === 'iras-withholding-tax-management-fees';
   const serviceTerms = /\b(?:services?|management|consultancy|technical|professional)\b/i;
   const foreignScope = /\b(?:non[- ]resident|overseas|foreign)\b/i;
-  const genericServiceLabel = /^(?:singapore\s+)?(?:wht|withholding[ -]tax)(?:\s+(?:applicability|rates?))?$/i.test(label);
+  const genericServiceLabel = /^(?:applicability\s+of\s+)?(?:singapore\s+)?(?:wht|withholding[ -]tax)(?:\s+(?:applicability|rules?|rates?|treatment|scope))?$/i.test(label);
   const scopedServiceLabel = serviceFeeTopic && genericServiceLabel &&
     [issue.subject, query].every(text => serviceTerms.test(text) && foreignScope.test(text) &&
       !domesticScope.test(text) && !NON_SERVICE_WHT_PAYMENT_PATTERN.test(text));
