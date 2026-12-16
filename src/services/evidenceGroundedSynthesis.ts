@@ -1,5 +1,5 @@
 import { authorityEvidenceGapText } from '../utils/authorityEvidencePresentation';
-import { hasUnqualifiedCorporateWhtRate, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
+import { hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
   AccountingScenarioState,
   AccountingStandard,
@@ -2565,6 +2565,19 @@ export async function tryGenerateGroundedSynthesis(
     finalClaims.push({ id: `verified-wht-deadline-${passage.id}`, kind: 'RULE',
       text: quote.replace(/15\s+th/i, '15th').replace(/\s+\.$/, '.'),
       supportIds: [passage.id], factRefs: [], issueId: passage.issueId });
+  }
+  // Keep the complete company-scoped rate attached to its existing IRAS evidence.
+  const retainedRateIssues = new Set<string>();
+  for (const passage of packet.passages) {
+    const quote = passage.verifiedQuote;
+    if (passage.supportKind !== 'EXACT_SOURCE_QUOTE' || passage.needsSemanticSupport ||
+        retainedRateIssues.has(passage.issueId) || !isIrasWhtCompanyRatePassage(quote, passage.canonicalUrl) ||
+        hasUnqualifiedCorporateWhtRate(quote) || unsupportedText(quote) || quote.length > MAX_CLAIM_LENGTH) continue;
+    retainedRateIssues.add(passage.issueId);
+    if (finalClaims.some(claim => applicationIssueId(claim, packet) === passage.issueId &&
+        claim.kind === 'RULE' && /\b17\s*(?:%|percent\b|per cent\b)/i.test(claim.text))) continue;
+    finalClaims.push({ id: 'verified-wht-company-rate-' + passage.id, kind: 'RULE',
+      text: quote, supportIds: [passage.id], factRefs: [], issueId: passage.issueId });
   }
   for (const claim of finalClaims) {
     claim.issueId = applicationIssueId(claim, packet);
