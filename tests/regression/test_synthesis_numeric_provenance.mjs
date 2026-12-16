@@ -443,66 +443,102 @@ await reject(
   const unrelated = 'A footnote refers to the text (z) in a sentence.';
   const ordinaryRestriction = IRAS_ORDINARY_INPUT_TAX_CONDITIONS.split('\n')
     .find(line => line.includes('Regulations 26 and 27')).replace(/^7\. /, '');
-  const quotes = [provision, restriction, count, weight, list, unrelated, ordinaryRestriction];
+  const otherQuantity = 'The boat has 2 masts.';
+  const quotes = [provision, restriction, count, weight, list, unrelated, ordinaryRestriction, otherQuantity];
   const record = { ...records.formCsLite, sourceText: quotes.join('\n\n') };
   const input = makeInput(record, 'What criteria and exclusions apply to the motor car definition?', 'IRAS_GST', 'IRAS', quotes);
   const supported = 'A motor car carries no more than 7 passengers exclusive of the driver and weighs no more than 3,000 kg unladen.';
-  const sentToVerifier = [];
-  const result = await tryGenerateGroundedSynthesis(input, {
-    call: async (prompt, system) => {
-      const packet = JSON.parse(prompt);
-      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
-        sentToVerifier.push(...packet.claims.map(claim => claim.claimId));
-        return JSON.stringify({ verdicts: packet.claims.map(claim => ({
-          claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
+  async function verifyRules(entries, supportedIds) {
+    const sentToVerifier = [];
+    const result = await tryGenerateGroundedSynthesis(input, {
+      call: async (prompt, system) => {
+        const packet = JSON.parse(prompt);
+        if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
+          sentToVerifier.push(...packet.claims.map(claim => claim.claimId));
+          return JSON.stringify({ verdicts: packet.claims.map(claim => ({
+            claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
+          })) });
+        }
+        const idOf = quote => {
+          const passage = packet.evidencePassages.find(item => item.completeAdmittedPassage === quote);
+          assert.ok(passage, 'the fixture passage was independently admitted: ' + quote);
+          return passage.id;
+        };
+        return JSON.stringify({ claims: entries.map(([id, text, sources]) => ({
+          id, kind: 'RULE', text, supportIds: sources.map(idOf), factRefs: []
         })) });
       }
-      const idOf = quote => {
-        const passage = packet.evidencePassages.find(item => item.completeAdmittedPassage === quote);
-        assert.ok(passage, 'the fixture passage was independently admitted: ' + quote);
-        return passage.id;
-      };
-      const rule = (id, text, sources) => ({
-        id, kind: 'RULE', text, supportIds: sources.map(idOf), factRefs: []
-      });
-      return JSON.stringify({ claims: [
-        rule('combined-figures', supported, [count, weight]),
-        rule('weight-without-comma', 'A motor car carries not more than 7 passengers (excluding the driver) with unladen weight not exceeding 3,000 kg.', [count, weight]),
-        rule('weight-after-comma', 'Cars carrying up to 7 passengers, with unladen weight up to 3,000 kg, are covered.', [count, weight]),
-        rule('articles-after-regulations', 'Under Regulation 27, a private motor car is blocked, and under Regulation 25(1), an excluded vehicle may qualify.', [restriction]),
-        rule('article-after-conjunction', 'Input tax is blocked under Regulation 27 and a motor car exclusion may apply under Regulation 25(1).', [restriction]),
-        rule('regulation-only-26', 'The input tax claim must not be disallowed under Regulation 26.', [ordinaryRestriction]),
-        rule('regulation-only-27', 'The input tax claim must not be disallowed under Regulation 27.', [ordinaryRestriction]),
-        rule('regulation-list-reordered', 'The input tax claim must not be disallowed under Regulations 27 and 26.', [ordinaryRestriction]),
-        rule('wrong-regulation-25', 'The input tax claim must not be disallowed under Regulation 25.', [ordinaryRestriction]),
-        rule('wrong-regulation-28', 'The input tax claim must not be disallowed under Regulation 28.', [ordinaryRestriction]),
-        rule('wrong-provision-type', 'The input tax claim must not be disallowed under Section 26.', [ordinaryRestriction]),
-        rule('partly-unsupported-regulation-list', 'The input tax claim must not be disallowed under Regulations 26 and 28.', [ordinaryRestriction]),
-        rule('supported-subparagraphs', 'Regulation 25(1)(f) and 25(1)(h) set out exclusions for qualifying dealer and driving-school vehicles.', [provision, list]),
-        rule('uncited-provision', 'Regulation 25(1) sets out motor car exclusions.', [list]),
-        rule('uncited-parent', 'Regulation 25(1)(f) sets out a dealer exclusion.', [list]),
-        rule('uncited-list', 'Regulation 25(1)(f) sets out a dealer exclusion.', [provision]),
-        rule('invented-marker', 'Regulation 25(1)(z) sets out a dealer exclusion.', [provision, list, unrelated]),
-        rule('invented-parent', 'Regulation 99(1)(f) sets out a dealer exclusion.', [provision, list]),
-        rule('wrong-weight', supported.replace('3,000', '30,000'), [count, weight]),
-        rule('wrong-unit', supported.replace('kg', 'pounds'), [count, weight]),
-        rule('wrong-sign', supported.replace('3,000', '-3,000'), [count, weight]),
-        rule('wrong-subject', supported.replace('and weighs', 'and the cargo weighs'), [count, weight]),
-        rule('uncited-weight', supported, [count])
-      ] });
+    });
+    assert.deepEqual(sentToVerifier, supportedIds);
+    assert.deepEqual(result.verification.admittedClaimIds, supportedIds.filter(id => id !== 'supported-subparagraphs'));
+    for (const decision of result.verification.claims) {
+      if (decision.outcome === 'ADMITTED') assert.ok(!Object.hasOwn(decision, 'withheldReason'));
+      else if (decision.claimId === 'supported-subparagraphs') assert.equal(decision.withheldReason, 'INCOMPLETE_ATOMIC_LIST');
+      else assert.equal(decision.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION', decision.claimId);
     }
-  });
-  assert.deepEqual(sentToVerifier, [
-    'combined-figures', 'weight-without-comma', 'weight-after-comma',
-    'articles-after-regulations', 'article-after-conjunction', 'regulation-only-26', 'regulation-only-27',
-    'regulation-list-reordered', 'supported-subparagraphs'
-  ]);
-  assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier.filter(id => id !== 'supported-subparagraphs'));
-  for (const decision of result.verification.claims) {
-    if (decision.outcome === 'ADMITTED') assert.ok(!Object.hasOwn(decision, 'withheldReason'));
-    else if (decision.claimId === 'supported-subparagraphs') assert.equal(decision.withheldReason, 'INCOMPLETE_ATOMIC_LIST');
-    else assert.equal(decision.withheldReason, 'UNSUPPORTED_NUMERIC_OR_PROVISION', decision.claimId);
   }
+  await verifyRules([
+    ['combined-figures', supported, [count, weight]],
+    ['weight-without-comma', 'A motor car carries not more than 7 passengers (excluding the driver) with unladen weight not exceeding 3,000 kg.', [count, weight]],
+    ['weight-after-comma', 'Cars carrying up to 7 passengers, with unladen weight up to 3,000 kg, are covered.', [count, weight]],
+    ['articles-after-regulations', 'Under Regulation 27, a private motor car is blocked, and under Regulation 25(1), an excluded vehicle may qualify.', [restriction]],
+    ['article-after-conjunction', 'Input tax is blocked under Regulation 27 and a motor car exclusion may apply under Regulation 25(1).', [restriction]],
+    ['regulation-only-26', 'The input tax claim must not be disallowed under Regulation 26.', [ordinaryRestriction]],
+    ['regulation-only-27', 'The input tax claim must not be disallowed under Regulation 27.', [ordinaryRestriction]],
+    ['regulation-list-reordered', 'The input tax claim must not be disallowed under Regulations 27 and 26.', [ordinaryRestriction]],
+    ['wrong-regulation-25', 'The input tax claim must not be disallowed under Regulation 25.', [ordinaryRestriction]],
+    ['wrong-regulation-28', 'The input tax claim must not be disallowed under Regulation 28.', [ordinaryRestriction]],
+    ['wrong-provision-type', 'The input tax claim must not be disallowed under Section 26.', [ordinaryRestriction]],
+    ['partly-unsupported-regulation-list', 'The input tax claim must not be disallowed under Regulations 26 and 28.', [ordinaryRestriction]],
+    ['supported-subparagraphs', 'Regulation 25(1)(f) and 25(1)(h) set out exclusions for qualifying dealer and driving-school vehicles.', [provision, list]],
+    ['uncited-provision', 'Regulation 25(1) sets out motor car exclusions.', [list]],
+    ['uncited-parent', 'Regulation 25(1)(f) sets out a dealer exclusion.', [list]],
+    ['uncited-list', 'Regulation 25(1)(f) sets out a dealer exclusion.', [provision]],
+    ['invented-marker', 'Regulation 25(1)(z) sets out a dealer exclusion.', [provision, list, unrelated]],
+    ['invented-parent', 'Regulation 99(1)(f) sets out a dealer exclusion.', [provision, list]],
+    ['wrong-weight', supported.replace('3,000', '30,000'), [count, weight]],
+    ['wrong-unit', supported.replace('kg', 'pounds'), [count, weight]],
+    ['wrong-sign', supported.replace('3,000', '-3,000'), [count, weight]],
+    ['wrong-subject', supported.replace('and weighs', 'and the cargo weighs'), [count, weight]],
+    ['uncited-weight', supported, [count]]
+  ], [
+    'combined-figures', 'weight-without-comma', 'weight-after-comma', 'articles-after-regulations', 'article-after-conjunction',
+    'regulation-only-26', 'regulation-only-27', 'regulation-list-reordered', 'supported-subparagraphs'
+  ]);
+  await verifyRules([
+    ['inline-paren-markers', '(1) GST-registered; (2) goods supplied to you; (3) business use; (4) valid tax invoices; (5) directly attributable to taxable supplies; (6) not disallowed under Reg 26 and 27.', [ordinaryRestriction]],
+    ['inline-consecutive-markers', '(1) GST registration (2) business use (3) valid tax invoices (4) not disallowed under Reg 26 and 27.', [ordinaryRestriction]],
+    ['inline-dot-markers', 'Input tax conditions include: 1. GST registration, 2. goods supplied to you, 6. directly attributable to taxable supplies, 7. not disallowed under Regs. 26 and 27.', [ordinaryRestriction]],
+    ['real-count', 'All 8 conditions must be satisfied.', [ordinaryRestriction]],
+    ['standalone-parens', 'The next rule is (5).', [ordinaryRestriction]],
+    ['loss-of-five', '(1) GST registration; (2) business use; loss of (5) this period.', [ordinaryRestriction]],
+    ['loss-of-five-hundred', '(1) GST registration; (2) business use; loss of (500) this period.', [ordinaryRestriction]],
+    ['parenthesized-percent', '(1) GST registration; (2) business use; fees increased by (7) percent.', [ordinaryRestriction]],
+    ['parenthesized-dollars', '(1) GST registration; (2) business use; operating expenses rose by (7) dollars.', [ordinaryRestriction]],
+    ['parenthesized-singapore-dollars', '(1) GST registration; (2) business use; expenses fell (7) Singapore dollars.', [ordinaryRestriction]],
+    ['parenthesized-amount-after-list', '(1) GST registration; (2) business use; revenue decreased (7) this period.', [ordinaryRestriction]],
+    ['parenthesized-amount-mid-sentence', '(1) GST registration (2) business use operating expenses (3) this period.', [ordinaryRestriction]],
+    ['parenthesized-days', '(1) GST registration; (2) business use; (7) days notice applies.', [ordinaryRestriction]],
+    ['parenthesized-kilograms', '(1) GST registration; (2) business use; (7) kilograms is the weight limit.', [ordinaryRestriction]],
+    ['real-decimal', 'Input tax conditions include: 1. GST registration, 2. business use, 6.5 additional conditions apply.', [ordinaryRestriction]],
+    ['abbreviated-regulation', 'The input tax claim must not be disallowed under Reg. 26.', [ordinaryRestriction]],
+    ['abbreviated-regulation-tight', 'The input tax claim must not be disallowed under Reg.27.', [ordinaryRestriction]],
+    ['abbreviated-regulations', 'The input tax claim must not be disallowed under Regs. 27 and 26.', [ordinaryRestriction]],
+    ['abbreviated-wrong-regulation', 'The input tax claim must not be disallowed under Reg 28.', [ordinaryRestriction]],
+    ['abbreviated-uncited-regulation', 'The input tax claim must not be disallowed under Reg. 25.', [ordinaryRestriction]],
+    ['vehicle-parenthesis', 'Other motor vehicles may qualify (if not a motor car under Regulation 25(1), i.e., not constructed for <= 7 passengers and <= 3,000 kg unladen weight).', [provision, count, weight]],
+    ['vehicle-parenthesis-wrong-count', 'Other motor vehicles may qualify (if not a motor car under Regulation 25(1), i.e., not constructed for <= 8 passengers and <= 3,000 kg unladen weight).', [provision, count, weight]],
+    ['cross-sentence-vehicle-subject', 'A motor car cannot exceed 7 passengers. A boat weighs 3,000 kg.', [count, weight]],
+    ['coordinated-cargo-subject', 'A motor car may carry goods and the cargo weighs not more than 3,000 kilograms.', [weight]],
+    ['separate-cargo-predicate', 'A motor car may carry goods but the cargo has an unladen weight not more than 3,000 kilograms.', [weight]],
+    ['subordinate-cargo-subject', 'A motor car carrying cargo weighing not more than 3,000 kilograms qualifies.', [weight]],
+    ['conditional-cargo-subject', 'A motor car qualifies if the cargo weighs no more than 3,000 kilograms.', [weight]],
+    ['vehicle-as-cargo-location', 'In a motor car the cargo has an unladen weight not more than 3,000 kilograms.', [weight]],
+    ['vehicle-intervening-quantity', 'A motor car carries no more than 7 passengers, the boat has 2 masts, and weighs no more than 3,000 kg.', [count, weight, otherQuantity]]
+  ], [
+    'inline-paren-markers', 'inline-consecutive-markers', 'inline-dot-markers', 'abbreviated-regulation', 'abbreviated-regulation-tight',
+    'abbreviated-regulations', 'vehicle-parenthesis'
+  ]);
 }
 
 // 1. Singapore official $ <-> SGD/S$ equivalence + USD negative controls
@@ -739,6 +775,7 @@ await reject(
   const rate = wht.sourceText.split('\n\n').find(paragraph => paragraph.startsWith(
     'For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%'));
   assert.ok(rate, 'the official non-resident company rate passage is retained');
+  const [rateSentence, , companySentence] = rate.split(/(?<=\.)\s+/);
   const query = 'How does withholding tax apply to service fees paid to a non-resident company?';
   const sentToVerifier = [];
   const result = await tryGenerateGroundedSynthesis(makeInput(wht, query, 'IRAS_INCOME_TAX', 'IRAS', [rate]), {
@@ -756,6 +793,13 @@ await reject(
         ['scoped-wht-previous-sentence', 'The payee is a non-resident company. WHT is 17% on gross service fees for services provided in Singapore.'],
         ['scoped-overseas-provider', 'If the overseas service provider is a non-resident company, WHT is 17% on gross service fees for services performed in Singapore.'],
         ['scoped-overseas-provider-previous-sentence', 'If the overseas service provider is a non-resident company, withholding tax applies to services performed in Singapore. For services performed in Singapore, withholding tax is imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees.'],
+        ['company-follows-rate', rateSentence + ' ' + companySentence],
+        ['singapore-rendered', 'For Singapore-rendered services by a non-resident company, withholding tax is imposed at the prevailing corporate income tax rate of 17% on the gross service fees.'],
+        ['services-performed-within', 'For services performed within Singapore by a non-resident company, withholding tax is imposed at the prevailing corporate income tax rate of 17% on the gross service fees.'],
+        ['rate-without-company', 'For services performed in Singapore, withholding tax is imposed at the prevailing Corporate Income Tax rate of 17% on the gross service fees.'],
+        ['negated-company-follows-rate', 'For services performed in Singapore, WHT is 17% on the gross service fees. The payee is not a non-resident company.'],
+        ['individual-follows-rate', 'For a non-resident company, WHT is 17% on gross fees for services provided in Singapore. This also applies to non-resident individuals.'],
+        ['outside-within-singapore', 'For a non-resident company, WHT is 17% on gross fees for Singapore-rendered services even if not performed within Singapore.'],
         ['provider-alone', 'For an overseas service provider supplying services in Singapore, WHT is 17% on the gross service fees.'],
         ['scope-broken-by-overseas-provider', 'WHT may apply to a non-resident company. For an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
         ['company-or-overseas-provider', 'For a non-resident company or an overseas service provider, WHT is 17% on fees for services provided in Singapore.'],
@@ -774,13 +818,15 @@ await reject(
     }
   });
   assert.deepEqual(sentToVerifier, [
-    'scoped-wht', 'scoped-wht-previous-sentence', 'scoped-overseas-provider', 'scoped-overseas-provider-previous-sentence'
+    'scoped-wht', 'scoped-wht-previous-sentence', 'scoped-overseas-provider', 'scoped-overseas-provider-previous-sentence',
+    'company-follows-rate', 'singapore-rendered', 'services-performed-within'
   ]);
   assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
   for (const id of [
     'provider-alone', 'provider-previous-sentence', 'unscoped-wht', 'no-corporate-payee', 'broadened-scope-wht', 'mixed-scope-wht',
     'scope-broken-by-overseas-provider', 'company-or-overseas-provider', 'overseas-provider-or-company',
-    'companies-and-foreign-consultants', 'foreign-company-alone'
+    'companies-and-foreign-consultants', 'foreign-company-alone', 'rate-without-company',
+    'individual-follows-rate', 'negated-company-follows-rate', 'outside-within-singapore'
   ]) {
     assert.equal(result.verification.claims.find(claim => claim.claimId === id)?.withheldReason,
       'UNSUPPORTED_NUMERIC_OR_PROVISION', id);

@@ -4,7 +4,7 @@ import { getCoverageTopicsByIds } from '../standards/coverageRegistry';
 import { defaultQueryTopicResolver, isBoundedAcraAnnualReturnMissingFactsQuestion } from '../retrieval/queryTopicResolver';
 import { acraOfficerCommencementScope, masSfa04N24CommencementScope } from '../retrieval/statutoryCommencementScope';
 import { isAcraAnnualReturnDeadlineQuestion } from '../retrieval/acraAnnualReturnFilingRule';
-import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion } from '../retrieval/irasMasKnowledge20261027b';
+import { hasSpecificIrasWhtTreatyScope, isGeneralIrasWhtTreatyEffectQuestion, queryHasSpecificWhtTreatyScope } from '../retrieval/irasMasKnowledge20261027b';
 import { isCpfLowWageShareQuestion } from '../retrieval/cpfPayrollKnowledge20261027b';
 import { isVcfmBranchApprovalQuestion } from '../retrieval/statutoryWorkflows20261029';
 import { isMomSalaryPeriodPaymentQuestion } from '../retrieval/acraMomKnowledge20261027b';
@@ -535,6 +535,21 @@ const GST_FILING_SUBJECT_WORDS = new Set([
   'a', 'an', 'the', 'for', 'from', 'on', 'in', 'of', 'to', 'under', 'after', 'each', 'within'
 ]);
 
+// Rebind omitted topic names only on generic labels. An independently
+// recognized WHT topic cannot supply the scope of a differently named tax issue.
+const WHT_FILING_SUBJECT_WORDS = new Set([
+  'a', 'an', 'and', 'applicable', 'by', 'date', 'dates', 'deadline', 'deadlines', 'do', 'due', 'file', 'filing', 'for',
+  'i', 'is', 'must', 'of', 'pay', 'payment', 'payments', 'remit', 'remittance', 'required', 'requirement',
+  'requirements', 'should', 'singapore', 'statutory', 'tax', 'the', 'time', 'timing', 'to', 'we', 'what',
+  'when', 'withholding', 'wht', 'you'
+]);
+
+const WHT_TREATY_SUBJECT_WORDS = new Set([
+  'a', 'affect', 'affecting', 'affects', 'agreement', 'agreements', 'an', 'and', 'applicability', 'can', 'does',
+  'double', 'dta', 'dtas', 'effect', 'effects', 'for', 'how', 'impact', 'impacts', 'it', 'of', 'on', 'relief',
+  'singapore', 'tax', 'taxation', 'the', 'treaties', 'treatment', 'treaty', 'what', 'withholding', 'wht'
+]);
+
 const CPF_DUE_DATE_SUBJECT_WORDS = new Set([
   'cpf', 'contribution', 'contributions', 'legal', 'due', 'date', 'dates', 'late', 'payment', 'payments', 'enforcement',
   'cut', 'off', 'cutoff', 'deadline', 'deadlines', 'remit', 'remittance', 'interest', 'arrears', 'penalty', 'penalties', 'employer', 'employers', 'company', 'companies', 'grace', 'period', 'monthly', '14th', 'fourteenth', 'last', 'day',
@@ -688,13 +703,26 @@ function resolveIssueTopicIds(
     ['EXPLAIN_RULE', 'CHECK_ELIGIBILITY'].includes(operation) &&
     (independentlyRecognizedTopicIds.has('cpf-employee-coverage') || independentlyRecognizedTopicIds.has('cpf-contribution-computation')) &&
     !/\b(?:what rate|which rate|percentage|rate table|rate schedule|calculate|compute|how much|amount payable)\b/i.test(query);
+  const corporateIrasIssue = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
+    governingAuthorities.length === 1 && governingAuthorities[0] === 'IRAS';
+  const bindWhtTreatyIssue = corporateIrasIssue &&
+    independentlyRecognizedTopicIds.has('iras-wht-treaty-relief') &&
+    !subjectTopicIds.includes('iras-wht-treaty-relief') &&
+    /\b(?:treat(?:y|ies)|dtas?|double tax(?:ation)? agreements?)\b/i.test(subject) &&
+    hasOnlyBoundedSubjectWords(subject, WHT_TREATY_SUBJECT_WORDS) &&
+    !queryHasSpecificWhtTreatyScope(query) && !queryHasSpecificWhtTreatyScope(subject);
+  const bindWhtFilingIssue = corporateIrasIssue &&
+    independentlyRecognizedTopicIds.has('iras-wht-filing-payment-due-date') &&
+    !subjectTopicIds.includes('iras-wht-filing-payment-due-date') &&
+    /\b(?:filing|deadlines?|due dates?|when (?:to|(?:must|should|do) (?:we|i|you)) (?:file|pay|remit)|payment dates?)\b/i.test(subject) &&
+    hasOnlyBoundedSubjectWords(subject, WHT_FILING_SUBJECT_WORDS);
   const contextualizeWhtTreaty = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
     independentlyRecognizedTopicIds.has('iras-wht-treaty-relief') &&
-    subjectTopicIds.includes('iras-wht-treaty-relief');
+    (subjectTopicIds.includes('iras-wht-treaty-relief') || bindWhtTreatyIssue);
   const whtDeadlineOwnsIssue = domain === 'IRAS_INCOME_TAX' && population === 'COMPANY' &&
     ['FILING_REQUIREMENT', 'EXPLAIN_RULE', 'DETERMINE_TREATMENT'].includes(operation) &&
     independentlyRecognizedTopicIds.has('iras-wht-filing-payment-due-date') &&
-    subjectTopicIds.includes('iras-wht-filing-payment-due-date') &&
+    (subjectTopicIds.includes('iras-wht-filing-payment-due-date') || bindWhtFilingIssue) &&
     !/\b(?:services?|management fees?|consultancy|technical|professional|treat(?:y|ies)|dtas?|double tax(?:ation)? agreements?)\b/i.test(subject);
   const contextualizeCpfRates = (bindRecognizedCpfDueDateTopic && !hasCpfRateOrAmountOutcome(query, subject)) || generalCpfFamily;
   const contextualizeMasLfmc = bindRecognizedMasClassExemptionTopic && issueCount === 1 &&
@@ -735,6 +763,8 @@ function resolveIssueTopicIds(
     ...(bindRecognizedMasClassExemptionTopic ? ['mas-fund-management-exemptions'] : []),
     ...(bindMomSalaryPeriodDeadlines ? ['mom-salary-payment'] : []),
     ...(bindRecognizedCpfDueDateTopic ? ['cpf-contribution-due-dates'] : []),
+    ...(bindWhtTreatyIssue ? ['iras-wht-treaty-relief'] : []),
+    ...(bindWhtFilingIssue ? ['iras-wht-filing-payment-due-date'] : []),
     ...(bindRecognizedGstTopic ? ['iras-gst-input-tax'] : []),
     ...(bindGstCategoryComparison ? ['iras-gst-zero-rating', 'iras-gst-exempt-supplies'] : [])
   ];

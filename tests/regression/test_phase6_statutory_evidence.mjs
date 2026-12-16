@@ -1050,6 +1050,44 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     assert.ok(deadline.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
       /15 th of the second month/.test(claim.quote)));
   }
+  const whtFilingSubject = 'When to file and pay Singapore withholding tax';
+  assert.ok(topicsFor(whtFilingSubject).includes('iras-wht-filing-payment-due-date'));
+  for (const subject of [whtFilingSubject, 'Filing and payment deadline', 'When should we remit?']) {
+    const query = 'When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?';
+    const result = await evaluation(query, 'IRAS', 'IRAS_INCOME_TAX', 'COMPANY', [
+      { ...whtIssues[0], subject: 'Withholding tax on service fees paid to an overseas service provider' },
+      { ...whtIssues[1], subject: 'Effect of a tax treaty', operation: 'EXPLAIN_RULE' },
+      { ...whtIssues[2], subject, operation: 'EXPLAIN_RULE',
+        mappedTopicIds: ['iras-withholding-tax', 'iras-wht-filing-payment-due-date'] }
+    ], { conceptLabels: ['Applicability of Singapore withholding tax', 'Effect of a tax treaty', subject] });
+    assert.deepEqual(result.issuePlan.issues.map(issue => issue.mappedTopicIds), [
+      ['iras-withholding-tax'], ['iras-wht-treaty-relief'], ['iras-wht-filing-payment-due-date']
+    ]);
+    const issues = result.workstreams.find(stream => stream.authority === 'IRAS').issues;
+    assert.equal(issues.length, 3);
+    for (const issue of issues) {
+      assert.equal(issue.evidenceStatus, 'VERIFIED', JSON.stringify(issue.gaps));
+      assert.equal(issue.applicationStatus, 'UNRESOLVED', issue.subject);
+    }
+    assert.ok(issues[0].verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /For services performed in Singapore, withholding tax is to be imposed at the prevailing Corporate Income Tax rate of 17%[\s\S]+will be refunded\./.test(claim.quote)));
+    assert.ok(issues[1].verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_SERVICES' &&
+      /DTA may provide for relief from double taxation/.test(claim.quote)));
+    assert.ok(issues[2].verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
+      /15 th of the second month/.test(claim.quote)));
+  }
+  for (const subject of ['Transfer pricing documentation filing deadline', 'Stamp duty filing deadline',
+    'Tax treaty effect for employment income']) {
+    const query = 'When must we file and pay withholding tax on services paid to an overseas service provider? ' +
+      'How does a tax treaty affect it? Separately, explain the ' + subject.toLowerCase() + '.';
+    const result = await evaluation(query, 'IRAS', 'IRAS_INCOME_TAX', 'COMPANY', [
+      whtIssues[0], whtIssues[1], whtIssues[2], { subject, operation: 'EXPLAIN_RULE', mappedTopicIds: [] }
+    ], { localOnly: true });
+    const separateIssue = result.issuePlan.issues.find(issue => issue.subject === subject);
+    assert.ok(separateIssue);
+    assert.ok(!separateIssue.mappedTopicIds.includes('iras-wht-treaty-relief'), subject);
+    assert.ok(!separateIssue.mappedTopicIds.includes('iras-wht-filing-payment-due-date'), subject);
+  }
   const individualDtaQuery = 'How does a tax treaty affect withholding tax on employment income of an individual employee on overseas secondment?';
   assert.ok(topicsFor(individualDtaQuery).includes('iras-individual-double-tax-agreements'), individualDtaQuery);
 
