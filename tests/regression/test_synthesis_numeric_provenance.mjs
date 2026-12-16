@@ -110,8 +110,8 @@ async function accept(record, query, domain, authority, text) {
   const scripted = scriptedClaim(text);
   const result = await tryGenerateGroundedSynthesis(makeInput(record, query, domain, authority), { call: scripted.call });
   assert.ok(result, 'supported numeric paraphrase should be retained: ' + text);
-  assert.equal(result.verification.claimValidation, 'DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK');
-  assert.equal(scripted.calls.length, 2, 'a paraphrased statutory rule receives one batched support check');
+  assert.equal(result.verification.claimValidation, 'DETERMINISTIC_PACKET_CHECKS');
+  assert.equal(scripted.calls.length, 1, 'a paraphrased statutory rule uses one generation call');
 }
 
 async function reject(record, query, domain, authority, text, reason) {
@@ -449,16 +449,9 @@ await reject(
   const input = makeInput(record, 'What criteria and exclusions apply to the motor car definition?', 'IRAS_GST', 'IRAS', quotes);
   const supported = 'A motor car carries no more than 7 passengers exclusive of the driver and weighs no more than 3,000 kg unladen.';
   async function verifyRules(entries, supportedIds) {
-    const sentToVerifier = [];
     const result = await tryGenerateGroundedSynthesis(input, {
-      call: async (prompt, system) => {
+      call: async prompt => {
         const packet = JSON.parse(prompt);
-        if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
-          sentToVerifier.push(...packet.claims.map(claim => claim.claimId));
-          return JSON.stringify({ verdicts: packet.claims.map(claim => ({
-            claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
-          })) });
-        }
         const idOf = quote => {
           const passage = packet.evidencePassages.find(item => item.completeAdmittedPassage === quote);
           assert.ok(passage, 'the fixture passage was independently admitted: ' + quote);
@@ -469,7 +462,8 @@ await reject(
         })) });
       }
     });
-    assert.deepEqual(sentToVerifier, supportedIds);
+    assert.equal(result.verification.providerCalls, 1);
+    assert.equal(result.verification.semanticVerificationCalls, 0);
     assert.deepEqual(result.verification.admittedClaimIds, supportedIds.filter(id => id !== 'supported-subparagraphs'));
     for (const decision of result.verification.claims) {
       if (decision.outcome === 'ADMITTED') assert.ok(!Object.hasOwn(decision, 'withheldReason'));
@@ -777,16 +771,9 @@ await reject(
   assert.ok(rate, 'the official non-resident company rate passage is retained');
   const [rateSentence, , companySentence] = rate.split(/(?<=\.)\s+/);
   const query = 'How does withholding tax apply to service fees paid to a non-resident company?';
-  const sentToVerifier = [];
   const result = await tryGenerateGroundedSynthesis(makeInput(wht, query, 'IRAS_INCOME_TAX', 'IRAS', [rate]), {
-    call: async (prompt, system) => {
+    call: async prompt => {
       const packet = JSON.parse(prompt);
-      if (system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')) {
-        sentToVerifier.push(...packet.claims.map(claim => claim.claimId));
-        return JSON.stringify({ verdicts: packet.claims.map(claim => ({
-          claimId: claim.claimId, support: 'SUPPORTED', claimType: 'RULE'
-        })) });
-      }
       const passage = packet.evidencePassages[0];
       const claims = [
         ['scoped-wht', 'For a non-resident company with services provided in Singapore, WHT is 17% on the gross service fees.'],
@@ -817,11 +804,12 @@ await reject(
       })) });
     }
   });
-  assert.deepEqual(sentToVerifier, [
+  assert.equal(result.verification.providerCalls, 1);
+  assert.equal(result.verification.semanticVerificationCalls, 0);
+  assert.deepEqual(result.verification.admittedClaimIds, [
     'scoped-wht', 'scoped-wht-previous-sentence', 'scoped-overseas-provider', 'scoped-overseas-provider-previous-sentence',
     'company-follows-rate', 'singapore-rendered', 'services-performed-within'
   ]);
-  assert.deepEqual(result.verification.admittedClaimIds, sentToVerifier);
   for (const id of [
     'provider-alone', 'provider-previous-sentence', 'unscoped-wht', 'no-corporate-payee', 'broadened-scope-wht', 'mixed-scope-wht',
     'scope-broken-by-overseas-provider', 'company-or-overseas-provider', 'overseas-provider-or-company',

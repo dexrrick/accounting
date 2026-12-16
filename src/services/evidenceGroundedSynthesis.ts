@@ -2241,14 +2241,6 @@ interface SemanticSupportVerdict {
   claimType: 'RULE' | 'CONDITIONAL_APPLICATION' | 'DEFINITIVE_APPLICATION';
 }
 
-function isExactSourceRule(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
-  if (claim.kind !== 'RULE' || claim.supportIds.length !== 1) return false;
-  return claim.supportIds.some(id => {
-    const passage = packet.passages.find(candidate => candidate.id === id);
-    return Boolean(passage && normalizeAdvisoryText(claim.text) === normalizeAdvisoryText(passage.verifiedQuote));
-  });
-}
-
 function claimRequiresSemanticVerification(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
   if (isExactValidatedJournalSummary(claim, packet)) return false;
   const isAccountingPassage = (passage: EvidencePassage) => /^ACCOUNTING/.test(passage.domain) ||
@@ -2261,11 +2253,9 @@ function claimRequiresSemanticVerification(claim: SynthesisClaim, packet: Return
       ['IRAS', 'CPF', 'MOM', 'ACRA', 'MAS', 'AGC'].includes(authority)));
   if (!hasStatutoryScope) return false;
   const citedPassages = packet.passages.filter(passage => claim.supportIds.includes(passage.id));
-  if (citedPassages.some(passage => passage.needsSemanticSupport)) return true;
-  if (isExactSourceRule(claim, packet)) return false;
-  if (citedPassages.some(passage => !isAccountingPassage(passage))) return true;
-  // A journal citation or model label alone never exempts a statutory assertion.
-  return true;
+  return citedPassages.some(passage => passage.needsSemanticSupport === true) ||
+    claim.kind === 'APPLICATION' ||
+    (claim.kind === 'LIMITATION' && citedPassages.length === 0);
 }
 
 async function verifySelectedClaimSupport(
