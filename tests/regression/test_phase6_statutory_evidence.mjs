@@ -919,9 +919,10 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
     }
   };
 
+  const consultancyQuery = 'What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how can a tax treaty affect it, and what is the filing and payment deadline?';
   for (const query of [
     'When does Singapore withholding tax apply to fees paid to an overseas service provider, how does a tax treaty affect it, and when must we file and pay?',
-    'What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how can a tax treaty affect it, and what is the filing and payment deadline?'
+    consultancyQuery
   ]) {
     assert.ok(topicsFor(query).includes('iras-wht-treaty-relief'), query);
     assert.ok(!topicsFor(query).includes('iras-double-tax-agreements'), query);
@@ -947,7 +948,7 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
       /DTA may provide for relief from double taxation/.test(claim.quote)), query);
     assert.ok(deadline.verifiedClaims.some(claim => claim.recordId === 'IRAS_REVIEWED_WHT_DEADLINE' &&
       /15 th of the second month/.test(claim.quote)), query);
-    const synthesis = await tryGenerateGroundedSynthesis({
+    const synthesizeWht = ({ includeQualified = true, includeTreaty = true } = {}) => tryGenerateGroundedSynthesis({
       query, standard: 'SFRS_I', provider, history: [], workstreams: res,
       response: { scenarioState: { directGroups: [], missingFields: [] }, messageText: '' }
     }, {
@@ -966,19 +967,42 @@ assert.equal(hasUnqualifiedCorporateWhtRate('For services not performed in Singa
           /technical support services, training, consultancy/.test(entry.completeAdmittedPassage));
         assert.ok(serviceDta && treatyDta && treatyService, 'each issue must own its DTA and service-scope premises');
         const citations = { issueId: passage.issueId, supportIds: [passage.id, serviceDta.id], factRefs: [] };
-        return JSON.stringify({ claims: [
-          { id: 'scoped17', kind: 'RULE', text: 'For services provided in Singapore by a non-resident company, withholding tax is imposed at the prevailing corporate income tax rate of 17% on the gross service fees, subject to relief under an applicable tax treaty.', ...citations },
-          { id: 'treaty-effect', kind: 'RULE',
+        const claims = [{ id: 'unqualified17', kind: 'RULE', text: 'The withholding tax rate is 17%.', ...citations }];
+        if (includeTreaty) {
+          claims.unshift({ id: 'treaty-effect', kind: 'RULE',
             text: 'Withholding tax applies to the covered consultancy fees attributable to work done in Singapore. A DTA may provide relief from double taxation depending on its provisions.',
-            issueId: treatyDta.issueId, supportIds: [treatyService.id, treatyDta.id], factRefs: [] },
-          { id: 'unqualified17', kind: 'RULE', text: 'The withholding tax rate is 17%.', ...citations }
-        ] });
+            issueId: treatyDta.issueId, supportIds: [treatyService.id, treatyDta.id], factRefs: [] });
+        }
+        if (includeQualified) {
+          claims.unshift({ id: 'scoped17', kind: 'RULE',
+            text: 'For services provided in Singapore by a non-resident company, withholding tax is imposed at the prevailing corporate income tax rate of 17% on the gross service fees, subject to relief under an applicable tax treaty.',
+            ...citations });
+        }
+        return JSON.stringify({ claims });
       }
     });
+    const synthesis = await synthesizeWht();
     assert.ok(synthesis?.verification.admittedClaimIds.includes('scoped17'), query);
     assert.ok(synthesis.verification.admittedClaimIds.includes('treaty-effect'), query);
     assert.ok(synthesis.verification.withheldClaimIds.includes('unqualified17'), query);
     assert.ok(!synthesis.verification.claims.some(claim => claim.withheldReason === 'CROSS_ISSUE_EVIDENCE'), query);
+    assert.ok(!synthesis.verification.admittedClaimIds.some(id => id.startsWith('verified-wht-company-rate-')), query);
+
+    if (query === consultancyQuery) {
+      const retained = await synthesizeWht({ includeQualified: false });
+      assert.ok(retained.verification.admittedClaimIds.includes('treaty-effect'));
+      assert.ok(retained.verification.withheldClaimIds.includes('unqualified17'));
+      assert.equal(retained.verification.claims.find(claim => claim.claimId === 'unqualified17')?.withheldReason,
+        'UNSUPPORTED_NUMERIC_OR_PROVISION');
+      assert.equal(retained.verification.admittedClaimIds.filter(id => id.startsWith('verified-wht-company-rate-')).length, 1);
+      const rateLine = retained.messageText.split('\n').find(line => line.startsWith(rate.quote));
+      assert.ok(rateLine?.includes('prevailing Corporate Income Tax rate of 17%'));
+      assert.match(rateLine, /\bnon-resident company\b/);
+      assert.ok(rateLine.includes('](' + rate.canonicalUrl + ')'), 'the verbatim retained rate must cite the official IRAS source');
+      assert.equal(retained.verification.providerCalls, synthesis.verification.providerCalls);
+      await assert.rejects(synthesizeWht({ includeQualified: false, includeTreaty: false }),
+        /Evidence-grounded synthesis produced no supportable claims/);
+    }
   }
 
   const conciseWhtQuery = 'What withholding tax applies to consultancy fees paid to a non-resident company for services provided in Singapore, how does a tax treaty affect it, and when must we file and pay?';
