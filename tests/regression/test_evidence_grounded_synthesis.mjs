@@ -701,6 +701,47 @@ const supportedRule = quote;
 }
 
 {
+  const rule = claim('paraphrased-rule',
+    'Regulations 26 and 27 generally block input tax on specified expenses, subject to the scope limits and exceptions in the regulations and IRAS guidance.');
+  const limitation = claim('passage-backed-limitation',
+    'Recovery for an expense covered by the disallowance depends on whether an exception applies.', ['passage-1'], {
+      kind: 'LIMITATION'
+    });
+  const scripted = scriptedCall(({ prompt }) => {
+    assert.equal(packetFrom(prompt).evidencePassages[0].completeAdmittedPassage, quote);
+    return { claims: [rule, limitation] };
+  });
+  const result = await tryGenerateGroundedSynthesis(makeInput({
+    issues: [makeIssue('issue-gst', {
+      operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE', applicationStatus: 'NOT_REQUIRED', gaps: []
+    })],
+    evidenceQuality: { eligibleRecords: [record], missingFacts: [], targetDate: '2026-11-03' }
+  }), { call: scripted.call });
+  assert.ok(result);
+  assert.deepEqual(result.verification.admittedClaimIds, [rule.id, limitation.id]);
+  assert.equal(result.verification.providerCalls, 1);
+  assert.equal(result.verification.semanticVerificationCalls, 0);
+  assert.equal(result.verification.claimValidation, 'DETERMINISTIC_PACKET_CHECKS');
+}
+
+for (const { contradiction, missingFacts, factLinkedLimitation } of [
+  {
+    contradiction: claim('rule-private-motor-car-recoverable',
+      'Input GST on a blocked private motor car purchase is always recoverable.'),
+    missingFacts: ['The vehicle registration was not provided.']
+  },
+  {
+    contradiction: claim('application-private-motor-car-recoverable',
+      'You can recover the input GST on this blocked private motor car purchase.', ['passage-1'], {
+        kind: 'APPLICATION', factRefs: ['fact-current-question']
+      }),
+    missingFacts: [],
+    factLinkedLimitation: claim('limitation-private-motor-car-recoverable',
+      'Your purchase qualifies for input tax recovery.', ['passage-1'], {
+        kind: 'LIMITATION', factRefs: ['fact-current-question']
+      })
+  }
+]) {
   const issue = makeIssue('issue-gst-rule', {
     subject: 'input GST recovery for blocked motor car purchases',
     operation: 'EXPLAIN_RULE', evidenceRequirement: 'AUTHORITATIVE_SOURCE', applicationStatus: 'NOT_REQUIRED'
@@ -708,31 +749,30 @@ const supportedRule = quote;
   const truthfulRule = claim('rule-blocked-category', supportedRule, ['passage-1'], {
     issueId: 'issue-gst-rule'
   });
-  const contradiction = claim('rule-private-motor-car-recoverable',
-    'Input GST on a blocked private motor car purchase is always recoverable.', ['passage-1'], {
-      issueId: 'issue-gst-rule'
-    });
-  const scripted = scriptedCall(() => ({ claims: [truthfulRule, contradiction] }), ({ prompt, system }) => {
+  const selected = factLinkedLimitation ? [contradiction, factLinkedLimitation] : [contradiction];
+  const scripted = scriptedCall(() => ({ claims: [truthfulRule, ...selected] }), ({ prompt, system }) => {
     assert.match(system, /full legal meaning.*every conclusion, exception, qualification, and contradiction/i);
     const input = JSON.parse(prompt);
-    assert.ok(input.claims.some(item => item.claimId === 'rule-private-motor-car-recoverable'),
-      'a paraphrased RULE is verified even when issue routing says EXPLAIN_RULE and NOT_REQUIRED');
-    return { verdicts: [
-      { claimId: 'rule-private-motor-car-recoverable', support: 'UNSUPPORTED', claimType: 'RULE' }
-    ] };
+    assert.deepEqual(input.claims.map(item => item.claimId), selected.map(item => item.id));
+    return { verdicts: selected.map(item => ({
+      claimId: item.id, support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION'
+    })) };
   });
   const result = await tryGenerateGroundedSynthesis(makeInput({
     query: 'Explain the input GST rule for a blocked private motor car purchase.',
-    issues: [issue], evidenceQuality: { eligibleRecords: [record], missingFacts: [], targetDate: '2026-11-03' }
+    issues: [issue], evidenceQuality: { eligibleRecords: [record], missingFacts, targetDate: '2026-11-03' }
   }), { call: scripted.call });
   assert.ok(result);
   assert.ok(result.messageText.includes(supportedRule), 'the independently supported rule remains available');
-  assert.ok(!result.messageText.includes(contradiction.text), 'a valid IRAS source citation cannot rescue a contradictory conclusion');
   assert.equal(result.verification.providerCalls, 2);
   assert.equal(result.verification.semanticVerificationCalls, 1);
-  assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.semanticSupport, 'UNSUPPORTED');
-  assert.equal(result.verification.claims.find(item => item.claimId === contradiction.id)?.withheldReason,
-    'SEMANTIC_VERIFICATION_REJECTED');
+  assert.equal(result.verification.claimValidation, 'DETERMINISTIC_AND_SELECTIVE_AI_SUPPORT_CHECK');
+  for (const item of selected) {
+    assert.ok(!result.messageText.includes(item.text), 'a valid IRAS source citation cannot rescue a contradictory conclusion');
+    const decision = result.verification.claims.find(candidate => candidate.claimId === item.id);
+    assert.equal(decision?.semanticSupport, 'UNSUPPORTED');
+    assert.equal(decision?.withheldReason, 'SEMANTIC_VERIFICATION_REJECTED');
+  }
 }
 
 {
@@ -957,6 +997,7 @@ const supportedRule = quote;
   assert.ok(!result.messageText.includes(factOnlyConclusion.text),
     'a fact-only LIMITATION cannot assert statutory eligibility in an AGC fallback passage path');
   assert.equal(result.verification.semanticVerificationCalls, 1);
+  assert.equal(result.verification.claims.find(item => item.claimId === factOnlyConclusion.id)?.semanticSupport, 'UNSUPPORTED');
 }
 
 {
@@ -1513,18 +1554,21 @@ const supportedRule = quote;
       'the exempt summary excludes account names, group labels, and free text');
     inspectedJournalSummary = output.accountingSummary;
     return { claims: [
-      claim('statutory-paraphrase', 'Input tax cannot be recovered for an expense that falls within the cited blocked categories.', ['passage-1']),
+      claim('statutory-application', 'If this expense falls within a blocked category and no exception applies, you cannot recover the input tax.', ['passage-1'], {
+        kind: 'APPLICATION', factRefs: ['fact-current-question']
+      }),
       claim('exact-journal-summary', output.accountingSummary, [output.id], { kind: 'ACCOUNTING' })
     ] };
   }, ({ prompt }) => {
     const packet = packetFrom(prompt);
-    assert.deepEqual(packet.claims.map(item => item.claimId), ['statutory-paraphrase'],
-      'the faithful deterministic journal summary skips semantic review while the statutory paraphrase is checked');
-    return { verdicts: [{ claimId: 'statutory-paraphrase', support: 'SUPPORTED', claimType: 'RULE' }] };
+    assert.deepEqual(packet.claims.map(item => item.claimId), ['statutory-application'],
+      'only the statutory application is selected for semantic review');
+    return { verdicts: [{ claimId: 'statutory-application', support: 'SUPPORTED', claimType: 'CONDITIONAL_APPLICATION' }] };
   });
   const mixedSummaryResult = await tryGenerateGroundedSynthesis(makeInput({ scenarioState }), { call: mixedSummaryCall.call });
   assert.ok(mixedSummaryResult.messageText.includes(inspectedJournalSummary),
     'the exact validated accounting summary survives the numeric and posting guards');
+  assert.deepEqual(mixedSummaryResult.verification.admittedClaimIds, ['statutory-application', 'exact-journal-summary']);
   assert.equal(mixedSummaryCall.calls.length, 2, 'only the statutory claim reaches the existing batch verifier');
 
   const summaryOnlyCall = scriptedCall(({ prompt }) => {
@@ -1545,15 +1589,17 @@ const supportedRule = quote;
     ] };
   }, ({ prompt }) => {
     const packet = packetFrom(prompt);
-    assert.deepEqual(packet.claims.map(item => item.claimId), ['appended-statutory-assertion'],
-      'appending a statutory conclusion removes the claim from the exact-content exemption');
+    assert.deepEqual(packet.claims.map(item => item.claimId), ['appended-statutory-assertion']);
     return { verdicts: [{ claimId: 'appended-statutory-assertion', support: 'UNSUPPORTED', claimType: 'DEFINITIVE_APPLICATION' }] };
   });
   const appendedResult = await tryGenerateGroundedSynthesis(makeInput({ scenarioState }), { call: appendedStatutoryCall.call });
   assert.ok(appendedResult.messageText.includes(inspectedJournalSummary), 'the exact summary remains independently available');
   assert.doesNotMatch(appendedResult.messageText, /also qualifies for GST input tax recovery/i,
     'a statutory assertion appended to the summary is withheld');
-  assert.ok(appendedResult.verification.withheldClaimIds.includes('appended-statutory-assertion'));
+  const appendedDecision = appendedResult.verification.claims.find(item => item.claimId === 'appended-statutory-assertion');
+  assert.equal(appendedResult.verification.semanticVerificationCalls, 1);
+  assert.equal(appendedDecision?.semanticSupport, 'UNSUPPORTED');
+  assert.equal(appendedDecision?.withheldReason, 'SEMANTIC_VERIFICATION_REJECTED');
 
   for (const alteredSummary of [
     inspectedJournalSummary.replace('SGD 1,250', 'SGD 1,251'),
@@ -1955,7 +2001,7 @@ function plannedNarrativeIssue(issue) {
   };
 }
 
-async function runNumericProductionClaims({ query: queryText, issues, candidates, verificationHandler }) {
+async function runNumericProductionClaims({ query: queryText, issues, candidates }) {
   let admittedPassages;
   const scripted = scriptedCall(({ prompt }) => {
     const packet = packetFrom(prompt);
@@ -1965,10 +2011,10 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
         const passageIds = supportPassageIds ?? admittedPassages
           .filter(passage => passage.issueId === issueId)
           .map(passage => passage.id);
-        return claim(id, text, passageIds, { issueId, kind: 'RULE' });
+        return claim(id, text, passageIds, { issueId });
       })
     };
-  }, verificationHandler);
+  });
   const sources = issues.flatMap(issue => issue.sources);
   const result = await tryGenerateGroundedSynthesis(makeInput({
     query: queryText,
@@ -2004,7 +2050,6 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
 
   const preciseSource = 'Part 4 applies under Section 26 and paragraph 26(a) of the Employment Act.';
   const issue = createPartIssue(preciseSource, 'issue-part-specificity');
-  let verifiedIds = [];
   const { result } = await runNumericProductionClaims({
     query: 'Explain the relevant Employment Act provisions.',
     issues: [issue],
@@ -2014,12 +2059,7 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
       { id: 'multi-letter-suffix-mismatch', text: 'Section 26AB applies to these employees.', issueId: issue.issueId },
       { id: 'nested-paragraph-mismatch', text: 'Paragraph 26(b) applies to these employees.', issueId: issue.issueId },
       { id: 'matching-complete-identifiers', text: 'Part 4 applies under Section 26 and paragraph 26(a).', issueId: issue.issueId }
-    ],
-    verificationHandler: ({ prompt }) => {
-      const verification = defaultVerification(prompt);
-      verifiedIds = JSON.parse(prompt).claims.map(item => item.claimId);
-      return verification;
-    }
+    ]
   });
   assert.ok(result.verification.admittedClaimIds.includes('matching-complete-identifiers'));
   for (const claimId of ['part-suffix-mismatch', 'section-suffix-mismatch', 'multi-letter-suffix-mismatch', 'nested-paragraph-mismatch']) {
@@ -2027,8 +2067,6 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
       'a complete provision identifier must not truncate to its parent: ' + claimId);
     assert.equal(result.verification.claims.find(item => item.claimId === claimId)?.withheldReason,
       'UNSUPPORTED_NUMERIC_OR_PROVISION');
-    assert.ok(!verifiedIds.includes(claimId),
-      'provision mismatches are rejected before semantic support verification: ' + claimId);
   }
 }
 
@@ -2055,8 +2093,7 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   });
   const salaryClaim = 'Under the Employment Act, employers must pay salary at least once a month (or at shorter intervals) and within 7 days after the end of the salary period, with specific exceptions applying to overtime, resignation, and other situations.';
   const recordsClaim = 'From 1 April 2016, employers must issue itemised payslips and keep detailed employment records, including salary records, for employees covered by the Employment Act.';
-  const supportSeen = [];
-  const { result, scripted } = await runNumericProductionClaims({
+  const { result } = await runNumericProductionClaims({
     query: 'We are hiring our first employee in Singapore. Explain MOM salary-payment, payslip and employment-record duties and the facts to check.',
     issues: [issue],
     candidates: [
@@ -2068,21 +2105,8 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
       { id: 'mom-c5-reversed-employee-employer', text: recordsClaim.replace('employers must issue', 'employees must issue').replace('to employees covered', 'to employers covered'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
       { id: 'mom-c5-negated-duty', text: recordsClaim.replace('employers must issue', 'employers are not required to issue'), issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] },
       { id: 'mom-c5-unrelated-cpf-duty', text: 'From 1 April 2016, employers must remit CPF contributions.', issueId: issue.issueId, supportPassageIds: ['passage-5', 'passage-6'] }
-    ],
-    verificationHandler: ({ prompt }) => {
-      const packet = packetFrom(prompt);
-      supportSeen.push(...packet.claims.map(item => item.claimId));
-      return { verdicts: packet.claims.map(item => ({
-        claimId: item.claimId,
-        support: item.claimId.endsWith('faithful') ? 'SUPPORTED' : 'UNSUPPORTED',
-        claimType: 'RULE'
-      })) };
-    }
+    ]
   });
-  assert.ok(supportSeen.includes('mom-c4-faithful'), 'the monthly, shorter-interval and 7-day clauses reach support review');
-  assert.ok(supportSeen.includes('mom-c5-faithful'), 'the 1 April 2016 payslip and record clauses reach support review');
-  assert.ok(!supportSeen.includes('mom-c5-unrelated-cpf-duty'),
-    'the same date and employer actor cannot be borrowed to support a CPF remittance predicate from payslip or record sources');
   assert.deepEqual(result.verification.admittedClaimIds, ['mom-c4-faithful', 'mom-c5-faithful']);
   for (const id of [
     'mom-c4-changed-seven-to-fourteen', 'mom-c5-changed-effective-year',
@@ -2090,8 +2114,10 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   ]) assert.ok(result.verification.withheldClaimIds.includes(id), `${id} is withheld`);
   assert.ok(result.messageText.includes('within 7 days after the end of the salary period'));
   assert.ok(result.messageText.includes('From 1 April 2016'));
-  assert.equal(scripted.calls.filter(call => call.system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION')).length, 1,
-    'the accepted and rejected MOM clauses use one batched support check');
+  assert.equal(result.verification.claims.find(item => item.claimId === 'mom-c5-negated-duty')?.withheldReason,
+    'UNSUPPORTED_NUMERIC_OR_PROVISION');
+  assert.equal(result.verification.providerCalls, 1);
+  assert.equal(result.verification.semanticVerificationCalls, 0);
 }
 
 {
@@ -2305,11 +2331,7 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
     'two distinct source IDs that both resolve to the same exact issue passage are safely deduplicated');
   assert.deepEqual(result.verification.claims.find(item => item.claimId === 'c4')?.admittedPassageIds, ['passage-2'],
     'the c4 support is canonicalized to the independently admitted passage in its explicit issue');
-  const verificationCall = scripted.calls.find(call => call.system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION'));
-  assert.ok(verificationCall);
-  const verificationPacket = packetFrom(verificationCall.prompt);
-  assert.deepEqual(verificationPacket.claims.find(item => item.claimId === 'c4')?.citedPassages.map(passage => passage.id), ['passage-2'],
-    'semantic verification receives the canonical target-issue passage ID');
+  assert.equal(scripted.calls.length, 1, 'canonicalized rules using complete passages need only the generation call');
   assert.ok(result.messageText.includes('fine of up to $1,000'));
   assert.ok(result.officialAnswerLinks.some(link => link.url === acraUrl),
     'the canonical target-issue passage retains the captured official ACRA citation');
@@ -2497,7 +2519,7 @@ async function runNumericProductionClaims({ query: queryText, issues, candidates
   assert.ok(generationPacket.evidencePassages.some(item => item.completeAdmittedPassage === momRate),
     'the complete MOM overtime rate and payroll timing paragraph reaches primary generation');
   const verificationCall = scripted.calls.find(item => item.system.startsWith('EVIDENCE_GROUNDED_SUPPORT_VERIFICATION'));
-  assert.ok(verificationCall, 'exact document excerpts still use the existing batched support check');
+  assert.ok(verificationCall, 'document excerpts marked as needing semantic support receive one batched check');
   const verificationPacket = packetFrom(verificationCall.prompt);
   assert.equal(verificationPacket.claims.length, 3);
   assert.equal(verificationPacket.documentContexts.length, 2,

@@ -882,6 +882,8 @@ try {
     verify: packet => {
       assert.equal(packet.claims.length, 1);
       assert.equal(packet.claims[0].citedPassages[0].completeAdmittedPassage, residencyParagraphs[0]);
+      assert.equal(packet.claims[0].mustRemainConditional, true,
+        'the legacy residency path supplies no resolved issue scope to synthesis');
       return { verdicts: [{ claimId: 'control-and-management', support: 'SUPPORTED', claimType: 'RULE' }] };
     }
   };
@@ -1114,7 +1116,7 @@ try {
     .replace(/\r\n?/g, '\n').trim();
   const coverageQuote = 'The hours of work guidelines apply only to those covered under Part 4 of the Employment Act.';
   const exclusionQuote = 'Note: Part 4 of the Employment Act does not cover managers and executives.';
-  let followupSalaryIssueId;
+  let followupSalaryPassageId;
   let followupOvertimeIssueId;
   let followupUsedAlias = false;
   const followupHistory = [
@@ -1136,7 +1138,6 @@ try {
       const overtimeIssue = packet.requestedIssues.find(issue => /Part 4|overtime/i.test(issue.subject));
       assert.ok(salaryIssue && overtimeIssue && salaryIssue.id !== overtimeIssue.id,
         'ordinary salary and overtime remain independently owned requested issues');
-      followupSalaryIssueId = salaryIssue.id;
       followupOvertimeIssueId = overtimeIssue.id;
       const passages = packet.evidencePassages;
       const ownCoverage = passages.find(item => item.issueId === overtimeIssue.id && item.completeAdmittedPassage === coverageQuote);
@@ -1151,6 +1152,7 @@ try {
       const salaryPassage = passages.find(item => item.issueId === salaryIssue.id &&
         /salary.*at least once a month/i.test(item.completeAdmittedPassage) && /within 7 days/i.test(item.completeAdmittedPassage));
       assert.ok(salaryPassage, 'the ordinary-salary issue has its own explicit Employment Act salary source');
+      followupSalaryPassageId = salaryPassage.id;
       return [
         { id: 'followup-overtime-scope', kind: 'RULE',
           text: 'The hours-of-work guidelines apply only to those covered under Part 4 of the Employment Act; Part 4 does not cover managers and executives.',
@@ -1170,9 +1172,10 @@ try {
       assert.equal(scopeClaim?.issue?.issueId, followupOvertimeIssueId);
       assert.ok(scopeClaim?.citedPassages.every(passage => passage.issueId === followupOvertimeIssueId),
         'support review sees the overtime scope only under its own issue, whether direct or narrowly rebound');
-      assert.equal(salaryClaim?.issue?.issueId, followupSalaryIssueId);
-      assert.ok(salaryClaim?.citedPassages.every(passage => passage.issueId === followupSalaryIssueId));
+      assert.equal(salaryClaim, undefined, 'the resolved and fact-free salary rule uses deterministic issue and passage checks');
       assert.ok(overbroadClaim, 'the support stage explicitly reviews the broader unsupported contract claim');
+      assert.equal(overbroadClaim.issue.issueId, followupOvertimeIssueId);
+      assert.ok(overbroadClaim.citedPassages.every(passage => passage.issueId === followupOvertimeIssueId));
       return { verdicts: packet.claims.map(item => ({
         claimId: item.claimId, support: item.claimId === 'followup-overbroad-contract-conclusion' ? 'UNSUPPORTED' : 'SUPPORTED',
         claimType: 'RULE'
@@ -1182,6 +1185,11 @@ try {
   assert.equal(followupRun.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
   assert.ok(followupRun.result.messageText.includes('The hours-of-work guidelines apply only to those covered under Part 4 of the Employment Act; Part 4 does not cover managers and executives.'));
   assert.ok(followupRun.result.messageText.includes('ordinary salary at least once a month and within 7 days'));
+  const followupClaims = followupRun.result.synthesisVerification?.claims;
+  assert.deepEqual(followupClaims?.find(claim => claim.claimId === 'followup-ordinary-salary')?.admittedPassageIds,
+    [followupSalaryPassageId], 'the salary rule retains only its own admitted source passage');
+  assert.equal(followupClaims?.find(claim => claim.claimId === 'followup-overbroad-contract-conclusion')?.withheldReason,
+    'SEMANTIC_VERIFICATION_REJECTED');
   assert.doesNotMatch(followupRun.result.messageText, /never entitled to overtime pay under any contract/,
     'the captured overbroad follow-up interpretation stays unresolved without foreign-only evidence');
   assert.deepEqual(followupRun.result.scenarioState.directGroups, [], 'the exact follow-up question creates no journal');
