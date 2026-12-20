@@ -609,11 +609,11 @@ function provisionalIrasConceptTopics(
         ? `${base.title} — ${concept.label}`
         : `IRAS ${preferredDomain.replaceAll('_', ' ').replace(/^IRAS /, '')} — ${concept.label}`,
       domainId: preferredDomain,
-      legacyDomains: ['IRAS_TAX'],
+      legacyDomains: [preferredDomain === 'IRAS_GST' ? 'IRAS_GST' : 'IRAS_TAX'],
       keywords: terms,
       aliases: terms,
       requestedConcepts: [concept],
-      mappedTopicIds: concept.topicIds
+      mappedTopicIds: concept.topicIds.length ? concept.topicIds : (semanticContext?.mappedTopicIds || [])
     } as MappedCoverageTopic;
   });
 }
@@ -820,6 +820,7 @@ function normalizeTopicTerm(text: string): string {
   return normalizeEvidenceText(text)
     .split(/\s+/)
     .filter(token => token && !TOPIC_TERM_STOPWORDS.has(token))
+    .map(token => token.length >= 5 && token.endsWith('s') && !/(?:ss|us|is)$/.test(token) ? token.slice(0, -1) : token)
     .join(' ');
 }
 

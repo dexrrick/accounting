@@ -103,7 +103,7 @@ function provesExactIrasKnowledgePointer(
 
 const GENERIC_TOPIC_WORDS = new Set([
   'about', 'account', 'accounts', 'agency', 'allowance', 'applicable', 'business', 'company', 'condition',
-  'conditions', 'corporate', 'deductibility', 'deductible', 'deduction', 'deductions', 'expense', 'expenses',
+  'conditions', 'corporate', 'deduct', 'deductibility', 'deductible', 'deduction', 'deductions', 'exempt', 'expense', 'expenses',
   'exemption', 'exemptions', 'guidance', 'iras', 'income', 'inland', 'law', 'local', 'of', 'official', 'on',
   'or', 'payment', 'payments', 'relief', 'rules', 'rule', 'singapore', 'source', 'supplies', 'supply', 'tax',
   'taxes', 'the', 'treatment', 'under', 'with'
@@ -115,6 +115,16 @@ function normalizeText(value: string): string {
 
 function words(value: string): string[] {
   return normalizeText(value).split(' ').filter(Boolean).map(word => {
+    if (/^calculat(?:e|ed|es|ing|ion|ions)$/.test(word)) return 'calculat';
+    if (/^deduct(?:s|ed|ing|ion|ions|ible|ibility)$/.test(word)) return 'deduct';
+    if (/^capitali[sz](?:e|ed|es|ing|ation|ations)$/.test(word)) return 'capitalis';
+    if (/^regist(?:er|ered|ering|ers|ration|rations)$/.test(word)) return 'registr';
+    if (/^entitl(?:e|ed|es|ing|ement|ements)$/.test(word)) return 'entitl';
+    if (/^eligib(?:le|ility)$/.test(word)) return 'eligib';
+    if (/^exempt(?:s|ed|ing|ion|ions)$/.test(word)) return 'exempt';
+    if (/^contribut(?:e|ed|es|ing|ion|ions)$/.test(word)) return 'contribut';
+    if (/^entertain(?:s|ed|ing|ment|ments)$/.test(word)) return 'entertain';
+    if (/^claim(?:s|ed|ing|able)$/.test(word)) return 'claim';
     if (word.endsWith('ies') && word.length > 4) return `${word.slice(0, -3)}y`;
     if (/(?:sses|shes|ches|xes|zes)$/.test(word) && word.length > 5) return word.slice(0, -2);
     if (word.endsWith('s') && !word.endsWith('ss') && word.length > 4) return word.slice(0, -1);
@@ -220,12 +230,31 @@ export function matchesRequestedQuestionConcept(
   if (concept.id === 'grandparent_caregiver_relief') return /\bgrandparent\b/.test(normalizedText) && /\bcaregiver\b/.test(normalizedText) && /\brelief\b/.test(normalizedText);
   if (concept.id === 'working_mother_child_relief') return /\b(?:wmcr|working mother(?:s)? child relief)\b/.test(normalizedText);
   if (concept.id === 'qualifying_child_relief') return /\b(?:qcr|qualifying child relief)\b/.test(normalizedText);
+  const normalizedLabel = normalizeText(concept.label);
+  if (/\bentertain(?:s|ed|ing|ment|ments)?\b/.test(normalizedLabel)) {
+    if (!/\bentertain(?:s|ed|ing|ment|ments)?\b/.test(normalizedText)) return false;
+    const isGstEntertainment = /\b(?:gst|input tax|input gst)\b/.test(normalizedLabel) ||
+      concept.topicIds.some(id => id.startsWith('iras-gst')) ||
+      scope?.domainId === 'IRAS_GST';
+    const isCitEntertainment = !isGstEntertainment &&
+      (/\b(?:deduct\w*|corporate|income tax|tax|expense\w*)\b/.test(normalizedLabel) ||
+        concept.topicIds.some(id => id.startsWith('iras-cit-') || id.startsWith('cit_')) ||
+        scope?.domainId === 'IRAS_CORPORATE_TAX');
+    if (isGstEntertainment) {
+      return /\b(?:input\s+tax|input\s+gst|gst)\b/.test(normalizedText);
+    }
+    if (isCitEntertainment) {
+      return /\bdeduct\w*\b/.test(normalizedText) ||
+        (/\bexpense\w*\b/.test(normalizedText) && !/\b(?:input\s+tax|input\s+gst)\b/.test(normalizedText));
+    }
+  }
   const tokens = [...new Set(words(concept.label).filter(word => word.length >= 3 && !GENERIC_TOPIC_WORDS.has(word)))];
   if (tokens.length < 2) return false;
   const variants = (token: string) => token === 'cap' ? ['cap', 'capped', 'limit', 'ceiling']
     : token === 'priority' || token === 'prioritization' ? ['priority', 'prioritization', 'prioritise', 'prioritize', 'order', 'sequence']
       : token === 'relief' ? ['relief', 'reliefs'] : [token];
-  const matched = tokens.filter(token => variants(token).some(variant => normalizedText.split(' ').includes(variant))).length;
+  const textWordSet = new Set([...normalizedText.split(' '), ...words(text)]);
+  const matched = tokens.filter(token => variants(token).some(variant => textWordSet.has(variant))).length;
   return matched >= Math.max(2, Math.ceil(tokens.length * 0.6));
 }
 
@@ -357,12 +386,12 @@ function queryConceptVariants(term: string): string[] {
   if (term === 'personal') return ['personal', 'individual'];
   if (term === 'condition') return ['condition', 'qualify', 'qualification', 'criteria', 'require'];
   if (term === 'exclusion') return ['exclusion', 'exclude', 'excluded', 'cannot'];
-  if (term === 'apply') return ['apply', 'applicable', 'eligibility', 'eligible', 'qualify', 'qualification', 'qualifying'];
+  if (term === 'apply') return ['apply', 'applicable', 'eligib', 'eligibility', 'eligible', 'qualify', 'qualification', 'qualifying'];
   if (term === 'required') return ['required', 'require', 'must', 'necessary'];
   if (term === 'met') return ['met', 'meet', 'hold', 'acquire', 'satisfy', 'satisfied'];
   if (term === 'claim') return ['claim', 'claimed', 'claiming', 'claims'];
   if (term === 'taxable') return ['taxable', 'chargeable', 'tax', 'liable', 'subject'];
-  if (term === 'eligible') return ['eligible', 'eligibility', 'qualify', 'qualification', 'entitled', 'claim'];
+  if (term === 'eligible' || term === 'eligib') return ['eligib', 'eligible', 'eligibility', 'qualify', 'qualification', 'entitl', 'entitled', 'claim'];
   return [term];
 }
 
@@ -852,7 +881,41 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
         (acceptedTopicIdsByRecord.get(localRecord.id) || new Set<string>()).has(requested.topic.id) &&
         provesExactIrasKnowledgePointer(localRecord, requested, input.query));
     });
-    return relatedTopics.length > 0 || supportsUncoveredConcept || suppliesMissingFullRule;
+    const supportsDistinctiveQueryNeed = (() => {
+      const framingWords = new Set([
+        'employee', 'employees', 'employer', 'employers', 'customer', 'customers',
+        'client', 'clients', 'supplier', 'suppliers', 'staff', 'worker', 'workers'
+      ]);
+      const acceptedTopicIds = acceptedTopicIdsByRecord.get(record.id) || new Set<string>();
+      const associatedTopics = targetTopics.filter(topic =>
+        !topic.id.startsWith('iras-authority-query-') && acceptedTopicIds.has(topic.id)
+      );
+      if (associatedTopics.length === 0) return false;
+      const distinctiveNeedTerms = [...new Set(
+        [
+          ...words(input.scopedSubject || ''),
+          ...derivedConcepts.flatMap(concept => words(concept.label)),
+          ...words(requestedQueryText(input.query))
+        ].filter(word =>
+          word.length >= 5 &&
+          !GENERIC_TOPIC_WORDS.has(word) &&
+          !QUERY_CONTEXT_STOP_WORDS.has(word) &&
+          !framingWords.has(word)
+        )
+      )];
+      if (distinctiveNeedTerms.length === 0) return false;
+      const recordWords = new Set(words(record.sourceText || ''));
+      return associatedTopics.some(topic => {
+        const localRecordsForTopic = [...eligibleById.values()].filter(candidate =>
+          candidate.provenance === 'LOCAL_STATIC' &&
+          (acceptedTopicIdsByRecord.get(candidate.id) || new Set<string>()).has(topic.id)
+        );
+        if (localRecordsForTopic.length === 0) return false;
+        const localWords = new Set(localRecordsForTopic.flatMap(candidate => words(candidate.sourceText || '')));
+        return distinctiveNeedTerms.some(term => recordWords.has(term) && !localWords.has(term));
+      });
+    })();
+    return relatedTopics.length > 0 || supportsUncoveredConcept || suppliesMissingFullRule || supportsDistinctiveQueryNeed;
   });
   const eligibleRecords = [
     ...relevantLiveOnlyForGap.filter(record => record.provenance !== 'LIVE_EXTERNAL'),

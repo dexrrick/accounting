@@ -30,7 +30,8 @@ const WHT_TREATY_EFFECT_CONCEPT_ID = 'semantic_effect_of_a_tax_treaty_on_withhol
 const WHT_TREATY_EFFECT_TOPIC_IDS = new Set(['iras-withholding-tax', 'iras-wht-treaty-relief']);
 
 type RuleFamily = 'FOREIGN_DIVIDEND' | 'GST_INPUT_TAX' | 'PRIVATE_EXPENSE_DEDUCTIBILITY' |
-  'ROYALTY_WITHHOLDING_TAX' | 'COMPANY_TAX_RESIDENCY' | 'CPF_CASH_TOP_UP_RELIEF' | 'GST_MOTOR_CAR_INPUT_TAX';
+  'ROYALTY_WITHHOLDING_TAX' | 'COMPANY_TAX_RESIDENCY' | 'CPF_CASH_TOP_UP_RELIEF' | 'GST_MOTOR_CAR_INPUT_TAX' |
+  'GST_COMPULSORY_REGISTRATION';
 
 const FOREIGN_DIVIDEND_TOPIC_IDS = new Set([
   'iras-foreign-sourced-income',
@@ -42,6 +43,7 @@ const ROYALTY_WITHHOLDING_TOPIC_IDS = new Set(['iras-withholding-tax-interest-ro
 const COMPANY_TAX_RESIDENCY_TOPIC_IDS = new Set(['iras-corporate-tax-residency']);
 const CPF_CASH_TOP_UP_TOPIC_IDS = new Set(['iras-individual-cpf-cash-top-up-relief']);
 const GST_MOTOR_CAR_TOPIC_IDS = new Set(['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles']);
+const GST_COMPULSORY_REGISTRATION_TOPIC_IDS = new Set(['gst_compulsory_registration', 'iras-gst-turnover-tests']);
 
 const FOREIGN_DIVIDEND_SUBJECT_WORDS = new Set([
   'a', 'an', 'the', 'our', 'its', 's', 'company', 'corporate', 'business', 'singapore', 'foreign', 'sourced', 'overseas',
@@ -100,6 +102,15 @@ const ROYALTY_WITHHOLDING_SUBJECT_WORDS = new Set([
   'rules', 'guidance', 'overview', 'withholding', 'withhold', 'wht', 'tax', 'royalty', 'payment', 'pay', 'payer',
   'recipient', 'non', 'resident', 'nonresident', 'foreign', 'to', 'for', 'of', 'from', 'in', 'by', 'on', 'whether', 'when', 'if',
   'is', 'are', 'be', 'and', 'as', 'may', 'explain', 'what', 'how', 'does', 'do'
+]);
+
+const GST_COMPULSORY_REGISTRATION_SUBJECT_WORDS = new Set([
+  ...IRAS_GENERAL_QUESTION_WORDS,
+  'gst', 'good', 'service', 'goods', 'services', 'compulsory', 'mandatory', 'registration', 'register', 'registered',
+  'threshold', 'liability', 'liable', 'obligation', 'obligations', 'taxable', 'turnover', 'supply', 'supplies',
+  'annual', 'calendar', 'year', '12', 'month', 'months', 'retrospective', 'prospective', 'basis', 'test', 'tests',
+  'need', 'needs', 's', 'sgd', 'million', '1', '2', '000', 'reach', 'reaches', 'exceed', 'exceeds', 'exceeding',
+  'over', 'above', 'apply', 'determine', 'check', 'assess', 'our', 'its'
 ]);
 
 const SPECIFIC_TOPIC_IDS = new Set(['iras-section-13-exemptions', 'iras-gst-blocked-input-tax']);
@@ -259,10 +270,32 @@ function selectedFamily(input: GeneralIrasRuleSupportInput, words: readonly stri
       conceptIds.has('cpf_cash_top_up_relief_limits'));
   const gstMotorCarInputTax = [...GST_MOTOR_CAR_TOPIC_IDS].some(id => topics.has(id)) &&
     (conceptIds.has('gst_blocked_motor_car_input_tax') || conceptIds.has('gst_motor_car_input_tax_exceptions'));
+  const hasUnrelatedGstTopic = [...topics].some(id =>
+    !GST_COMPULSORY_REGISTRATION_TOPIC_IDS.has(id) && !id.startsWith('iras-authority-query-'));
+  const requestedScopeText = [
+    input.query || '',
+    input.subject,
+    ...concepts.flatMap(concept => [concept.label, ...concept.terms])
+  ].join(' ');
+  const hasExcludedGstRegistrationScope =
+    /\bvoluntary\b[^.?!;]{0,40}\bregist|\bregist\w*\s+voluntar|\bvoluntary\s+gst\b|\bexempt(?:ion)?\s+from\s+(?:gst\s+)?registration\b|\bderegist|\bde-regist|\bcancel\w*\s+(?:gst\s+)?registration\b|\breverse\s+charge\b|\boverseas\s+vendor\s+registration\b|\bovr\b|\bbad\s+debt\s+relief\b|\bmotor\s+(?:cars?|vehicles?)\b|\bblocked\s+input\s+tax\b|\bgroup\s+registration\b|\bexport(?:s|ed)?\b/i.test(requestedScopeText);
+  const hasCompulsoryRegistrationFocus =
+    hasPhrase(words, ['gst', 'registration']) ||
+    hasPhrase(words, ['taxable', 'turnover']) ||
+    hasPhrase(words, ['taxable', 'supply']) ||
+    (includesAny(words, new Set(['gst'])) && includesAny(words, new Set(['registration', 'register', 'threshold', 'turnover', 'compulsory']))) ||
+    includesAny(words, new Set(['retrospective', 'prospective']));
+  const gstCompulsoryRegistration = input.domainId === 'IRAS_GST' &&
+    (input.population === undefined || input.population === 'COMPANY') &&
+    [...GST_COMPULSORY_REGISTRATION_TOPIC_IDS].some(id => topics.has(id)) &&
+    !hasUnrelatedGstTopic &&
+    !hasExcludedGstRegistrationScope &&
+    hasCompulsoryRegistrationFocus;
   const selected: RuleFamily[] = [];
   if (foreignDividend) selected.push('FOREIGN_DIVIDEND');
   if (gstMotorCarInputTax) selected.push('GST_MOTOR_CAR_INPUT_TAX');
   else if (gstInputTax) selected.push('GST_INPUT_TAX');
+  if (gstCompulsoryRegistration) selected.push('GST_COMPULSORY_REGISTRATION');
   if (privateExpense) selected.push('PRIVATE_EXPENSE_DEDUCTIBILITY');
   if (royaltyWithholding) selected.push('ROYALTY_WITHHOLDING_TAX');
   if (companyTaxResidency) selected.push('COMPANY_TAX_RESIDENCY');
@@ -489,6 +522,28 @@ function hasGstInputTaxClaimRule(sourceText: string): boolean {
       /\b(?:taxable supplies|business purposes?|used for|purchases?)\b/i.test(unit.item);
     return headingRequestsClaim && itemStatesCondition && !negatesEntitlement(unit.item);
   });
+}
+
+function hasGstCompulsoryRegistrationThresholdRule(sourceText: string): boolean {
+  const thresholdPattern = /(?:\$|s\$|sgd\s*)\s*(?:1,000,000|1\s*million\b)|\b1\s*million\b/i;
+  const taxablePattern = /\btaxable\s+(?:supplies|turnover)\b/i;
+  const obligationPattern = /\bliable\s+to\s+(?:be\s+)?register(?:ed)?\b|\b(?:must|required\s+to|compulsory(?:\s+gst)?)\s+register(?:ed|ing|ation)?\b|\bregister\s+for\s+gst\b/i;
+  const basisPattern = /\b(?:calendar\s+year|retrospective(?:\s+or\s+prospective)?\s+(?:basis|view)|period\s+of\s+12\s+months|next\s+12\s+months|12[- ]month\s+period|prospective\s+(?:basis|view))\b/i;
+  const negationPattern = /\bnot\s+true\s+that\b|\b(?:it\s+is\s+)?false\s+that\b|\b(?:not|never)\s+liable\s+to\s+(?:be\s+)?register(?:ed)?\b|\b(?:not|no\s+longer)\s+required\s+to\s+register\b|\b(?:do|does)\s+not\s+(?:have|need)\s+to\s+register\b|\bneed\s+not\s+register\b/i;
+  const matches = (text: string): boolean =>
+    thresholdPattern.test(text) &&
+    taxablePattern.test(text) &&
+    obligationPattern.test(text) &&
+    basisPattern.test(text) &&
+    !negationPattern.test(text);
+
+  if (boundedRuleSourceUnits(sourceText).some(unit =>
+    matches(unit.kind === 'statement' ? unit.text : `${unit.heading} ${unit.item}`))) {
+    return true;
+  }
+  const paragraphs = sourceText.normalize('NFC').replace(/\u00a0/g, ' ')
+    .split(/\r?\n[\t ]*\r?\n+/).map(paragraph => paragraph.trim()).filter(Boolean);
+  return paragraphs.some(paragraph => paragraph.length <= 3_200 && matches(paragraph));
 }
 
 function hasPrivateExpenseDeductibilityRule(sourceText: string): boolean {
@@ -755,7 +810,8 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
 
   if (family === 'ROYALTY_WITHHOLDING_TAX' && hasOppositeRoyaltyPaymentDirection(input.subject)) return false;
 
-  const expectedDomain = family === 'GST_INPUT_TAX' || family === 'GST_MOTOR_CAR_INPUT_TAX' ? 'IRAS_GST'
+  const expectedDomain = family === 'GST_INPUT_TAX' || family === 'GST_MOTOR_CAR_INPUT_TAX' || family === 'GST_COMPULSORY_REGISTRATION'
+    ? 'IRAS_GST'
     : family === 'CPF_CASH_TOP_UP_RELIEF' ? 'IRAS_INDIVIDUAL_TAX' : 'IRAS_CORPORATE_TAX';
   if (input.domainId !== expectedDomain) return undefined;
 
@@ -789,8 +845,9 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
   }
   const allowedWords = family === 'FOREIGN_DIVIDEND' ? FOREIGN_DIVIDEND_SUBJECT_WORDS
     : family === 'GST_INPUT_TAX' ? GST_INPUT_TAX_SUBJECT_WORDS
-      : family === 'PRIVATE_EXPENSE_DEDUCTIBILITY' ? PRIVATE_EXPENSE_SUBJECT_WORDS
-        : family === 'ROYALTY_WITHHOLDING_TAX' ? ROYALTY_WITHHOLDING_SUBJECT_WORDS : undefined;
+      : family === 'GST_COMPULSORY_REGISTRATION' ? GST_COMPULSORY_REGISTRATION_SUBJECT_WORDS
+        : family === 'PRIVATE_EXPENSE_DEDUCTIBILITY' ? PRIVATE_EXPENSE_SUBJECT_WORDS
+          : family === 'ROYALTY_WITHHOLDING_TAX' ? ROYALTY_WITHHOLDING_SUBJECT_WORDS : undefined;
   if (allowedWords && words.some(word => !allowedWords.has(word))) return undefined;
 
   const requiresNonResident = family === 'ROYALTY_WITHHOLDING_TAX' &&
@@ -803,6 +860,7 @@ export function supportGeneralIrasRuleConcept(input: GeneralIrasRuleSupportInput
       input.topicIds.includes('iras-gst-input-tax') && supportIrasCpfExpansionRule({
         authority: 'IRAS', topicId: 'iras-gst-input-tax', query: input.subject,
         subject: input.subject, sourceText: input.sourceText }) === true;
+    case 'GST_COMPULSORY_REGISTRATION': return hasGstCompulsoryRegistrationThresholdRule(input.sourceText);
     case 'PRIVATE_EXPENSE_DEDUCTIBILITY': return hasPrivateExpenseDeductibilityRule(input.sourceText);
     case 'ROYALTY_WITHHOLDING_TAX': return hasRoyaltyWithholdingRule(input.sourceText, requiresNonResident);
   }

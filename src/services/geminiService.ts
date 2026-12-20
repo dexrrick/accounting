@@ -730,7 +730,10 @@ async function processAccountingQueryWithinDeadline(
     throwIfRequestAborted(signal);
     const synthesis = await tryGenerateGroundedSynthesis({
       query: userInput, standard, provider: providerOrApiKey, history: synthesisHistory,
-      response, context: groundedContext, workstreams: authorityWorkstreams
+      response, context: groundedContext, workstreams: authorityWorkstreams,
+      deterministicAccountingSummary: deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
+        ? deterministicScenario.accountingTreatmentSummary
+        : undefined
     }, { signal, onLlmUsage: profiler.recordLlmUsage });
     throwIfRequestAborted(signal);
     if (!synthesis) {
@@ -886,7 +889,9 @@ function buildGroundedSynthesisFailureResponse(
     paymentMethodAccountName: undefined,
     transactionNature: undefined,
     underlyingTransaction: undefined,
-    accountingTreatmentSummary: undefined,
+    accountingTreatmentSummary: deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
+      ? deterministicScenario.accountingTreatmentSummary
+      : undefined,
     singaporeTaxTreatmentSummary: undefined,
     regulatoryMandatesSummary: undefined,
     queryIntent: 'TRANSACTION',
@@ -2330,10 +2335,19 @@ async function processAccountingQueryCore(
         relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
         onConversationScope?.(relevantChatHistory);
       }
+      const firstMappedIssueSubject = authorityResult.issuePlan.issues.find(
+        issue => issue.status === 'MAPPED' && issue.unresolvedReason !== 'UNASSIGNED_QUERY_TOPIC'
+      )?.subject;
+      const authorityTransactionTitle = unresolvedMixedJournal
+        ? 'Unresolved accounting and statutory obligations'
+        : firstMappedIssueSubject ||
+          (authorityEvidencePresentation.status === 'INSUFFICIENT'
+            ? 'Unresolved accounting and statutory obligations'
+            : 'Statutory & Regulatory Analysis');
       const authorityScenario: AccountingScenarioState = {
         scenarioType: unresolvedMixedJournal ? 'UNRECOGNIZED' : 'AUTHORITY_ADVISORY',
         rawQuery: userInput,
-        transactionTitle: 'Unresolved accounting and statutory obligations',
+        transactionTitle: authorityTransactionTitle,
         functionalCurrency: 'SGD',
         transactionCurrency: 'SGD',
         directGroups: [],
@@ -2528,6 +2542,10 @@ async function processAccountingQueryCore(
   }
   if (!suppressJournalForStatutoryOptOut) onDeterministicScenario?.(deterministicScenario);
   profiler.recordStage('deterministic_engine', Date.now() - tDet0);
+  if (deterministicScenario.scenarioType === 'CAPITALISATION_SFRS138' &&
+      reconciledQuestionUnderstanding.issuePlan.source === 'TAXONOMY_FALLBACK') {
+    authorityEvidencePresentation = undefined;
+  }
 
   const deterministicJournal = semanticAccountingJournalRequest &&
     isFullyCoveredAccountingJournalPlan(reconciledQuestionUnderstanding.issuePlan)

@@ -555,6 +555,68 @@ function isHiddenMarkupAttributes(attributes: string): boolean {
     || /\b(?:sr-only|visually-hidden|d-none)\b/i.test(markupAttribute(attributes, 'class'));
 }
 
+export function removeExplicitlyHiddenMarkup(markup: string, allowMalformedFallback = true): string {
+  const elements = parseBalancedMarkupElements(markup);
+  if (elements) {
+    const hiddenSubtrees = elements.filter(isHiddenMarkupElement).filter(element => {
+      if (element.end === undefined) return false;
+      for (let parent = element.parent; parent; parent = parent.parent) {
+        if (isHiddenMarkupElement(parent)) return false;
+      }
+      return true;
+    });
+    return hiddenSubtrees
+      .sort((left, right) => right.start - left.start)
+      .reduce((currentMarkup, element) =>
+        element.end === undefined
+          ? currentMarkup
+          : `${currentMarkup.slice(0, element.start)} ${currentMarkup.slice(element.end)}`,
+      markup);
+  }
+  if (!allowMalformedFallback) return markup;
+  const tagPattern = /<(\/)?([a-z][\w:-]*)\b([^>]*)>/gi;
+  let result = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(markup)) !== null) {
+    const [fullMatch, isClosing, rawTag, attrs = ''] = match;
+    if (isClosing || !isHiddenMarkupAttributes(attrs)) continue;
+    const tagStart = match.index;
+    const tagEnd = tagStart + fullMatch.length;
+    const tagName = rawTag.toLowerCase();
+    if (HTML_VOID_TAGS.has(tagName) || /\/\s*>$/.test(fullMatch)) {
+      result += `${markup.slice(cursor, tagStart)} `;
+      cursor = tagEnd;
+      continue;
+    }
+    let depth = 1;
+    let stripEnd: number | undefined;
+    let innerMatch: RegExpExecArray | null;
+    while ((innerMatch = tagPattern.exec(markup)) !== null) {
+      const [innerFull, innerClosing, innerRawTag] = innerMatch;
+      const innerTagName = innerRawTag.toLowerCase();
+      if (innerTagName !== tagName) continue;
+      if (innerClosing) {
+        depth -= 1;
+        if (depth === 0) {
+          stripEnd = innerMatch.index + innerFull.length;
+          break;
+        }
+      } else if (!HTML_VOID_TAGS.has(innerTagName) && !/\/\s*>$/.test(innerFull)) {
+        depth += 1;
+      }
+    }
+    if (stripEnd !== undefined) {
+      result += `${markup.slice(cursor, tagStart)} `;
+      cursor = stripEnd;
+    } else {
+      // Unclosed malformed hidden tag: do not swallow the remainder of the document.
+      tagPattern.lastIndex = tagEnd;
+    }
+  }
+  return result + markup.slice(cursor);
+}
+
 function isInsideElement(element: BalancedMarkupElement, ancestor: BalancedMarkupElement): boolean {
   for (let current = element.parent; current; current = current.parent) {
     if (current === ancestor) return true;
@@ -865,11 +927,18 @@ function extractVisiblePageText(
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(head|script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<(div|section|ul)\b(?=[^>]*(?:id|class)\s*=\s*["'][^"']*(?:navigation|navbar|breadcrumb|menu|sidebar|site-search|cookie|utility-links|social-links)[^"']*["'])[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+  const isAcraAuditRequest = Boolean(
+    options.acraAuditExemptionContextRequest &&
+    isAcraAuditExemptionContextRequest(options.acraAuditExemptionContextRequest)
+  );
+  const withoutHidden = isAcraAuditRequest
+    ? withoutChrome
+    : removeExplicitlyHiddenMarkup(withoutChrome, true);
   // Prefer the page's main even when an unrelated article or banner precedes it.
-  const contentMatch = withoutChrome.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i) ||
-    withoutChrome.match(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/i);
-  const bodyMatch = withoutChrome.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
-  let visibleMarkup = contentMatch?.[1] || bodyMatch?.[1] || withoutChrome;
+  const contentMatch = withoutHidden.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i) ||
+    withoutHidden.match(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/i);
+  const bodyMatch = withoutHidden.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+  let visibleMarkup = contentMatch?.[1] || bodyMatch?.[1] || withoutHidden;
   const cpfWageDefinitionRequest = options.cpfAdditionalWageDefinitionRequest || options.cpfOrdinaryWageDefinitionRequest;
   const preserveNativeDisclosureProse = options.preserveNativeDisclosureProse === true && !cpfWageDefinitionRequest;
   if (contentMatch && /^<main\b/i.test(contentMatch[0]) && (cpfWageDefinitionRequest || preserveNativeDisclosureProse) &&
@@ -903,10 +972,13 @@ function extractVisiblePageText(
       const originalMainContent = mainMarkup.slice(mainContentStart, mainCloseIndex);
       const candidateMarkup = preserveNativeDisclosureProse
         ? preserveRegisteredCpfDisclosureProse(originalMainContent) : originalMainContent;
-      visibleMarkup = (cpfWageDefinitionRequest
-        ? preserveSupportedCpfWageCard(candidateMarkup, cpfWageDefinitionRequest) : candidateMarkup)
-        .replace(/<(head|script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-        .replace(/<(div|section|ul)\b(?=[^>]*(?:id|class)\s*=\s*["'][^"']*(?:navigation|navbar|breadcrumb|menu|sidebar|site-search|cookie|utility-links|social-links)[^"']*["'])[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+      visibleMarkup = removeExplicitlyHiddenMarkup(
+        (cpfWageDefinitionRequest
+          ? preserveSupportedCpfWageCard(candidateMarkup, cpfWageDefinitionRequest) : candidateMarkup)
+          .replace(/<(head|script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+          .replace(/<(div|section|ul)\b(?=[^>]*(?:id|class)\s*=\s*["'][^"']*(?:navigation|navbar|breadcrumb|menu|sidebar|site-search|cookie|utility-links|social-links)[^"']*["'])[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '),
+        !isAcraAuditRequest
+      );
     }
   }
   const deadlineTable = options.requireAcraAnnualReturnDeadlineTable
@@ -1155,13 +1227,24 @@ export class ExternalSourceValidator {
     if (visibleWords.length < 10 || distinctVisibleWords.size < 8 || substantiveText.length < 55) {
       return { isValid: false, errorCode: 'MALFORMED_DOCUMENT_STRUCTURE', reason: 'Fetched page has too little visible body content to substantiate a topic; navigation or page chrome is not evidence', pageTitle, substantiveText };
     }
+    const headMarkup = rawDocument.match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i)?.[1] || '';
+    const siteNameValues: string[] = [];
+    for (const metaMatch of headMarkup.matchAll(/<meta\b([^>]*)>/gi)) {
+      const attrs = metaMatch[1] || '';
+      const metaKey = (markupAttribute(attrs, 'name') || markupAttribute(attrs, 'property')).trim().toLowerCase();
+      if (metaKey === 'site_name' || metaKey === 'og:site_name' || metaKey === 'data_sitename') {
+        const metaContent = cleanHtmlText(markupAttribute(attrs, 'content'));
+        if (metaContent) siteNameValues.push(metaContent);
+      }
+    }
+    const normalizedSiteName = normalize(siteNameValues.join(' '));
     const titleSpecificity = expectation.expectedTitles
       .map(normalize)
       .filter(value => value.length > 0)
       .some(value => normalizedTitle.includes(value));
     const identityMatched = expectation.standardIdentifiers.some(identifier => {
       const key = normalize(identifier);
-      return key.length > 0 && (normalizedTitle.includes(key) || normalizedContent.includes(key));
+      return key.length > 0 && (normalizedTitle.includes(key) || normalizedSiteName.includes(key) || normalizedContent.includes(key));
     });
     if (!titleSpecificity || !identityMatched) {
       return { isValid: false, errorCode: 'MALFORMED_DOCUMENT_STRUCTURE', reason: 'Fetched page title or content does not identify the mapped standard/source', pageTitle, substantiveText };

@@ -757,6 +757,32 @@ function resolveIssueTopicIds(
     independentlyRecognizedTopicIds.has('mas-vcfm') &&
     !subjectTopicIds.some(id => id === 'mas-vcfm' || id === 'mas-lfmc') &&
     isMasVcfmLicensingIssue(query, subject);
+  const isSingleIrasGstIssue = domain === 'IRAS_GST' &&
+    governingAuthorities.length === 1 && governingAuthorities[0] === 'IRAS';
+  const bindGstTurnoverTestsCompanion = isSingleIrasGstIssue &&
+    subjectTopicIds.includes('gst_compulsory_registration') &&
+    independentlyRecognizedTopicIds.has('iras-gst-turnover-tests');
+  const bindGstCompulsoryRegistrationCompanion = isSingleIrasGstIssue &&
+    subjectTopicIds.includes('iras-gst-turnover-tests') &&
+    independentlyRecognizedTopicIds.has('gst_compulsory_registration');
+  const isSingleAcraCorporateIssue = domain === 'ACRA_CORPORATE' &&
+    governingAuthorities.length === 1 && governingAuthorities[0] === 'ACRA';
+  const hasSeparateAuditorLifecycleAsk = /\b(?:appoint\w*|remov\w*|resign\w*|vacanc\w*|dismiss\w*)\b[\s\S]{0,40}\bauditor\b|\bauditor\b[\s\S]{0,40}\b(?:appoint\w*|remov\w*|resign\w*|vacanc\w*|dismiss\w*)\b/i.test(query);
+  const bindAcraAuditRequirementsCompanion = isSingleAcraCorporateIssue &&
+    !hasSeparateAuditorLifecycleAsk &&
+    subjectTopicIds.includes('acra_small_company') &&
+    independentlyRecognizedTopicIds.has('acra_audit-requirements');
+  const bindAcraSmallCompanyCompanion = isSingleAcraCorporateIssue &&
+    !hasSeparateAuditorLifecycleAsk &&
+    subjectTopicIds.includes('acra_audit-requirements') &&
+    independentlyRecognizedTopicIds.has('acra_small_company');
+  const bindGstEntertainmentCompanion = isSingleIrasGstIssue &&
+    subjectTopicIds.includes('iras-gst-input-tax') &&
+    independentlyRecognizedTopicIds.has('iras-gst-entertainment') &&
+    /\b(?:meals?|dining|entertainment)\b/i.test(subject);
+  const bindGstInputTaxForEntertainmentCompanion = isSingleIrasGstIssue &&
+    subjectTopicIds.includes('iras-gst-entertainment') &&
+    independentlyRecognizedTopicIds.has('iras-gst-input-tax');
   const boundTopicIds = [
     ...(bindMasVcfmAssessment ? ['mas-vcfm'] : []),
     ...(bindRecognizedGstFilingTopic ? ['iras-gst-filing-deadlines'] : []),
@@ -766,7 +792,13 @@ function resolveIssueTopicIds(
     ...(bindWhtTreatyIssue ? ['iras-wht-treaty-relief'] : []),
     ...(bindWhtFilingIssue ? ['iras-wht-filing-payment-due-date'] : []),
     ...(bindRecognizedGstTopic ? ['iras-gst-input-tax'] : []),
-    ...(bindGstCategoryComparison ? ['iras-gst-zero-rating', 'iras-gst-exempt-supplies'] : [])
+    ...(bindGstCategoryComparison ? ['iras-gst-zero-rating', 'iras-gst-exempt-supplies'] : []),
+    ...(bindGstTurnoverTestsCompanion ? ['iras-gst-turnover-tests'] : []),
+    ...(bindGstCompulsoryRegistrationCompanion ? ['gst_compulsory_registration'] : []),
+    ...(bindAcraAuditRequirementsCompanion ? ['acra_audit-requirements'] : []),
+    ...(bindAcraSmallCompanyCompanion ? ['acra_small_company'] : []),
+    ...(bindGstEntertainmentCompanion ? ['iras-gst-entertainment'] : []),
+    ...(bindGstInputTaxForEntertainmentCompanion ? ['iras-gst-input-tax'] : [])
   ];
   const topicsForMapping = boundTopicIds.length
     ? [...new Map([...subjectTopics, ...getCoverageTopicsByIds(boundTopicIds)].map(topic => [topic.id, topic])).values()]
@@ -1932,6 +1964,39 @@ function semanticPersonalTaxReliefLabelBelongsToCpfIssue(
   return isMappedIndividualCpfReliefIssue(issue, independentlyMappedIssueTopicIds(query, issue, semantic.issues?.length || 1));
 }
 
+const SEMANTIC_OWNER_AUTHORITY_NAMES = new Set(['iras', 'cpf', 'mom', 'acra', 'mas', 'sfrs']);
+const SEMANTIC_OWNER_BROAD_SHARED_NOUNS = new Set(['leave']);
+
+function normalizeSemanticOwnerWord(value: string): string {
+  if (/^calculat(?:e|ed|es|ing|ion|ions)$/.test(value)) return 'calculat';
+  if (/^deduct(?:s|ed|ing|ion|ions|ible|ibility)$/.test(value)) return 'deduct';
+  if (/^capitali[sz](?:e|ed|es|ing|ation|ations)$/.test(value)) return 'capitalis';
+  if (/^regist(?:er|ered|ering|ers|ration|rations)$/.test(value)) return 'registr';
+  if (/^entitl(?:e|ed|es|ing|ement|ements)$/.test(value)) return 'entitl';
+  if (/^eligib(?:le|ility)$/.test(value)) return 'eligib';
+  if (/^exempt(?:s|ed|ing|ion|ions)$/.test(value)) return 'exempt';
+  if (/^contribut(?:e|ed|es|ing|ion|ions)$/.test(value)) return 'contribut';
+  if (/^entertain(?:s|ed|ing|ment|ments)$/.test(value)) return 'entertain';
+  if (/^claim(?:s|ed|ing|able)$/.test(value)) return 'claim';
+  return semanticConceptAnchor(value);
+}
+
+function semanticOwnerDisambiguationTerms(value: string): string[] {
+  return [...new Set(
+    normalizeSemanticAnchorText(value)
+      .split(' ')
+      .filter(word =>
+        word.length >= 3 &&
+        !GENERIC_ISSUE_SUBJECT_WORDS.has(word) &&
+        !GENERIC_ISSUE_SUBJECT_WORDS.has(normalizeSemanticOwnerWord(word)) &&
+        !SEMANTIC_CONCEPT_FILLER_WORDS.has(word) &&
+        !SEMANTIC_OWNER_AUTHORITY_NAMES.has(word) &&
+        !/^\d{4}$/.test(word)
+      )
+      .map(normalizeSemanticOwnerWord)
+  )];
+}
+
 function semanticIssueForConceptLabel(
   label: string,
   query: string,
@@ -1947,7 +2012,50 @@ function semanticIssueForConceptLabel(
     semanticMotorCarExceptionBelongsToIssue(label, query, issue) ||
     semanticPersonalTaxReliefLabelBelongsToCpfIssue(label, query, issue, semantic) ||
     semanticIrasRestrictionFollowOnBelongsToIssue(label, query, issue));
-  return owners.length === 1 ? owners[0] : undefined;
+  let filteredOwners = owners;
+  const hasBothIrasDomains = semantic.issues.some(issue => issue.domain === 'IRAS_INCOME_TAX') &&
+    semantic.issues.some(issue => issue.domain === 'IRAS_GST');
+  if (hasBothIrasDomains && filteredOwners.length > 0) {
+    const normalizedLabel = normalizeSemanticAnchorText(label);
+    const hasGstTerm = /\b(?:gst|input tax|input gst|output tax|goods and services tax|taxable suppl(?:y|ies))\b/.test(normalizedLabel);
+    const hasIncomeTaxTerm = /\b(?:corporate(?: income)? tax|income tax|deduct\w*|section 14|sec 14|s14)\b/.test(normalizedLabel);
+    if (hasGstTerm && !hasIncomeTaxTerm) {
+      filteredOwners = filteredOwners.filter(issue => issue.domain !== 'IRAS_INCOME_TAX');
+    } else if (hasIncomeTaxTerm && !hasGstTerm) {
+      filteredOwners = filteredOwners.filter(issue => issue.domain !== 'IRAS_GST');
+    }
+  }
+  if (filteredOwners.length === 0) return undefined;
+  if (filteredOwners.length === 1) return filteredOwners[0];
+
+  const ownerTermSets = filteredOwners.map(owner => {
+    const topicIds = owner.mappedTopicIds.length > 0
+      ? owner.mappedTopicIds
+      : independentlyMappedIssueTopicIds(query, owner, semantic.issues?.length || 1);
+    const topics = getCoverageTopicsByIds(topicIds);
+    const ownerText = [
+      owner.subject,
+      ...topics.flatMap(topic => [topic.title, ...topic.keywords])
+    ].join(' ');
+    return new Set(semanticOwnerDisambiguationTerms(ownerText));
+  });
+  const conceptTerms = semanticOwnerDisambiguationTerms(label)
+    .filter(term =>
+      !(SEMANTIC_OWNER_BROAD_SHARED_NOUNS.has(term) &&
+        ownerTermSets.filter(termSet => termSet.has(term)).length >= 2)
+    );
+  if (conceptTerms.length === 0) return undefined;
+
+  const scored = filteredOwners.map((owner, index) => ({
+    owner,
+    score: conceptTerms.filter(term => ownerTermSets[index].has(term)).length
+  })).sort((left, right) => right.score - left.score);
+
+  const best = scored[0];
+  const secondBest = scored[1];
+  return best && best.score >= 1 && (!secondBest || best.score > secondBest.score)
+    ? best.owner
+    : undefined;
 }
 
 function semanticIssueForCanonicalAlias(
@@ -4951,7 +5059,20 @@ function relevantDeterministicMissingFacts(
   if (domain === 'IRAS_INCOME_TAX' && (population === 'COMPANY' || population === 'SHAREHOLDER' || population === 'FUND')) {
     return ['Facts relevant to the company income or claim, including the relevant tax year and supporting transaction details.'];
   }
-  if (domain === 'IRAS_GST') return ['Nature and business purpose of the purchase or supply, parties’ GST status, and supporting tax invoice where relevant.'];
+  if (domain === 'IRAS_GST') {
+    const isGstRegistrationIssue =
+      classification.topicIds.some(id => id === 'gst_compulsory_registration' || id === 'iras-gst-turnover-tests') ||
+      semantic.issues?.some(issue => issue.mappedTopicIds.some(id => id === 'gst_compulsory_registration' || id === 'iras-gst-turnover-tests')) ||
+      /\b(?:gst\s+registr\w*|register\s+for\s+gst|compulsory\s+(?:gst\s+)?registr\w*|taxable\s+turnover|retrospective\s+test|prospective\s+test)\b/i.test(`${query} ${semantic.primarySubject}`);
+    if (isGstRegistrationIssue) {
+      return [
+        'Period covered by the turnover figure (completed calendar year vs next 12 months).',
+        'Breakdown of taxable supplies vs exempt or out-of-scope supplies.',
+        'Whether any statutory GST registration exemption criteria apply.'
+      ];
+    }
+    return ['Nature and business purpose of the purchase or supply, parties’ GST status, and supporting tax invoice where relevant.'];
+  }
   return ['Facts needed to identify the taxpayer or recipient, relevant period, and transaction or income type.'];
 }
 

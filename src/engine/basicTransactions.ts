@@ -270,7 +270,7 @@ export function resolveCashOrBankAccount(
   const physicalCustody = PHYSICAL_CASH_CUSTODY_REGEX.test(query);
   const directCashPayment = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid)\b/i.test(query);
   const hasPhysicalCash = physicalCustody || directCashPayment;
-  const hasBank = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|(?:using|via|through)\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|through\s+paynow|\bpaynow\b|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query);
+  const hasBank = /\b(?:by\s+bank|via\s+bank|through\s+bank|with\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank\b(?!\s+(?:loan|financing|finance|facility|overdraft|credit|charges?|fees?|statement|interest))|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|(?:using|via|through)\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|through\s+paynow|\bpaynow\b|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query);
 
   if (hasPhysicalCash && hasBank) return { conflict: true };
   if (hasPhysicalCash) return { account: cash() };
@@ -2862,7 +2862,7 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   // The narrow equipment template is admitted only when the query explicitly
   // rules out GST and states a single immediate payment source.
   const existingSpecializedRouteContext =
-    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy)\b/i.test(query) ||
+    /\b(?:GST|FVTPL|forex|foreign exchange|FX|lease|tenancy|trade[-\s]?in|trades?\s+in|traded\s+in)\b/i.test(query) ||
     hasForeignCurrencyMention(query) ||
     (/\bshare(?:s|holder)?\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query)) ||
     (/\bFVOCI\b/i.test(query) && !/\bdeferred\s+tax\b/i.test(query));
