@@ -171,6 +171,7 @@ try {
           domain: irasIssue.domain,
           population: irasIssue.population,
           operation: irasIssue.operation,
+          evidenceRequirement: irasIssue.evidenceRequirement,
           governingAuthority: 'IRAS',
           evidenceStatus: 'VERIFIED',
           applicationStatus: 'NOT_REQUIRED',
@@ -250,11 +251,12 @@ try {
     assert.equal(/\b(?:14C|Section\s*14C|EIS|Enterprise Innovation Scheme|400%)\b/i.test(synth.messageText), false,
       'grounded synthesis does not synthesize unverified EIS / Section 14C claims');
 
-    const groundedCtx = await buildGroundedReasoningContext(query, reconciled.classification, undefined, {
+    const groundedCtx = await buildGroundedReasoningContext(query, null, undefined, undefined, {
       localOnly: true,
       authorityLevelDiscovery: false,
       referenceDate: '2026-10-02',
-      questionUnderstanding: reconciled.understanding
+      questionUnderstanding: reconciled.understanding,
+      authorityIssue: { authority: 'IRAS', issue: irasIssue, requestedConcepts: [] }
     });
     const failureResponse = createGroundedSynthesisFailureResponse(
       { messageText: 'fallback', scenarioState: parsedScenario, displayFullAnswer: false },
@@ -274,6 +276,14 @@ try {
       'singaporeTaxTreatmentSummary remains undefined offline');
     assert.equal(/\b(?:14C|Section\s*14C|EIS|Enterprise Innovation Scheme|400%)\b/i.test(failureResponse.messageText), false,
       'buildGroundedSynthesisFailureResponse does not emit unverified EIS / Section 14C claims');
+    const supplemental = failureResponse.scenarioState;
+    assert.equal(supplemental.primaryDomain, 'ACCOUNTING_SFRS', 'supplemental IRAS evidence preserves the accounting domain');
+    assert.equal(supplemental.queryIntent, 'HYBRID', 'combined accounting guidance and admitted IRAS evidence keep hybrid scope');
+    assert.ok(hasCurrentIrasEvidencePresentation(
+      supplemental.irasEvidencePresentation, query, supplemental.primaryDomain, supplemental.queryIntent
+    ), 'the right pane can display the query-bound supplemental IRAS evidence');
+    assert.ok(supplemental.irasEvidencePresentation.sourceGroups.some(group => group.passages.length > 0),
+      'the supplemental presentation contains admitted source text');
     const offline = await processAccountingQuery(query, null, 'SFRS_I');
     assert.equal(offline.scenarioState.primaryDomain, 'ACCOUNTING_SFRS');
     assert.equal(offline.scenarioState.queryIntent, 'STATUTORY_ADVISORY');

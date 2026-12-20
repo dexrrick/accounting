@@ -1043,8 +1043,11 @@ function buildGroundedSynthesisFailureResponse(
       statutoryAdvisory,
       authorityEvidencePresentation,
       irasEvidencePresentation,
-      ...(irasEvidencePresentation && !capitalisationScenario
-        ? { primaryDomain: irasPrimaryDomain, queryIntent: irasQueryIntent }
+      ...(irasEvidencePresentation
+        ? {
+          primaryDomain: capitalisationScenario?.primaryDomain ?? irasPrimaryDomain,
+          queryIntent: capitalisationScenario ? 'HYBRID' as const : irasQueryIntent
+        }
         : {}),
       uncertaintyDisclaimer: 'The original advisory response was not retained because its claims did not pass verification.' ,
       officialAnswerLinks: [...new Map(officialAnswerLinks.map(link => [link.url, link])).values()]
