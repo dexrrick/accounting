@@ -275,6 +275,8 @@ try {
     assert.equal(/\b(?:14C|Section\s*14C|EIS|Enterprise Innovation Scheme|400%)\b/i.test(failureResponse.messageText), false,
       'buildGroundedSynthesisFailureResponse does not emit unverified EIS / Section 14C claims');
     const offline = await processAccountingQuery(query, null, 'SFRS_I');
+    assert.equal(offline.scenarioState.primaryDomain, 'ACCOUNTING_SFRS');
+    assert.equal(offline.scenarioState.queryIntent, 'STATUTORY_ADVISORY');
     assert.match(offline.messageText, /research phase expenditure/i, 'offline answer keeps the deterministic accounting explanation');
     assert.doesNotMatch(offline.messageText, /400%/, 'offline answer excludes the unsupported enhanced tax deduction');
     assert.ok(offline.scenarioState.authorityEvidencePresentation?.workstreams.some(stream =>

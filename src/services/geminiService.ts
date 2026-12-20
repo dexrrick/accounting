@@ -886,6 +886,9 @@ function buildGroundedSynthesisFailureResponse(
     userInput, deterministicScenario, standard, priorScenario, evidenceTexts
   );
   const balancedJournalAvailable = Boolean(deterministicJournalScenario);
+  const capitalisationScenario = deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
+    ? deterministicScenario
+    : undefined;
   const sanitizedScenario: AccountingScenarioState = {
     ...baseScenario,
     // Keep only transaction structure and amounts from the accounting engine.
@@ -897,13 +900,11 @@ function buildGroundedSynthesisFailureResponse(
     paymentMethodAccountName: undefined,
     transactionNature: undefined,
     underlyingTransaction: undefined,
-    accountingTreatmentSummary: deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
-      ? deterministicScenario.accountingTreatmentSummary
-      : undefined,
+    accountingTreatmentSummary: capitalisationScenario?.accountingTreatmentSummary,
     singaporeTaxTreatmentSummary: undefined,
     regulatoryMandatesSummary: undefined,
-    queryIntent: 'TRANSACTION',
-    primaryDomain: undefined,
+    queryIntent: capitalisationScenario?.queryIntent ?? 'TRANSACTION',
+    primaryDomain: capitalisationScenario?.primaryDomain,
     assumptions: [],
     effectiveDateOrTiming: undefined,
     missingFacts: deterministicScenario?.missingFacts,
@@ -1042,7 +1043,9 @@ function buildGroundedSynthesisFailureResponse(
       statutoryAdvisory,
       authorityEvidencePresentation,
       irasEvidencePresentation,
-      ...(irasEvidencePresentation ? { primaryDomain: irasPrimaryDomain, queryIntent: irasQueryIntent } : {}),
+      ...(irasEvidencePresentation && !capitalisationScenario
+        ? { primaryDomain: irasPrimaryDomain, queryIntent: irasQueryIntent }
+        : {}),
       uncertaintyDisclaimer: 'The original advisory response was not retained because its claims did not pass verification.' ,
       officialAnswerLinks: [...new Map(officialAnswerLinks.map(link => [link.url, link])).values()]
     },
