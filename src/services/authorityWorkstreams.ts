@@ -150,6 +150,8 @@ export interface AuthorityWorkstreamOptions {
   localOnly?: boolean;
   referenceDate?: string;
   signal?: AbortSignal;
+  /** Preserve already verified issues if the request ends during retrieval. */
+  onPartialResult?: (result: AuthorityWorkstreamsResult) => void;
 }
 
 interface PlannedIssue {
@@ -3306,6 +3308,30 @@ function issueGapForUnplanned(issue: ReconciledSemanticQuestionIssue): Authority
 }
 
 /** Resolves each material issue independently, then aggregates all scoped evidence and application gaps. */
+function summarizeWorkstream(plan: InternalPlan, results: AuthorityIssueEvidence[]): AuthorityWorkstreamResult {
+  const verifiedClaims = [...new Map(results.flatMap(item => item.verifiedClaims).map(claim =>
+    [`${claim.recordId}\n${claim.quote}`, claim]
+  )).values()];
+  const sourceIds = new Set(verifiedClaims.map(claim => claim.recordId));
+  const sources = [...new Map(results.flatMap(item => item.sources).filter(record => sourceIds.has(record.id))
+    .map(record => [record.id, record])).values()];
+  return {
+    id: plan.id,
+    authority: plan.authority,
+    domain: plan.domain,
+    sourceSections: plan.sourceSections,
+    populations: plan.populations,
+    issues: results,
+    evidenceStatus: results.length > 0 && results.length === plan.issuePlans.length &&
+      results.every(item => item.evidenceStatus === 'VERIFIED') ? 'VERIFIED' : 'INSUFFICIENT',
+    applicationStatus: results.some(item => item.applicationStatus === 'UNRESOLVED') ? 'UNRESOLVED'
+      : results.some(item => item.applicationStatus === 'VERIFIED') ? 'VERIFIED' : 'NOT_REQUIRED',
+    verifiedClaims,
+    sources,
+    gaps: results.flatMap(item => item.gaps)
+  };
+}
+
 export async function buildAuthorityWorkstreams(
   query: string,
   issuePlan: SemanticIssueReconciliation,
@@ -3349,31 +3375,28 @@ export async function buildAuthorityWorkstreams(
   }
 
   for (const plan of internalPlans) {
-    const results = await Promise.all(plan.issuePlans.map(issuePlanItem => evaluateIssue(
-      query, plan, issuePlanItem, requestOptions, retriever, understanding, referenceDate, candidateIssues,
-      issuePlan.issues, acraCandidateIssues
-    )));
+    const completed: AuthorityIssueEvidence[] = [];
+    const results = await Promise.all(plan.issuePlans.map(async (issuePlanItem, index) => {
+      const result = await evaluateIssue(query, plan, issuePlanItem, requestOptions, retriever, understanding,
+        referenceDate, candidateIssues, issuePlan.issues, acraCandidateIssues);
+      throwIfRequestAborted(options.signal);
+      completed[index] = result;
+      if (options.onPartialResult && result.verifiedClaims.length > 0) {
+        const partialWorkstreams = [...workstreams, summarizeWorkstream(plan, completed.filter(Boolean))];
+        options.onPartialResult({
+          query, issuePlan, requestCompletenessContext, workstreams: partialWorkstreams,
+          evidenceStatus: 'INSUFFICIENT', applicationStatus: 'UNRESOLVED', status: 'INSUFFICIENT',
+          gaps: [...topLevelGaps, ...partialWorkstreams.flatMap(stream => stream.gaps), {
+            issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Question coverage',
+            operation: 'OTHER', stage: 'covered', code: 'REQUEST_TIMEOUT',
+            reason: 'The request timed out before all statutory issues could be assessed.'
+          }]
+        });
+      }
+      return result;
+    }));
     throwIfRequestAborted(options.signal);
-    const verifiedClaims = [...new Map(results.flatMap(item => item.verifiedClaims).map(claim =>
-      [`${claim.recordId}\n${claim.quote}`, claim]
-    )).values()];
-    const sourceIds = new Set(verifiedClaims.map(claim => claim.recordId));
-    const sources = [...new Map(results.flatMap(item => item.sources).filter(record => sourceIds.has(record.id)).map(record => [record.id, record])).values()];
-    const gaps = results.flatMap(item => item.gaps);
-    workstreams.push({
-      id: plan.id,
-      authority: plan.authority,
-      domain: plan.domain,
-      sourceSections: plan.sourceSections,
-      populations: plan.populations,
-      issues: results,
-      evidenceStatus: results.length > 0 && results.every(item => item.evidenceStatus === 'VERIFIED') ? 'VERIFIED' : 'INSUFFICIENT',
-      applicationStatus: results.some(item => item.applicationStatus === 'UNRESOLVED') ? 'UNRESOLVED'
-        : results.some(item => item.applicationStatus === 'VERIFIED') ? 'VERIFIED' : 'NOT_REQUIRED',
-      verifiedClaims,
-      sources,
-      gaps
-    });
+    workstreams.push(summarizeWorkstream(plan, results));
   }
 
   for (const issue of issuePlan.issues) {
