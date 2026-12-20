@@ -277,6 +277,8 @@ await withTemporaryDirectory(async root => {
 
 await withTemporaryDirectory(async root => {
   const document = makeDocument();
+  // Capture includes starting a separate Node process before decoding the fixture.
+  document.request.timeoutMs = 15_000;
   const upstreamBytes = Buffer.from('<html>official upstream failure</html>');
   const outerEnvelope = {
     officialUrl: document.request.url,
@@ -300,6 +302,7 @@ await withTemporaryDirectory(async root => {
   });
   const exchange = diagnostic.documents[0].proxyExchanges[0];
   assert.equal(diagnostic.previewOrigin, MAS_PREVIEW_ORIGIN, 'omitting the option preserves the historical PR19 preview origin');
+  assert.ok(exchange.outer, exchange.error ?? 'expected the child decoder to record the preview response');
   assert.equal(exchange.outer.request.url, `${MAS_PREVIEW_ORIGIN}/api/official-source`);
   assert.equal(exchange.outer.response.status, 200);
   assert.equal(exchange.decodedOfficialResponse.transportFailure, null);
@@ -313,6 +316,7 @@ await withTemporaryDirectory(async root => {
 
 await withTemporaryDirectory(async root => {
   const document = makeDocument();
+  document.request.timeoutMs = 15_000;
   const { diagnostic, capture } = await diagnoseMasTransport({
     outputDirectory: path.join(root, 'actual-decoder-maintenance-html'),
     mode: 'deployed-preview',
@@ -330,6 +334,7 @@ await withTemporaryDirectory(async root => {
   });
   const exchange = diagnostic.documents[0].proxyExchanges[0];
   assert.equal(diagnostic.previewOrigin, selectedPreviewOrigin);
+  assert.ok(exchange.outer, exchange.error ?? 'expected the child decoder to record the preview response');
   assert.equal(exchange.outer.request.url, `${selectedPreviewOrigin}/api/official-source`,
     'the isolated child decoder records the selected origin and guards its fixed endpoint against it');
   assert.equal(exchange.outer.response.status, 200);
