@@ -323,6 +323,21 @@ assert.equal(supportGeneralIrasRuleConcept({
   concepts: [{ id: 'c3', label: 'GST registration', terms: ['GST registration'] }]
 }), false, 'negated compulsory registration text is rejected');
 
+const prospectiveRegistrationScope = {
+  domainId: 'IRAS_GST',
+  topicIds: ['gst_compulsory_registration', 'iras-gst-turnover-tests'],
+  subject: 'Prospective GST registration test',
+  population: 'COMPANY'
+};
+assert.equal(supportGeneralIrasRuleConcept({
+  ...prospectiveRegistrationScope,
+  sourceText: 'You must register for GST if your taxable turnover exceeds $1 million at the end of the calendar year.'
+}), false, 'retrospective-only evidence cannot establish the prospective test');
+assert.equal(supportGeneralIrasRuleConcept({
+  ...prospectiveRegistrationScope,
+  sourceText: 'If you expect taxable turnover of $1 million or less in the next 12 months, you can register for GST voluntarily.'
+}), false, 'the registration threshold does not convert a voluntary option into a duty');
+
 for (const excluded of [
   { query: 'What are the conditions for voluntary GST registration?', subject: 'Voluntary GST registration conditions', label: 'voluntary GST registration' },
   { query: 'Can our company apply for exemption from GST registration?', subject: 'Exemption from GST registration', label: 'exemption from registration' },

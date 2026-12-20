@@ -3,35 +3,38 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { SAMPLE_PROMPTS } from '../../src/data/sampleScenarios.ts';
-import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
-import {
+import { register } from 'tsx/esm/api';
+
+register();
+const { SAMPLE_PROMPTS } = await import('../../src/data/sampleScenarios.ts');
+const { classifyQuestion } = await import('../../src/classification/questionClassifier.ts');
+const {
   reconcileQuestionUnderstanding,
   validateSemanticQuestionInterpretation
-} from '../../src/services/semanticQuestionUnderstanding.ts';
-import { buildAuthorityWorkstreams } from '../../src/services/authorityWorkstreams.ts';
-import {
+} = await import('../../src/services/semanticQuestionUnderstanding.ts');
+const { buildAuthorityWorkstreams } = await import('../../src/services/authorityWorkstreams.ts');
+const {
   buildGroundedReasoningContext
-} from '../../src/services/groundingContextBuilder.ts';
-import { tryGenerateGroundedSynthesis } from '../../src/services/evidenceGroundedSynthesis.ts';
-import { createGroundedSynthesisFailureResponse } from '../../src/services/geminiService.ts';
-import { evaluateEvidenceQuality, matchesRequestedQuestionConcept } from '../../src/retrieval/evidenceQualityGate.ts';
-import { defaultExternalSourceValidator, removeExplicitlyHiddenMarkup } from '../../src/retrieval/externalSourceValidator.ts';
-import { extractOfficialDocument } from '../../src/retrieval/officialDocumentExtractor.ts';
-import { ControlledWebRetriever } from '../../src/retrieval/controlledWebRetriever.ts';
-import { OfficialDomainSearchAdapter, OfficialSitemapDiscoveryAdapter } from '../../src/retrieval/officialSitemapDiscovery.ts';
-import { SourceCache } from '../../src/retrieval/sourceCache.ts';
-import { defaultQueryTopicResolver } from '../../src/retrieval/queryTopicResolver.ts';
-import { UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
-import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
-import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
-import { createAuthorityEvidencePresentation, hasCurrentAuthorityEvidencePresentation } from '../../src/utils/authorityEvidencePresentation.ts';
-import { hasCurrentIrasEvidencePresentation } from '../../src/utils/irasEvidencePresentation.ts';
-import {
+} = await import('../../src/services/groundingContextBuilder.ts');
+const { tryGenerateGroundedSynthesis } = await import('../../src/services/evidenceGroundedSynthesis.ts');
+const { createGroundedSynthesisFailureResponse, processAccountingQuery } = await import('../../src/services/geminiService.ts');
+const { evaluateEvidenceQuality, matchesRequestedQuestionConcept } = await import('../../src/retrieval/evidenceQualityGate.ts');
+const { defaultExternalSourceValidator, removeExplicitlyHiddenMarkup } = await import('../../src/retrieval/externalSourceValidator.ts');
+const { extractOfficialDocument } = await import('../../src/retrieval/officialDocumentExtractor.ts');
+const { ControlledWebRetriever } = await import('../../src/retrieval/controlledWebRetriever.ts');
+const { OfficialDomainSearchAdapter, OfficialSitemapDiscoveryAdapter } = await import('../../src/retrieval/officialSitemapDiscovery.ts');
+const { SourceCache } = await import('../../src/retrieval/sourceCache.ts');
+const { defaultQueryTopicResolver } = await import('../../src/retrieval/queryTopicResolver.ts');
+const { UNIFIED_SOURCE_REGISTRY } = await import('../../src/standards/unifiedSourceModel.ts');
+const { parseAccountingQuery } = await import('../../src/engine/scenarioParser.ts');
+const { calculateDoubleEntries } = await import('../../src/engine/accountingEngine.ts');
+const { createAuthorityEvidencePresentation, hasCurrentAuthorityEvidencePresentation } = await import('../../src/utils/authorityEvidencePresentation.ts');
+const { hasCurrentIrasEvidencePresentation } = await import('../../src/utils/irasEvidencePresentation.ts');
+const {
   getDisplayableUncommittedJournalGroups,
   selectAccountingScenarioForRequest,
   updateCommittedJournalScenario
-} from '../../src/services/committedJournal.ts';
+} = await import('../../src/services/committedJournal.ts');
 
 let passedSuites = 0;
 function markPassed(label) {
@@ -271,6 +274,13 @@ try {
       'singaporeTaxTreatmentSummary remains undefined offline');
     assert.equal(/\b(?:14C|Section\s*14C|EIS|Enterprise Innovation Scheme|400%)\b/i.test(failureResponse.messageText), false,
       'buildGroundedSynthesisFailureResponse does not emit unverified EIS / Section 14C claims');
+    const offline = await processAccountingQuery(query, null, 'SFRS_I');
+    assert.match(offline.messageText, /research phase expenditure/i, 'offline answer keeps the deterministic accounting explanation');
+    assert.doesNotMatch(offline.messageText, /400%/, 'offline answer excludes the unsupported enhanced tax deduction');
+    assert.ok(offline.scenarioState.authorityEvidencePresentation?.workstreams.some(stream =>
+      stream.authority === 'IRAS' && stream.sources.some(source => source.claims.some(claim =>
+        claim.reviewedSourceRecordId === itaRec.id && claim.text === itaRec.sourceText))),
+      'offline answer retains admitted IRAS evidence alongside accounting guidance');
     markPassed('Test 1 (capitalisation-r-and-d)');
   }
 
@@ -410,6 +420,7 @@ try {
         primarySubject: 'Customer entertainment corporate tax deductibility and 9% input GST claim',
         concepts: [
           { concept: 'customer entertainment tax deductibility', role: 'PRIMARY' },
+          { concept: 'corporate tax deductibility', role: 'RELATED' },
           { concept: '9% input GST claim', role: 'PRIMARY' }
         ],
         requestedOperation: 'CHECK_ELIGIBILITY',
@@ -456,10 +467,24 @@ try {
       <h1>Business Expenses</h1>
       <p>Income Tax Act 1947 Section 14 governs business expenses. Deductible business expenses are those incurred wholly and exclusively in the production of income. Customer entertainment expenses incurred for business purposes are tax-deductible if they are directly related to the business, not private or domestic expenditure prohibited under Section 15, and supported by records.</p>
     </main></body></html>`;
+    // Preserve the live page's scenario list and the complete entertainment item.
+    const entertainmentRule = 'You can claim input tax on entertainment expenses if the conditions for claiming input tax are met and you hold a valid tax invoice addressed to you, or a simplified tax invoice for purchases of $1,000 or below (including GST).';
     const inputTaxHtml = `<!doctype html><html><head><title>Conditions for Claiming Input Tax | IRAS</title></head><body><main>
       <h1>Conditions for Claiming Input Tax</h1>
-      <p>GST Act: A GST-registered business may claim input tax on goods or services supplied to it or imported by it and used for business activities. The purchase must relate to taxable supplies, or specified qualifying out-of-scope supplies, and you must hold a valid tax invoice.</p>
-      <p>For entertainment expenses incurred for customers, input tax (9% GST) may be claimed when the business satisfies the input tax claim conditions and keeps records stating the name of person entertained, company, and purpose of entertainment.</p>
+      <h2>Input tax claims on common items</h2>
+      <h3>Other expenses and scenarios</h3>
+      <p>The following scenarios provide guidance on other situations that businesses commonly ask about when determining whether GST can be claimed.</p>
+      <ul>
+        <li><strong>Goods given away for free</strong><p>You may claim input tax on goods given away for free if you meet the conditions for claiming input tax.</p></li>
+        <li><strong>Entertainment expenses</strong>
+          <p>${entertainmentRule}</p>
+          <p>As an administrative concession, a receipt containing all the information required in a simplified tax invoice may be used to claim input tax on entertainment expenses exceeding $1,000 (including GST). You must also keep alternative documentary payment evidence and details of the entertainment (for example, names of persons entertained, purpose of entertainment, and the person who incurred the expenses).</p>
+          <p>This concession applies only to food and drink expenses. If the expense includes items other than food and drinks (for example, rental of a yacht), a proper tax invoice is required to support the full claim.</p>
+          <p>If you provide meals to your team members, these are treated as employee benefits rather than entertainment expenses. You may claim input tax on these meals if they have a close nexus to your business activities and you meet the general conditions for claiming input tax.</p>
+          <p>The administrative concession for entertainment expenses does not apply to meals provided to team members. To support your claim for meals provided to team members, you must have a valid tax invoice addressed to your business or a simplified tax invoice for purchases not exceeding S$1,000 (including GST).</p>
+        </li>
+        <li><strong>Expenses which receive grants, donations or sponsorships</strong><p>You can claim input tax on expenses for which you have received grants, donations or sponsorships, if the conditions for claiming input tax are met.</p></li>
+      </ul>
     </main></body></html>`;
     const irasFetch = async (input) => {
       const url = typeof input === 'string' ? input : input.url;
@@ -569,6 +594,8 @@ try {
     });
     assert.ok(eqGst.eligibleRecords.some(r => r.id === gstLiveRecord.id),
       'relevantLiveOnlyForGap retains live IRAS Conditions for Claiming Input Tax');
+    assert.deepEqual(eqGst.uncoveredTopicIds, [],
+      'the admitted entertainment rule covers both scoped GST topics without any local GST record');
 
     const citConcept = { id: 'cit-ent', label: 'customer entertainment tax deductibility', terms: ['customer entertainment tax deductibility'], topicIds: ['iras-cit-deductibility'] };
     const gstConcept = { id: 'gst-ent', label: '9% input GST on customer entertainment', terms: ['9% input GST on customer entertainment'], topicIds: ['iras-gst-entertainment'] };
@@ -581,36 +608,49 @@ try {
     assert.equal(matchesRequestedQuestionConcept(gstLiveRecord.sourceText, citConcept, { domainId: 'IRAS_CORPORATE_TAX', topicIds: ['iras-cit-deductibility'], subject: citIssue.subject }), false,
       'Conditions for Claiming Input Tax does NOT satisfy CIT entertainment deductibility concept');
 
-    const pluralInputTaxHtml = inputTaxHtml.replace('name of person entertained', 'names of persons entertained');
-    const pluralFetch = async (input) => {
+    assert.equal(gstStreamIssue.evidenceStatus, 'VERIFIED', 'GST entertainment and input-tax topics are both verified');
+    assert.deepEqual(gstStreamIssue.gaps, [], 'GST issue has no coverage gaps');
+    const claim = gstStreamIssue.verifiedClaims.find(candidate => candidate.recordId === gstLiveRecord.id &&
+      candidate.supportKind === 'EXACT_SOURCE_QUOTE' && candidate.canonicalUrl === inputTaxUrl &&
+      candidate.quote.includes(entertainmentRule));
+    assert.ok(claim, 'a verified claim preserves the conditional IRAS entertainment rule and official URL');
+    assert.match(claim.quote, /names of persons entertained/);
+    assert.match(claim.quote, /This concession applies only to food and drink expenses/);
+    assert.match(claim.quote, /does not apply to meals provided to team members/);
+    assert.ok(gstLiveRecord.sourceText.includes(claim.quote), 'the entire quote is present in the admitted record');
+    assert.equal(matchesRequestedQuestionConcept('Entertainment expenses. See the GST filing guide.', gstConcept, {
+      domainId: 'IRAS_GST', topicIds: ['iras-gst-entertainment'], subject: gstIssue.subject
+    }), false, 'topic mentions alone cannot cover entertainment input-tax eligibility');
+    assert.equal(matchesRequestedQuestionConcept(claim.quote, {
+      id: 'entertainment-rate', label: 'GST rate on entertainment expenses',
+      terms: ['GST rate on entertainment expenses'], topicIds: ['iras-gst-entertainment']
+    }, {
+      domainId: 'IRAS_GST', topicIds: ['iras-gst-entertainment'], subject: gstIssue.subject
+    }), false, 'the eligibility passage does not establish a GST rate');
+
+    // Keep the same official URL and topic terms, but remove the substantive claim rule.
+    const incompleteInputTaxHtml = inputTaxHtml.replace(entertainmentRule, 'Read the GST input tax guidance for entertainment expenses.');
+    const incompleteFetch = async (input) => {
       const url = typeof input === 'string' ? input : input.url;
-      if (url === inputTaxUrl) return new Response(pluralInputTaxHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+      if (url === inputTaxUrl) return new Response(incompleteInputTaxHtml, { status: 200, headers: { 'content-type': 'text/html' } });
       return irasFetch(input);
     };
-    const pluralWeb = new ControlledWebRetriever(undefined, new SourceCache());
-    const pluralWorkstreams = await buildAuthorityWorkstreams(query, reconciled.issuePlan, {
+    const incompleteWeb = new ControlledWebRetriever(undefined, new SourceCache());
+    const incomplete = await buildAuthorityWorkstreams(query, reconciled.issuePlan, {
       questionUnderstanding: reconciled.understanding,
       referenceDate: '2026-10-02',
       groundingOptions: {
         authorityLevelDiscovery: true,
         referenceDate: '2026-10-02',
-        webRetriever: pluralWeb,
-        discoveryAdapter: new OfficialSitemapDiscoveryAdapter(pluralWeb, { customFetch: pluralFetch, timeoutMs: 2000 }),
-        officialDomainSearchAdapter: new OfficialDomainSearchAdapter(pluralWeb, { customFetch: pluralFetch, timeoutMs: 2000 }),
-        fetchOptions: { useCache: false, timeoutMs: 2000, customFetch: pluralFetch }
+        webRetriever: incompleteWeb,
+        discoveryAdapter: new OfficialSitemapDiscoveryAdapter(incompleteWeb, { customFetch: incompleteFetch, timeoutMs: 2000 }),
+        officialDomainSearchAdapter: new OfficialDomainSearchAdapter(incompleteWeb, { customFetch: incompleteFetch, timeoutMs: 2000 }),
+        fetchOptions: { useCache: false, timeoutMs: 2000, customFetch: incompleteFetch }
       }
     });
-    const pluralGstIssue = pluralWorkstreams.workstreams.flatMap(w => w.issues).find(i => i.domain === 'IRAS_GST');
-    const pluralGstLiveRecord = pluralGstIssue?.sources.find(
-      r => r.provenance === 'LIVE_EXTERNAL' && r.officialSourceUrl === inputTaxUrl
-    );
-    assert.ok(pluralGstLiveRecord,
-      'live IRAS plural wording ("names of persons entertained") admits Conditions for Claiming Input Tax');
-    assert.equal(
-      pluralGstIssue?.gaps.some(g => /iras-gst-entertainment/i.test(g.reason || '')),
-      false,
-      'live IRAS plural wording covers iras-gst-entertainment without missing-phrase gap'
-    );
+    const incompleteGstIssue = incomplete.workstreams.flatMap(w => w.issues).find(i => i.domain === 'IRAS_GST');
+    assert.equal(incompleteGstIssue?.evidenceStatus, 'INSUFFICIENT',
+      'the GST issue fails closed when the official page lacks the entertainment rule');
     markPassed('Test 3 (entertainment-tax)');
   }
 
@@ -1058,6 +1098,11 @@ try {
 
     const loanPrompt = parsed.missingFields.find(f => f.fieldKey === 'flatInterestRate')?.prompt || '';
     assert.match(loanPrompt, /SGD 50,000/, 'loanPrincipal = 50,000 (100k - 20k trade-in - 30k cash) is computed cleanly without fabrication');
+
+    const foreignPurchase = await parseAccountingQuery('On 15/12/2025 I bought a new machine for 100k USD with no GST. I trade in old machine for SGD 20,000. Old machine original cost was SGD 25,000 with accumulated depreciation of SGD 5,000. Paid cash SGD 30,000, balance financed by 2-year equipment loan with 5% per annum flat interest. How to record double entries?');
+    assert.equal(foreignPurchase.amount, undefined, 'foreign-currency shorthand is never read as an SGD amount');
+    assert.equal(foreignPurchase.isComplete, false);
+    assert.deepEqual(foreignPurchase.directGroups, [], 'mixed-currency trade-in waits for comparable monetary amounts');
     markPassed('Test 9 (machinery-loan-tradein)');
   }
 

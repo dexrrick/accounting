@@ -215,6 +215,24 @@ export function matchesRequestedQuestionConcept(
   if (concept.id === 'employee_personal_insurance_tax_treatment') {
     return hasEmployeeTaxTreatmentFor(text, /\b(?:personal insurance|insurance premiums?|insurance policy)\b/, 240);
   }
+  const normalizedLabel = normalizeText(concept.label);
+  if ((scope?.domainId === 'IRAS_CORPORATE_TAX' || concept.topicIds.includes('iras-cit-deductibility')) &&
+      /^(?:(?:corporate(?: income)? )?tax deduct|tax deduct of business expense)$/.test(words(concept.label).join(' '))) {
+    return /\bwholly and exclusively\b[^.!?;]{0,85}\bproduction of (?:the )?income\b/i.test(text);
+  }
+  if (/\bentertain(?:s|ed|ing|ment|ments)?\b/.test(normalizedLabel)) {
+    const incomeTaxScope = scope?.domainId === 'IRAS_CORPORATE_TAX' ||
+      scope === undefined && concept.topicIds.some(id => id.startsWith('iras-cit-') || id.startsWith('cit_'));
+    if (incomeTaxScope) {
+      return text.split(/\r?\n[\t ]*\r?\n+/).some(block =>
+        /\bentertain(?:s|ed|ing|ment|ments)?\b/i.test(block) && /\bdeduct\w*\b/i.test(block));
+    }
+    if (scope?.domainId === 'IRAS_GST' || concept.topicIds.includes('iras-gst-entertainment')) {
+      // This scope must satisfy the bounded entertainment rule above. A
+      // matching phrase alone cannot prove input-tax eligibility.
+      return false;
+    }
+  }
   const phraseMatches = concept.terms.some(term => {
     const normalizedTerm = normalizeText(term);
     return normalizedTerm.length >= 5 && normalizedText.includes(normalizedTerm);
@@ -230,24 +248,6 @@ export function matchesRequestedQuestionConcept(
   if (concept.id === 'grandparent_caregiver_relief') return /\bgrandparent\b/.test(normalizedText) && /\bcaregiver\b/.test(normalizedText) && /\brelief\b/.test(normalizedText);
   if (concept.id === 'working_mother_child_relief') return /\b(?:wmcr|working mother(?:s)? child relief)\b/.test(normalizedText);
   if (concept.id === 'qualifying_child_relief') return /\b(?:qcr|qualifying child relief)\b/.test(normalizedText);
-  const normalizedLabel = normalizeText(concept.label);
-  if (/\bentertain(?:s|ed|ing|ment|ments)?\b/.test(normalizedLabel)) {
-    if (!/\bentertain(?:s|ed|ing|ment|ments)?\b/.test(normalizedText)) return false;
-    const isGstEntertainment = /\b(?:gst|input tax|input gst)\b/.test(normalizedLabel) ||
-      concept.topicIds.some(id => id.startsWith('iras-gst')) ||
-      scope?.domainId === 'IRAS_GST';
-    const isCitEntertainment = !isGstEntertainment &&
-      (/\b(?:deduct\w*|corporate|income tax|tax|expense\w*)\b/.test(normalizedLabel) ||
-        concept.topicIds.some(id => id.startsWith('iras-cit-') || id.startsWith('cit_')) ||
-        scope?.domainId === 'IRAS_CORPORATE_TAX');
-    if (isGstEntertainment) {
-      return /\b(?:input\s+tax|input\s+gst|gst)\b/.test(normalizedText);
-    }
-    if (isCitEntertainment) {
-      return /\bdeduct\w*\b/.test(normalizedText) ||
-        (/\bexpense\w*\b/.test(normalizedText) && !/\b(?:input\s+tax|input\s+gst)\b/.test(normalizedText));
-    }
-  }
   const tokens = [...new Set(words(concept.label).filter(word => word.length >= 3 && !GENERIC_TOPIC_WORDS.has(word)))];
   if (tokens.length < 2) return false;
   const variants = (token: string) => token === 'cap' ? ['cap', 'capped', 'limit', 'ceiling']
@@ -815,6 +815,22 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
 
   const derivedConcepts = requestedConcepts.length > 0 ? requestedConcepts : targetTopics.flatMap(scopedConcepts);
   const requestedTopicIds = new Set(targetTopics.map(topic => topic.id));
+  const entertainmentTopic = getCoverageTopicById('iras-gst-entertainment');
+  const entertainmentUrl = entertainmentTopic?.canonicalSourceUrl;
+  const scopedEntertainmentTopics = ['iras-gst-entertainment', 'iras-gst-input-tax'];
+  if (input.scopedSubject && entertainmentUrl && scopedEntertainmentTopics.every(id => requestedTopicIds.has(id))) {
+    for (const record of eligibleById.values()) {
+      const acceptedTopics = acceptedTopicIdsByRecord.get(record.id);
+      if (acceptedTopics?.has('iras-gst-entertainment') && record.provenance === 'LIVE_EXTERNAL' &&
+          record.officialSourceUrl === entertainmentUrl && record.canonicalSourceUrl === entertainmentUrl &&
+          supportGeneralIrasRuleConcept({
+            sourceText: record.sourceText, domainId: 'IRAS_GST', topicIds: scopedEntertainmentTopics,
+            subject: input.scopedSubject, population: input.scopedPopulation
+          }) === true) {
+        acceptedTopics.add('iras-gst-input-tax');
+      }
+    }
+  }
   const explicitlyScopedMappedTopicIds = new Set(targetTopics
     .filter(topic => topic.id.startsWith('iras-authority-query-'))
     .flatMap(topic => scopedMappedTopicIds(topic))
@@ -829,7 +845,8 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
       const inExplicitScope = !explicitlyRequestedTopicIds || explicitlyRequestedTopicIds.has(topic.id) ||
         topic.id.startsWith('iras-authority-query-') &&
           scopedMappedTopicIds(topic).some(topicId => explicitlyRequestedTopicIds.has(topicId));
-      return inExplicitScope && metadataAssociatesRecord(record, topic);
+      return inExplicitScope && (metadataAssociatesRecord(record, topic) ||
+        acceptedTopicIdsByRecord.get(record.id)?.has(topic.id) === true);
     });
   };
   const requestedConceptSupportForRecord = (
@@ -844,13 +861,22 @@ export function evaluateEvidenceQuality(input: EvidenceQualityInput): EvidenceQu
       sourceText,
       query: input.query,
       domainId: topic.domainId,
-      topicIds: [...new Set([topic.id, ...scopedMappedTopicIds(topic), ...inScopeConceptTopicIds])],
+      topicIds: [...new Set([topic.id, ...scopedMappedTopicIds(topic), ...inScopeConceptTopicIds,
+        ...(topic.id === 'iras-gst-input-tax' && acceptedTopicIdsByRecord.get(record.id)?.has('iras-gst-entertainment')
+          ? ['iras-gst-entertainment'] : [])])],
       subject: input.scopedSubject?.trim() || concept.label,
       population: input.scopedPopulation,
       concepts: [concept]
     }));
     if (scopedResults.includes(true)) return true;
     if (scopedResults.includes(false)) return false;
+    const corporateTopic = associatedTopics.find(topic => topic.domainId === 'IRAS_CORPORATE_TAX');
+    if (corporateTopic) return matchesRequestedQuestionConcept(sourceText, concept, {
+      domainId: corporateTopic.domainId,
+      topicIds: [corporateTopic.id, ...scopedMappedTopicIds(corporateTopic)],
+      subject: input.scopedSubject?.trim() || concept.label,
+      population: input.scopedPopulation
+    });
     return matchesRequestedQuestionConcept(sourceText, concept);
   };
   const locallyCoveredConceptIds = new Set(derivedConcepts.filter(concept =>

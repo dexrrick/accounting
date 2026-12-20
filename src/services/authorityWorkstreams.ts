@@ -30,7 +30,7 @@ import {
   identifyAcraAnnualReturnCompanyFacts,
   isAcraAnnualReturnApplicationQuestion
 } from './acraAnnualReturnApplication';
-import { getCoverageTopicsByIds, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
+import { getCoverageTopicById, getCoverageTopicsByIds, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
 import { completeVisibleEvidenceListSpan, splitEvidenceTextBlocks } from '../utils/evidenceTextBoundaries';
 import { defaultSourceVersioningManager, type SourceVersioningManager } from '../standards/sourceVersioning';
 import { verifySharedDocumentAdmission } from '../standards/sharedDocumentAdmission';
@@ -43,7 +43,7 @@ import {
   matchesReviewedLocalRegistryRecord,
   matchesRequestedQuestionConcept
 } from '../retrieval/evidenceQualityGate';
-import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
+import { getGstMotorCarInputTaxExceptionKinds, selectIrasGstEntertainmentQuote, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
 import { supportBoundedStatutoryAdvisory } from '../retrieval/statutoryAdvisorySupport';
 import { supportMasCmsDefinition, supportMasCmsRule } from '../retrieval/masCmsRuleSupport';
 import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDuty } from '../retrieval/cpfMasPracticalRules';
@@ -2093,6 +2093,28 @@ function recordMatchesGovernorAndDomain(record: AuthoritativeSourceRecord, autho
   return record.authority === authority;
 }
 
+function isIrasGstEntertainmentRecord(record: AuthoritativeSourceRecord): boolean {
+  const topic = getCoverageTopicById('iras-gst-entertainment');
+  return Boolean(topic?.canonicalSourceUrl && record.provenance === 'LIVE_EXTERNAL' &&
+    recordMatchesGovernorAndDomain(record, 'IRAS', topic) && record.sourceAuthority === 'IRAS' &&
+    record.officialSourceUrl === topic.canonicalSourceUrl && record.canonicalSourceUrl === topic.canonicalSourceUrl &&
+    topicBoundToRecord(record, topic));
+}
+
+function supportsIrasGstEntertainmentTopic(
+  claim: VerifiedEvidenceClaim,
+  record: AuthoritativeSourceRecord,
+  topic: SingaporeCoverageTopic,
+  issue: ReconciledSemanticQuestionIssue
+): boolean {
+  // The scoped entertainment rule covers input-tax eligibility for this
+  // expense. It cannot establish the general input-tax rule for other purchases.
+  return (topic.id === 'iras-gst-entertainment' || topic.id === 'iras-gst-input-tax') &&
+    issue.mappedTopicIds.includes('iras-gst-entertainment') &&
+    claim.supportKind === 'EXACT_SOURCE_QUOTE' && isIrasGstEntertainmentRecord(record) &&
+    generalIrasRuleConceptSupport(claim.quote, issue, [topic]) === true;
+}
+
 /** Lets only the bounded MOM Part IV issue count a canonical quote for its legacy alias topic. */
 function supportsMomPartIvCanonicalAliasClaim(
   record: AuthoritativeSourceRecord,
@@ -2478,13 +2500,19 @@ function practicalCoverageRuleClaimsForRecords(
       const regularSalaryQuote = regularSalaryIssueOwned
         ? selectMomSalaryPaymentRuleQuote(scope.originalQuery, record.sourceText)
         : undefined;
+      const entertainmentQuote = topic.id === 'iras-gst-entertainment' &&
+        isIrasGstEntertainmentRecord(record) &&
+        generalIrasRuleConceptSupport(record.sourceText, scope.issue, [topic]) === true
+        ? selectIrasGstEntertainmentQuote(record.sourceText)
+        : undefined;
       const whtRule = scopedIrasWhtRule(topic, scope.issue, scope.originalQuery, record.sourceText, request.officialUrl);
       const quotes = [
         ...(whtRule ? selectIrasMasKnowledgeQuotes(whtRule) : []),
         ...selectPracticalExpansionQuotes(request),
         ...selectIrasCpfCoverageQuotes(request),
         ...selectMomAcraMasCoverageQuotes(request),
-        ...(regularSalaryQuote ? [regularSalaryQuote] : [])
+        ...(regularSalaryQuote ? [regularSalaryQuote] : []),
+        ...(entertainmentQuote ? [entertainmentQuote] : [])
       ];
       for (const quote of new Set(quotes)) claims.push({
         claim: { kind: 'RULE', text: quote, quote, recordId: record.id },
@@ -2610,6 +2638,7 @@ function issueClaimCoverage(
   for (const topic of topics) {
     const topicClaim = claims.some(claim => {
       const record = recordById.get(claim.recordId);
+      if (record && supportsIrasGstEntertainmentTopic(claim, record, topic, issue)) return true;
       const issueTopicBound = Boolean(record && issueTopicBoundToRecord(record, topic, originalQuery, issue.subject));
       if (record && issueTopicBound && claim.supportKind === 'EXACT_SOURCE_QUOTE') {
         const rule = scopedIrasWhtRule(topic, issue, originalQuery, record.sourceText, record.officialSourceUrl);
@@ -2685,7 +2714,10 @@ function issueClaimCoverage(
       const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, topics, [concept], originalQuery);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
-        ? matchesRequestedQuestionConcept(claim.quote, concept)
+        ? matchesRequestedQuestionConcept(claim.quote, concept, {
+          domainId: issue.population === 'COMPANY' ? 'IRAS_CORPORATE_TAX' : 'IRAS_INDIVIDUAL_TAX',
+          topicIds: issue.mappedTopicIds, subject: issue.subject, population: issue.population
+        })
         : [concept.label, ...concept.terms].some(term => textSupportsPhrase(claim.quote, term)) && textSupportsPhrase(claim.quote, issue.subject);
     });
     const companyTaxResidencyConcept = isGeneralCompanyTaxResidencyConcept(concept);
@@ -3114,6 +3146,7 @@ async function evaluateIssue(
   const verifiedClaims = cpfRateScheduleUnverified ? [] : acceptedClaims.filter(claim => {
     const record = admitted.find(item => item.id === claim.recordId);
     if (!record) return false;
+    if (evidenceTopics.some(topic => supportsIrasGstEntertainmentTopic(claim, record, topic, issue))) return true;
     if (whtIssue) {
       if (hasUnqualifiedCorporateWhtRate(claim.quote) &&
           !isIrasWhtCompanyRatePassage(claim.quote, record.officialSourceUrl)) return false;
@@ -3202,7 +3235,10 @@ async function evaluateIssue(
       const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, evidenceTopics, [concept], query);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
-        ? matchesRequestedQuestionConcept(claim.quote, concept)
+        ? matchesRequestedQuestionConcept(claim.quote, concept, {
+          domainId: issue.population === 'COMPANY' ? 'IRAS_CORPORATE_TAX' : 'IRAS_INDIVIDUAL_TAX',
+          topicIds: issue.mappedTopicIds, subject: issue.subject, population: issue.population
+        })
         : [concept.label, ...concept.terms].some(term => textSupportsPhrase(claim.quote, term)) && textSupportsPhrase(claim.quote, issue.subject);
     });
     return supportsTopic || supportsConcept;

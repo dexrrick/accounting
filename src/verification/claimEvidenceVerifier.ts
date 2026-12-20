@@ -13,6 +13,7 @@ import { selectMomAcraMasCoverageQuotes, supportMomAcraMasCoverageRule } from '.
 import { selectPracticalExpansionQuotes, supportPracticalExpansionRule } from '../retrieval/practicalStatutoryExpansion';
 import { STATUTORY_KNOWLEDGE_POINTERS_20261027B, sourceProvesKnowledgeDate } from '../retrieval/statutoryKnowledge20261027b';
 import { selectMomSalaryPaymentRuleQuote, supportMomSalaryPaymentIssue } from '../retrieval/momSalaryPaymentRule';
+import { selectIrasGstEntertainmentQuote } from '../retrieval/irasRuleConceptSupport';
 
 import {
   completeVisibleEvidenceListSpan,
@@ -838,6 +839,15 @@ function quoteIsWholeSourceSpan(
   const sourceText = record.sourceText;
   const paragraphs = splitEvidenceTextBlocks(sourceText);
   const normalizedQuote = normalizeEvidenceText(quote);
+  const entertainmentTopic = 'iras-gst-entertainment';
+  const entertainmentUrl = getCoverageTopicById(entertainmentTopic)?.canonicalSourceUrl;
+  if (completeListScope?.authority === 'IRAS' && completeListScope.domain === 'IRAS_GST' &&
+      record.provenance === 'LIVE_EXTERNAL' && record.authority === 'IRAS' && record.sourceAuthority === 'IRAS' &&
+      record.domain === 'IRAS_GST' && entertainmentUrl && record.officialSourceUrl === entertainmentUrl &&
+      record.canonicalSourceUrl === entertainmentUrl && recordBoundToCoverageTopic(record, entertainmentTopic)) {
+    const completeQuote = selectIrasGstEntertainmentQuote(sourceText);
+    if (completeQuote && quote === completeQuote) return 'MATCH';
+  }
   const eciDeadlineDutyAnchor = /\b(?:file|furnish)\s+eci\s+within\s+(?:3|three)\s+months?\b/i.test(quote);
   if (isIrasEciFilingDeadlineRecord(record) && hasIrasEciColonEndedIntro(sourceText) &&
       (eciDeadlineDutyAnchor || isIrasEciDeadlineListComponentQuote(sourceText, quote))) {

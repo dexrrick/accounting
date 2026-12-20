@@ -688,6 +688,14 @@ async function processAccountingQueryWithinDeadline(
   if (conversationBoundaryMessageId) response.conversationBoundaryMessageId = conversationBoundaryMessageId;
   // Reuse the governed result and its evidence; never restart a failed provider
   // request or let synthesis produce accounting state or image-derived facts.
+  if (deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138' &&
+      authorityWorkstreams && !hasConfiguredProvider(providerOrApiKey)) {
+    return buildGroundedSynthesisFailureResponse(
+      authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext,
+      'OTHER', deterministicScenario, currentScenario, synthesisHistory.filter(m => m.sender === 'user').map(m => m.text),
+      outputPreference
+    );
+  }
   if (response.displayFullAnswer || response.advisoryFailureStatus || response.providerStatus === 'FAILED' ||
       findCurrentUserTurn(chatHistory, userInput)?.images?.length || isJournalDisplayRequest(userInput)) return response;
   if (response.calculation && isStandaloneOutputGstCalculationRequest(userInput)) return response;
@@ -966,6 +974,9 @@ function buildGroundedSynthesisFailureResponse(
   } else {
     messageText = '### Statutory evidence unresolved\n\nThe available evidence did not support a verified answer to the statutory question.' +
       (balancedJournalAvailable ? '\n\nThe deterministic journal remains available in the Double Entry Journal tab.' : '');
+  }
+  if (sanitizedScenario.accountingTreatmentSummary) {
+    messageText = `### Accounting treatment\n\n${sanitizedScenario.accountingTreatmentSummary}\n\n${messageText}`;
   }
   const hasValidatedEngineJournal = Boolean(
     balancedJournalAvailable ||
@@ -2542,10 +2553,6 @@ async function processAccountingQueryCore(
   }
   if (!suppressJournalForStatutoryOptOut) onDeterministicScenario?.(deterministicScenario);
   profiler.recordStage('deterministic_engine', Date.now() - tDet0);
-  if (deterministicScenario.scenarioType === 'CAPITALISATION_SFRS138' &&
-      reconciledQuestionUnderstanding.issuePlan.source === 'TAXONOMY_FALLBACK') {
-    authorityEvidencePresentation = undefined;
-  }
 
   const deterministicJournal = semanticAccountingJournalRequest &&
     isFullyCoveredAccountingJournalPlan(reconciledQuestionUnderstanding.issuePlan)
