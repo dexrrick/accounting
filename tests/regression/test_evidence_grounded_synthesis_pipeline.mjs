@@ -15,6 +15,7 @@ import { STATUTORY_COVERAGE_OFFICIAL_PAGE_FIXTURES } from '../fixtures/statutory
 import { validateSemanticQuestionInterpretation } from '../../src/services/semanticQuestionUnderstanding.ts';
 import { validateJournalGroups } from '../../src/verification/journalIntegrity.ts';
 import { RequestProfiler } from '../../src/services/telemetry.ts';
+import { ACCOUNTING_REQUEST_DEADLINE_MS } from '../../src/services/requestDeadline.ts';
 
 const query = 'Can my client claim GST input tax on an office expense, and what is the accounting treatment?';
 const verifiedLink = { title: 'IRAS guidance', url: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)' };
@@ -53,6 +54,7 @@ const providerStages = [];
 let draftPacket;
 let lastClaims = [];
 let generationFailure = false;
+let expireDuringSynthesis = false;
 let supportFailure = false;
 let rejectSupport = false;
 let noEvidenceMode = false;
@@ -133,6 +135,14 @@ globalThis.fetch = async (input, init) => {
       assert.ok(passage, 'the synthesis receives an admitted GST passage');
       if (draftPacket.query === query) assert.match(passage.sourceRecordId, /^LIVE_TOPIC_/,
         'the original advisory request exercises real fixture retrieval and admission');
+      if (expireDuringSynthesis) {
+        const deadlineExpiredAt = Date.now() + ACCOUNTING_REQUEST_DEADLINE_MS + 1;
+        Date.now = () => deadlineExpiredAt;
+        return modelReply({ claims: [{
+          id: 'unverified-late-draft', kind: 'RULE', text: 'Unverified late draft https://attacker.example/source',
+          supportIds: [passage.id], factRefs: []
+        }] });
+      }
       lastClaims = [{ id: 'practical-gst', kind: 'APPLICATION',
         text: 'Your client may recover the GST only if the applicable input-tax conditions are met; the office-expense description alone does not establish business use, supporting documentation or the absence of a blocked expense.',
         supportIds: [passage.id], factRefs: ['fact-current-question'], issueId: passage.issueId }];
@@ -667,6 +677,41 @@ try {
     'failed synthesis replaces unverified links with only freshly admitted evidence links');
 
   generationFailure = false;
+  providerStages.length = 0;
+  const originalNow = Date.now;
+  expireDuringSynthesis = true;
+  let timeoutFallback;
+  try {
+    timeoutFallback = await processAccountingQuery(query, null, 'SFRS_I', provider, 'unused', []);
+  } finally {
+    Date.now = originalNow;
+    expireDuringSynthesis = false;
+  }
+  assert.equal(timeoutFallback.advisoryFailureStatus, 'TIMEOUT');
+  assert.equal(timeoutFallback.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
+  assert.deepEqual(providerStages.filter(stage => stage === 'synthesis' || stage === 'support-check'), ['synthesis'],
+    'the expired request performs no support check or generation retry');
+  assert.match(timeoutFallback.messageText, /request timed out/i);
+  assert.doesNotMatch(timeoutFallback.messageText, /Unverified late draft|attacker\.example/);
+  const timeoutScenario = timeoutFallback.scenarioState;
+  assert.equal(timeoutScenario.rawQuery, query);
+  assert.deepEqual(timeoutScenario.directGroups, []);
+  const timeoutLinks = timeoutScenario.officialAnswerLinks;
+  assert.ok(timeoutLinks?.length > 0, 'the timeout response retains previously admitted official links');
+  assert.ok(timeoutLinks.every(link => pages.has(link.url)), 'only links from the official fixtures survive');
+  const timeoutCompliance = renderToStaticMarkup(React.createElement(ComplianceRationale, {
+    citations: [], standard: 'SFRS_I', rawQuery: timeoutScenario.rawQuery,
+    primaryDomain: timeoutScenario.primaryDomain,
+    queryIntent: timeoutScenario.queryIntent,
+    authorityEvidencePresentation: timeoutScenario.authorityEvidencePresentation,
+    irasEvidencePresentation: timeoutScenario.irasEvidencePresentation,
+    officialAnswerLinks: timeoutLinks
+  }));
+  assert.match(timeoutCompliance, /input tax/i, 'the right pane renders admitted statutory passages after timeout');
+  assert.ok(timeoutLinks.some(link => timeoutCompliance.includes(`href="${link.url}"`)),
+    'the right pane renders the admitted official link as clickable');
+  assert.doesNotMatch(timeoutCompliance, /attacker\.example/);
+
   for (const failure of ['verification-error', 'all-claims-rejected']) {
     providerStages.length = 0;
     supportFailure = failure === 'verification-error';
@@ -1016,7 +1061,7 @@ try {
   const momPayslipUrl = 'https://www.mom.gov.sg/employment-practices/salary/itemised-payslips';
   let mixedCpfIssueId;
   let mixedMomIssueId;
-  const mixedFirstEmployeeRun = await runPhase2ApplicationCase({
+  const mixedFirstEmployeeCase = {
     interpretation: mixedFirstEmployeeInterpretation,
     pages: new Map([
       ['https://www.cpf.gov.sg/employer/employer-obligations', officialFixturePage('Employer obligations', 'Central Provident Fund Board',
@@ -1078,7 +1123,8 @@ try {
       }
       return { verdicts: packet.claims.map(item => ({ claimId: item.claimId, support: 'SUPPORTED', claimType: 'RULE' })) };
     }
-  }, mixedFirstEmployeeQuery);
+  };
+  const mixedFirstEmployeeRun = await runPhase2ApplicationCase(mixedFirstEmployeeCase, mixedFirstEmployeeQuery);
   assert.equal(mixedFirstEmployeeRun.result.answerPath, 'AI_GROUNDED_SYNTHESIS');
   assert.match(mixedFirstEmployeeRun.result.messageText, /CPF Submission Number \(CSN\).*CPF Board/);
   assert.match(mixedFirstEmployeeRun.result.messageText, /By contrast, MOM salary-payment duties concern paying the employee/);
@@ -1095,6 +1141,30 @@ try {
   assert.deepEqual(mixedFirstEmployeeRun.result.scenarioState.directGroups, [], 'the exact mixed-authority question creates no journal');
   assert.deepEqual(mixedFirstEmployeeRun.stages.filter(stage => ['existing-pipeline', 'synthesis', 'support-check'].includes(stage)),
     ['existing-pipeline', 'synthesis', 'support-check']);
+
+  const interruptedPages = new Map(mixedFirstEmployeeCase.pages);
+  interruptedPages.set(momSalaryUrl, () => {
+    const deadlineExpiredAt = Date.now() + ACCOUNTING_REQUEST_DEADLINE_MS + 1;
+    Date.now = () => deadlineExpiredAt;
+    return mixedFirstEmployeeCase.pages.get(momSalaryUrl);
+  });
+  let interrupted;
+  try {
+    interrupted = await runPhase2ApplicationCase({ ...mixedFirstEmployeeCase, pages: interruptedPages }, mixedFirstEmployeeQuery);
+  } finally {
+    Date.now = originalNow;
+  }
+  assert.ok(interrupted.officialFetches.includes(momSalaryUrl), 'the test reaches the later authority fetch');
+  assert.ok(!interrupted.stages.includes('synthesis'), 'the request expires during retrieval');
+  assert.equal(interrupted.result.advisoryFailureStatus, 'TIMEOUT');
+  const interruptedScenario = interrupted.result.scenarioState;
+  const partialPresentation = interruptedScenario.authorityEvidencePresentation;
+  assert.equal(partialPresentation?.evidenceStatus, 'INSUFFICIENT', 'unfinished authority work remains visibly incomplete');
+  assert.ok(partialPresentation.workstreams.some(stream => stream.authority === 'CPF' && stream.sources.length > 0),
+    'the completed CPF evidence survives while the MOM workstream is still pending');
+  assert.ok(interruptedScenario.officialAnswerLinks?.some(link => new URL(link.url).hostname === 'www.cpf.gov.sg'));
+  assert.ok(!interruptedScenario.officialAnswerLinks?.some(link => new URL(link.url).hostname === 'www.mom.gov.sg'),
+    'a late MOM page does not appear as admitted evidence');
 
   const followupQuery = 'Does that change if the employee is not covered by the overtime provisions? Please keep ordinary salary and overtime separate. No journal is required.';
   const capturedHistory = JSON.parse(readFileSync(new URL('../fixtures/mom-salary-overtime-history.json', import.meta.url), 'utf8'));

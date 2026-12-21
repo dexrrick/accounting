@@ -1211,7 +1211,7 @@ async function parseAccountingQueryCore(
       transactionTitle: 'Capitalisation Assessment: SFRS(I) 1-38 Recognition vs Singapore Tax Treatment',
       functionalCurrency,
       transactionCurrency: functionalCurrency,
-      accountingTreatmentSummary: 'Under SFRS(I) 1-38 §54, all research phase expenditure must be recognized as an expense in P&L when incurred. Capitalisation is permitted ONLY for development phase expenditure when the entity demonstrates all 6 cumulative criteria under §57: (1) Technical feasibility, (2) Intention to complete, (3) Ability to use or sell, (4) Probable future economic benefits, (5) Technical and financial resources, and (6) Reliable measurement of expenditure. Capitalisation begins only on the date all 6 criteria are established; prior costs expensed cannot be retrospectively reinstated. Routine repairs and maintenance of tangible assets must be expensed under SFRS(I) 1-16 §7.',
+      accountingTreatmentSummary: 'Under SFRS(I) 1-38 §54, all research phase expenditure must be recognized as an expense in P&L when incurred. Capitalisation is permitted ONLY for development phase expenditure when the entity demonstrates all 6 cumulative criteria under §57: (1) Technical feasibility, (2) Intention to complete, (3) Ability to use or sell, (4) Probable future economic benefits, (5) Technical and financial resources, and (6) Reliable measurement of expenditure. Capitalisation begins only on the date all 6 criteria are established; prior costs expensed cannot be retrospectively reinstated.',
       singaporeTaxTreatmentSummary: 'Accounting treatment does not dictate tax treatment. Under Section 14(1) of the Income Tax Act 1947, capitalised expenditure is disallowed as a direct P&L deduction under Section 15(1) and must be added back in Form C-S. However, qualifying staff costs for R&D and software development qualify for the enhanced 400% tax deduction under Section 14C (Enterprise Innovation Scheme) up to the statutory cap of SGD 400,000 per YA.',
       regulatoryMandatesSummary: 'Section 201 of the Companies Act 1967 legally mandates that financial statements laid before AGM must comply with Accounting Standards Council standards.',
       effectiveDateOrTiming: 'SFRS(I) 1-38 active; Enterprise Innovation Scheme (EIS) 400% tax deduction active for YAs 2024–2028.',
@@ -2447,7 +2447,13 @@ async function parseAccountingQueryCore(
     };
   }
 
-  if (isStatutoryQuestion && !(
+  const isConcretePpePurchaseWithPctGst =
+    /\b(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+(?:company\s+|motor\s+)?car|company\s+car|s[-\s]?plate\s+(?:passenger\s+(?:company\s+)?car|company\s+car|car|vehicle)|private\s+car|sedan|saloon|suv)\b/i.test(query) &&
+    (/\b(?:purchas\w*|bought|acquir\w*)\b/i.test(query) || /\bpaid\b/i.test(query)) &&
+    (/\b\d+(?:\.\d+)?\s*%\s*(?:(?:non[-\s]?)?(?:recoverable|claimable)|irrecoverable|unrecoverable|blocked)?\s*(?:input\s+)?gst\b/i.test(query) ||
+      /\bgst\s*(?:at|of|rate)?\s*\d+(?:\.\d+)?\s*%/i.test(query));
+
+  if (isStatutoryQuestion && !isConcretePpePurchaseWithPctGst && !(
     /\b(equipment|computer server|server|computer|machinery|plant)\b/i.test(query) &&
     /\b(incurred|purchased|bought|acquired|purchase)\b/i.test(query)
   )) {
@@ -2782,7 +2788,7 @@ async function parseAccountingQueryCore(
   };
 
   const isPrivateMotorCarPurchase = (text: string): boolean => {
-    const isPrivateCar = /\b(?:private\s+(?:motor\s+)?car|passenger\s+(?:motor\s+)?car|motor\s+car|company\s+car|director(?:'s|’s)?\s+car|sedan|saloon|suv|mpv|coupe|hatchback|s[-\s]?plate\s+(?:car|vehicle))\b/i.test(text);
+    const isPrivateCar = /\b(?:private\s+(?:motor\s+)?car|passenger\s+(?:company\s+|motor\s+)?car|motor\s+car|company\s+car|director(?:'s|’s)?\s+car|sedan|saloon|suv|mpv|coupe|hatchback|s[-\s]?plate\s+(?:passenger\s+(?:company\s+)?car|company\s+car|car|vehicle))\b/i.test(text);
     const isCommercialGoodsVehicle = /\b(?:commercial\s+(?:delivery\s+)?(?:van|vehicle)|delivery\s+van|goods\s+vehicle|cargo\s+van|panel\s+van|lorr(?:y|ies)|truck|forklift|bus|prime\s+mover|tipper|pickup\s+truck)\b/i.test(text);
     return isPrivateCar && !isCommercialGoodsVehicle;
   };
@@ -2902,8 +2908,30 @@ async function parseAccountingQueryCore(
   const isPpeTradeIn = isFollowUpOnPpe || (hasPpeAssetKeyword && hasExplicitTradeInKeyword);
 
   if (isPpeTradeIn) {
+    if (hasForeignCurrencyMention(query)) {
+      return {
+        scenarioType: 'PPE_IAS16',
+        authorityStatus: 'CONDITIONAL',
+        queryIntent: 'TRANSACTION',
+        rawQuery: query,
+        transactionTitle: 'Machinery Acquisition with Trade-In',
+        functionalCurrency,
+        transactionCurrency: functionalCurrency,
+        directGroups: [],
+        isComplete: false,
+        missingFields: [{
+          fieldKey: 'tradeInCurrencyAmounts',
+          fieldName: 'SGD trade-in amounts',
+          prompt: 'This trade-in calculation requires SGD amounts. If your functional currency is SGD, provide the SGD acquisition, disposal and settlement amounts.',
+          whyNeeded: 'The trade-in calculation does not translate foreign-currency amounts.'
+        }]
+      };
+    }
     const canInheritPpe = Boolean(isFollowUpOnPpe && currentScenario?.isComplete);
     const missingFields: MissingFieldInfo[] = [];
+    const hasNonMonetaryAmountSuffix = (text: string, match: RegExpMatchArray): boolean =>
+      /^(?:[a-z\d]|[.,]\d|\s*(?:[-–—/]\s*\d|(?:shares?|units?|items?|pieces?|cents?)\b|%))/i
+        .test(text.slice((match.index ?? 0) + match[0].length));
 
     // 1. Transaction / Disposal Date
     const allDates = extractAllExplicitDates(query);
@@ -2946,9 +2974,9 @@ async function parseAccountingQueryCore(
       newCostRaw = extractParamNumber(currentScenario, 'New Machine Cost');
     }
     const newCostMatch =
-      query.match(/(?:purchas(?:es?|ed)|bought|acquir(?:es?|ed))\s+(?:a\s+|an\s+)?(?:new\s+)?(?:machinery|machine|equipment|asset)[^\n]*?(?:for|at|costing)\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
-      query.match(/(?:new\s+(?:machinery|machine|equipment|asset)\s*(?:purchase\s*)?(?:cost(?:ing)?|price)?|(?:purchase|acquisition)\s+price(?:\s+of\s+(?:the\s+)?new\s+(?:machinery|machine|equipment|asset))?)\s*(?:is|was|of|for|at|to|=|:|should\s+be)?\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i);
-    if (newCostMatch?.[1]) {
+      query.match(/(?:purchas(?:es?|ed)|bought|acquir(?:es?|ed))\s+(?:a\s+|an\s+)?(?:new\s+)?(?:machinery|machine|equipment|asset)\b(?:(?!\b(?:trade[-\s]?in|trades?\s+in|traded\s+in|paid|settled)\b)[^.!?;\n])*?\b(?:for|at|costing)\s*(?=(?:sgd|s\$|\$)|[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)(?:sgd|s\$|\$)?\s*([\d,]+(?:\.\d+)?)(?:\s*(thousand|million|k|m)\b)?/i) ||
+      query.match(/(?:new\s+(?:machinery|machine|equipment|asset)\s*(?:purchase\s*)?(?:cost(?:ing)?|price)?|(?:purchase|acquisition)\s+price(?:\s+of\s+(?:the\s+)?new\s+(?:machinery|machine|equipment|asset))?)\s*(?:is|was|of|for|at|to|=|:|should\s+be)?\s*(?=(?:sgd|s\$|\$)|[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)(?:sgd|s\$|\$)?\s*([\d,]+(?:\.\d+)?)(?:\s*(thousand|million|k|m)\b)?/i);
+    if (newCostMatch?.[1] && !hasNonMonetaryAmountSuffix(query, newCostMatch)) {
       const parsedVal = parseAmountToken(newCostMatch[1], newCostMatch[2]);
       if (Number.isFinite(parsedVal) && parsedVal > 0) newCostRaw = parsedVal;
     }
@@ -3105,10 +3133,10 @@ async function parseAccountingQueryCore(
       `\\b(?:no\\s+trade[-\\s]?in\\s+(?:value|allowance|credit)|trade[-\\s]?in\\s*(?:value|allowance)?\\s*(?:is|was|of|at|=|:)?\\s*(?:(?:sgd|s\\$|\\$)\\s*)?${ZERO_AMOUNT_TOKEN}\\b)`,
       'i'
     ).test(query);
-    const tradeInMatch = query.match(/trade[-\s]?in\s*(?:value|allowance|credit|consideration)?\s*(?:of|is|was|at|=|:)?\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i);
+    const tradeInMatch = query.match(/trade[-\s]?in\s*(?:value|allowance|credit|consideration)?\s*(?:(?:(?:the|an?|our)\s+)?(?:old|existing)\s+(?:machinery|machine|equipment|asset)\s+)?(?:for|of|is|was|at|=|:)?\s*(?=(?:sgd|s\$|\$)|[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)(?:sgd|s\$|\$)?\s*([\d,]+(?:\.\d+)?)(?:\s*(thousand|million|k|m)\b)?/i);
     if (zeroTradeIn) {
       agreedTradeInRaw = 0;
-    } else if (tradeInMatch?.[1]) {
+    } else if (tradeInMatch?.[1] && !hasNonMonetaryAmountSuffix(query, tradeInMatch)) {
       const parsedVal = parseAmountToken(tradeInMatch[1], tradeInMatch[2]);
       if (Number.isFinite(parsedVal) && parsedVal >= 0) agreedTradeInRaw = parsedVal;
     }
@@ -3284,11 +3312,11 @@ async function parseAccountingQueryCore(
       'i'
     ).test(ppeUpfrontScope);
     const cashMatch =
-      ppeUpfrontScope.match(/(?:cash\s*paid(?:\s+via\s+bank(?:\s+transfer)?)?|(?:pays?|paid)(?:\s+(?:immediately|upfront))?(?:\s+(?:in\s+cash|via\s+bank(?:\s+transfer)?|by\s+bank(?:\s+transfer)?))?|bank\s+transfer\s+of|down\s*payment\s+of)\s*(?:is|was|of|=|:)?\s*(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?(?!\s+for\s+(?:a\s+|an\s+|the\s+)?(?:new|old)\b)/i) ||
-      ppeUpfrontScope.match(/(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s*(?:cash\s*(?:paid|via\s+bank)?|(?:paid\s+)?(?:immediately|upfront|down\s*payment)|paid\s+(?:immediately\s+)?(?:via\s+bank|by\s+bank(?:\s+transfer)?|in\s+cash))/i);
+      ppeUpfrontScope.match(/(?:cash\s*paid(?:\s+via\s+bank(?:\s+transfer)?)?|(?:pays?|paid)(?:\s+(?:immediately|upfront))?(?:\s+(?:(?:in\s+)?cash|via\s+bank(?:\s+transfer)?|by\s+bank(?:\s+transfer)?))?|bank\s+transfer\s+of|down\s*payment\s+of)\s*(?:is|was|of|=|:)?\s*(?=(?:sgd|s\$|\$)|[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)(?:sgd|s\$|\$)?\s*([\d,]+(?:\.\d+)?)(?:\s*(thousand|million|k|m)\b)?(?!\s+for\s+(?:a\s+|an\s+|the\s+)?(?:new|old)\b)/i) ||
+      ppeUpfrontScope.match(/(?=(?:sgd|s\$|\$)|[\d,]+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)(?:sgd|s\$|\$)?\s*([\d,]+(?:\.\d+)?)(?:\s*(thousand|million|k|m)\b)?\s*(?:cash\s*(?:paid|via\s+bank)?|(?:paid\s+)?(?:immediately|upfront|down\s*payment)|paid\s+(?:immediately\s+)?(?:via\s+bank|by\s+bank(?:\s+transfer)?|(?:in\s+)?cash))/i);
     if (explicitZeroCash) {
       cashPaid = 0;
-    } else if (cashMatch?.[1]) {
+    } else if (cashMatch?.[1] && !hasNonMonetaryAmountSuffix(ppeUpfrontScope, cashMatch)) {
       const parsedVal = parseAmountToken(cashMatch[1], cashMatch[2]);
       if (Number.isFinite(parsedVal) && parsedVal >= 0) cashPaid = parsedVal;
     }
@@ -3797,7 +3825,7 @@ async function parseAccountingQueryCore(
   const hasGeneralPpeAcquisitionVerb =
     q.includes('purchas') || q.includes('bought') || q.includes('acquir') ||
     (/\bpaid\b/i.test(query) && hasExplicitPctGstCue);
-  const hasGeneralPpeNoun = /\b(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+car|private\s+car|sedan|saloon|suv)\b/i.test(query);
+  const hasGeneralPpeNoun = /\b(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+(?:company\s+|motor\s+)?car|company\s+car|s[-\s]?plate\s+(?:passenger\s+(?:company\s+)?car|company\s+car|car|vehicle)|private\s+car|sedan|saloon|suv)\b/i.test(query);
 
   const isAssetPurchaseWithDiscount =
     isFollowUpOnDiscount ||
@@ -3846,7 +3874,7 @@ async function parseAccountingQueryCore(
       query.match(/(?:purchas\w*|bought|acquir\w*)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?\s+(?:of|worth\s+of)\s+(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus)\b/i) ||
       query.match(/(?:purchas\w*|bought|acquir\w*)[^.\n]*?\b(?:for|at)\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?/i) ||
       (!canInheritDiscount
-        ? query.match(/\bpaid\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?(?:\s*(?:\+|plus|before|incl\.?|excl\.?|exclusive|inclusive)[^.\n]*?\bgst\b)[^.\n]*?\bfor\s+(?:a|an|the)?\s*(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+car|private\s+car|sedan|saloon|suv)\b/i)
+        ? query.match(/\bpaid\s+(?:sgd|s\$|\$)\s*([\d,]+(?:\.\d+)?)(?:\s*(k|m|thousand|million))?(?:\s*(?:\+|plus|before|incl\.?|excl\.?|exclusive|inclusive)[^.\n]*?\bgst\b)[^.\n]*?\bfor\s+(?:a|an|the)?\s*(?:office\s+equipment|equipment|furniture|fittings|fixtures|machinery|machine|plant|computer|laptop|server|printer|motor\s+vehicle|vehicle|commercial\s+(?:delivery\s+)?van|delivery\s+van|van|truck|lorr(?:y|ies)|forklift|bus|motor\s+car|passenger\s+(?:company\s+|motor\s+)?car|company\s+car|s[-\s]?plate\s+(?:passenger\s+(?:company\s+)?car|company\s+car|car|vehicle)|private\s+car|sedan|saloon|suv)\b/i)
         : null);
     if (listPriceMatch?.[1]) {
       const parsedVal = parseAmountToken(listPriceMatch[1], listPriceMatch[2]);

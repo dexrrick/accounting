@@ -210,6 +210,13 @@ export const App: React.FC = () => {
         const responseHasCurrentJournal = Boolean(committedResponseScenario);
         const responseHasCurrentFacts = Boolean(response.advisoryFailureStatus && response.providerStatus !== 'FAILED' &&
           isCurrentResponseScenario && (responseScenario.missingFields?.length || responseScenario.missingFacts?.length));
+        const responseHasCurrentStatutoryEvidence = Boolean(
+          (response.advisoryFailureStatus || response.providerStatus === 'FAILED') &&
+          isCurrentResponseScenario &&
+          (hasCurrentAuthorityEvidencePresentation(responseScenario.authorityEvidencePresentation, responseScenario.rawQuery) ||
+            hasCurrentIrasEvidencePresentation(responseScenario.irasEvidencePresentation, responseScenario.rawQuery, responseScenario.primaryDomain, responseScenario.queryIntent) ||
+            (responseScenario.statutoryAdvisory && responseScenario.statutoryAdvisory.length > 0))
+        );
         const failureScenarioBase = responseHasCurrentJournal && engineJournalScenario
           ? { ...(isCurrentResponseScenario ? responseScenario : engineJournalScenario),
               directGroups: engineJournalScenario.directGroups,
@@ -218,7 +225,11 @@ export const App: React.FC = () => {
               isHypothetical: false }
           : hasValidatedConditionalJournal
             ? responseScenario
-            : responseHasCurrentFacts ? responseScenario : null;
+            : responseHasCurrentFacts
+              ? responseScenario
+              : responseHasCurrentStatutoryEvidence
+                ? { ...responseScenario, directGroups: [], committedDirectGroups: undefined, projectedGroups: undefined }
+                : null;
         const failureScenario = failureScenarioBase
           ? {
             ...failureScenarioBase,
@@ -233,13 +244,14 @@ export const App: React.FC = () => {
           setScenario(null);
           if (committedJournalScenario) setActiveTab('entries');
         }
-        if ((responseHasCurrentJournal || hasValidatedConditionalJournal || responseHasCurrentFacts) && failureScenario) {
+        if ((responseHasCurrentJournal || hasValidatedConditionalJournal || responseHasCurrentFacts || responseHasCurrentStatutoryEvidence) && failureScenario) {
           setScenario(failureScenario);
           if (responseHasCurrentJournal && committedResponseScenario) {
             setCommittedJournalScenario(committedResponseScenario);
             setCurrentJournalQuery(engineJournalScenario?.rawQuery || null);
           }
           if (responseHasCurrentJournal || hasValidatedConditionalJournal) setActiveTab('entries');
+          else if (responseHasCurrentStatutoryEvidence) setActiveTab('compliance');
         }
         setMessages((prev) => [...prev, {
           id: `asst-${Date.now()}`, sender: 'assistant', timestamp: getSingaporeTimestamp(),
@@ -292,6 +304,8 @@ export const App: React.FC = () => {
         answerState.queryIntent === 'STATUTORY_ADVISORY' ||
         (!answerState.directGroups?.some((g) => g.lines.length > 0) &&
           ((answerState.statutoryAdvisory && answerState.statutoryAdvisory.length > 0) ||
+            hasCurrentAuthorityEvidencePresentation(answerState.authorityEvidencePresentation, answerState.rawQuery) ||
+            hasCurrentIrasEvidencePresentation(answerState.irasEvidencePresentation, answerState.rawQuery, answerState.primaryDomain, answerState.queryIntent) ||
             answerState.accountingTreatmentSummary || answerState.singaporeTaxTreatmentSummary || answerState.regulatoryMandatesSummary))
       ) setActiveTab('compliance');
       else if (answerState.directGroups?.some((g) => g.lines.length > 0)) setActiveTab('entries');
@@ -447,6 +461,7 @@ export const App: React.FC = () => {
   ) ? scenario.authorityEvidencePresentation : undefined;
   const hasScenarioPanel = Boolean(scenario && (
     (scenario.statutoryAdvisory && scenario.statutoryAdvisory.length > 0) ||
+    (scenario.officialAnswerLinks && scenario.officialAnswerLinks.length > 0) ||
     currentAuthorityPresentation ||
     hasCurrentIrasEvidencePresentation(scenario.irasEvidencePresentation, scenario.rawQuery, scenario.primaryDomain, scenario.queryIntent) ||
     scenario.accountingTreatmentSummary ||

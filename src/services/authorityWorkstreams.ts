@@ -30,7 +30,7 @@ import {
   identifyAcraAnnualReturnCompanyFacts,
   isAcraAnnualReturnApplicationQuestion
 } from './acraAnnualReturnApplication';
-import { getCoverageTopicsByIds, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
+import { getCoverageTopicById, getCoverageTopicsByIds, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
 import { completeVisibleEvidenceListSpan, splitEvidenceTextBlocks } from '../utils/evidenceTextBoundaries';
 import { defaultSourceVersioningManager, type SourceVersioningManager } from '../standards/sourceVersioning';
 import { verifySharedDocumentAdmission } from '../standards/sharedDocumentAdmission';
@@ -43,7 +43,7 @@ import {
   matchesReviewedLocalRegistryRecord,
   matchesRequestedQuestionConcept
 } from '../retrieval/evidenceQualityGate';
-import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
+import { getGstMotorCarInputTaxExceptionKinds, selectIrasGstEntertainmentQuote, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
 import { supportBoundedStatutoryAdvisory } from '../retrieval/statutoryAdvisorySupport';
 import { supportMasCmsDefinition, supportMasCmsRule } from '../retrieval/masCmsRuleSupport';
 import { isCpfMasPracticalRuleComponentQuote, supportsMasFundManagementLicenceDuty } from '../retrieval/cpfMasPracticalRules';
@@ -150,6 +150,8 @@ export interface AuthorityWorkstreamOptions {
   localOnly?: boolean;
   referenceDate?: string;
   signal?: AbortSignal;
+  /** Preserve already verified issues if the request ends during retrieval. */
+  onPartialResult?: (result: AuthorityWorkstreamsResult) => void;
 }
 
 interface PlannedIssue {
@@ -495,6 +497,33 @@ function soleMappedCompanyIncomeTaxIssue(
     canonicalDomainForIssue(issue, 'IRAS', topics) === 'IRAS_CORPORATE_TAX';
 }
 
+function isGstOnlyConcept(concept: RequestedQuestionConcept): boolean {
+  const text = normalizeEvidenceText([concept.label, ...concept.terms].join(' '));
+  const hasGstTerm = /\b(?:gst|input tax|input gst|output tax|goods and services tax|taxable suppl(?:y|ies))\b/.test(text);
+  const hasIncomeTaxTerm = /\b(?:corporate(?: income)? tax|income tax|deduct\w*|section 14|sec 14|s14)\b/.test(text);
+  return hasGstTerm && !hasIncomeTaxTerm;
+}
+
+function isIncomeTaxDeductibilityOnlyConcept(concept: RequestedQuestionConcept): boolean {
+  const text = normalizeEvidenceText([concept.label, ...concept.terms].join(' '));
+  const hasIncomeTaxTerm = /\b(?:corporate(?: income)? tax|income tax|deduct\w*|section 14|sec 14|s14)\b/.test(text);
+  const hasGstTerm = /\b(?:gst|input tax|input gst|output tax|goods and services tax|taxable suppl(?:y|ies))\b/.test(text);
+  return hasIncomeTaxTerm && !hasGstTerm;
+}
+
+function irasConceptCrossesGstAndIncomeTaxDomain(
+  concept: RequestedQuestionConcept,
+  issue: ReconciledSemanticQuestionIssue,
+  candidateIssues: ReconciledSemanticQuestionIssue[]
+): boolean {
+  const hasBothIrasDomains = candidateIssues.some(candidate => candidate.domain === 'IRAS_INCOME_TAX') &&
+    candidateIssues.some(candidate => candidate.domain === 'IRAS_GST');
+  if (!hasBothIrasDomains) return false;
+  if (issue.domain === 'IRAS_INCOME_TAX' && isGstOnlyConcept(concept)) return true;
+  if (issue.domain === 'IRAS_GST' && isIncomeTaxDeductibilityOnlyConcept(concept)) return true;
+  return false;
+}
+
 function topiclessConceptBelongsToIssue(
   concept: RequestedQuestionConcept,
   issue: ReconciledSemanticQuestionIssue,
@@ -507,6 +536,9 @@ function topiclessConceptBelongsToIssue(
   }
   const normalizedLabel = normalizeEvidenceText(concept.label);
   if (authority === 'IRAS') {
+    if (irasConceptCrossesGstAndIncomeTaxDomain(concept, issue, candidateIssues)) {
+      return false;
+    }
     if (isRelatedSubsidiaryDescriptor(concept)) {
       return boundedForeignDividendSubsidiaryDescriptorBelongsToIssue(concept, issue, authority, candidateIssues, query);
     }
@@ -585,6 +617,7 @@ function topiclessConceptBelongsToIssue(
 
 function semanticOwnerToken(value: string): string {
   const normalized = normalizeWord(value);
+  if (normalized === 'capitalis') return normalized;
   // Singapore sources use both "licence" and "license"; the related
   // semantic concept often uses "licensing".
   if (/^licen[cs](?:e|es|ing|ed)?$/.test(normalized)) return 'licens';
@@ -743,6 +776,7 @@ function topiclessSemanticConceptCouldBelongToIssue(
       semanticAuthorities.includes('MOM') && semanticAuthorities.every(candidate => candidate === 'MOM' || candidate === 'SSO');
   if (!semanticAuthorityScopeMatches || authority === 'MOM' &&
       (issue.governingAuthorities.length !== 1 || issue.governingAuthorities[0] !== 'MOM')) return false;
+  if (authority === 'IRAS' && irasConceptCrossesGstAndIncomeTaxDomain(concept, issue, candidateIssues)) return false;
   if (concept.semanticDomain && concept.semanticDomain !== 'UNKNOWN' && concept.semanticDomain !== issue.domain) return false;
   if (concept.semanticPopulation && concept.semanticPopulation !== 'UNKNOWN' && concept.semanticPopulation !== issue.population) return false;
   const conceptText = [concept.label, ...concept.terms].join(' ');
@@ -816,14 +850,58 @@ function topiclessSemanticConceptCouldBelongToIssue(
   });
 }
 
+const OWNERSHIP_AUTHORITY_NAMES = new Set(['iras', 'cpf', 'mom', 'acra', 'mas', 'sfrs']);
+const BROAD_SHARED_CATEGORY_NOUNS = new Set(['leave']);
+
+function disambiguationTermsForText(value: string): string[] {
+  return [...new Set(
+    normalizeEvidenceText(value)
+      .split(' ')
+      .filter(word =>
+        word.length >= 3 &&
+        !GENERIC_SUPPORT_WORDS.has(word) &&
+        !GENERIC_SUPPORT_WORDS.has(normalizeWord(word)) &&
+        !OWNERSHIP_AUTHORITY_NAMES.has(word) &&
+        !/^\d{4}$/.test(word)
+      )
+      .map(normalizeWord)
+  )];
+}
+
 function topiclessSemanticConceptOwner(
   concept: RequestedQuestionConcept,
   query: string,
   candidateIssues: ReconciledSemanticQuestionIssue[]
 ): ReconciledSemanticQuestionIssue | undefined {
   const plausibleOwners = candidateIssues.filter(issue => topiclessSemanticConceptCouldBelongToIssue(concept, issue, query, candidateIssues));
-  if (plausibleOwners.length !== 1 || plausibleOwners[0].status !== 'MAPPED') return undefined;
-  return plausibleOwners[0];
+  if (plausibleOwners.length === 0) return undefined;
+  if (plausibleOwners.length === 1) return plausibleOwners[0].status === 'MAPPED' ? plausibleOwners[0] : undefined;
+
+  const ownerTermSets = plausibleOwners.map(owner => {
+    const topics = getCoverageTopicsByIds(owner.mappedTopicIds);
+    const ownerText = [
+      owner.subject,
+      ...topics.flatMap(topic => [topic.title, ...topic.keywords])
+    ].join(' ');
+    return new Set(disambiguationTermsForText(ownerText));
+  });
+  const conceptTerms = disambiguationTermsForText([concept.label, ...concept.terms].join(' '))
+    .filter(term =>
+      !(BROAD_SHARED_CATEGORY_NOUNS.has(term) &&
+        ownerTermSets.filter(termSet => termSet.has(term)).length >= 2)
+    );
+  if (conceptTerms.length === 0) return undefined;
+
+  const scored = plausibleOwners.map((owner, index) => ({
+    owner,
+    score: conceptTerms.filter(term => ownerTermSets[index].has(term)).length
+  })).sort((left, right) => right.score - left.score);
+
+  const best = scored[0];
+  const secondBest = scored[1];
+  if (!best || best.score < 1 || (secondBest && best.score <= secondBest.score)) return undefined;
+  return best.owner.status === 'MAPPED' ? best.owner : undefined;
+  // resolved above
 }
 
 function topiclessConceptGapScope(concept: RequestedQuestionConcept): {
@@ -869,6 +947,9 @@ function requestedConceptsForIssue(
 ): RequestedQuestionConcept[] {
   const topicSet = new Set(topicIds);
   return getRequestedQuestionConcepts(query, understanding).filter(concept => {
+    if (authority === 'IRAS' && irasConceptCrossesGstAndIncomeTaxDomain(concept, issue, candidateIssues)) {
+      return false;
+    }
     if (authority === 'ACRA' && concept.role && concept.role !== 'CONTEXT_ONLY' &&
         isGenericAcraAnnualReturnDutyConcept(concept)) {
       const plausibleOwners = acraCandidateIssues.filter(candidate =>
@@ -1348,6 +1429,16 @@ function normalizeEvidenceText(value: string): string {
 }
 
 function normalizeWord(value: string): string {
+  if (/^calculat(?:e|ed|es|ing|ion|ions)$/.test(value)) return 'calculat';
+  if (/^deduct(?:s|ed|ing|ion|ions|ible|ibility)$/.test(value)) return 'deduct';
+  if (/^capitali[sz](?:e|ed|es|ing|ation|ations)$/.test(value)) return 'capitalis';
+  if (/^regist(?:er|ered|ering|ers|ration|rations)$/.test(value)) return 'registr';
+  if (/^entitl(?:e|ed|es|ing|ement|ements)$/.test(value)) return 'entitl';
+  if (/^eligib(?:le|ility)$/.test(value)) return 'eligib';
+  if (/^exempt(?:s|ed|ing|ion|ions)$/.test(value)) return 'exempt';
+  if (/^contribut(?:e|ed|es|ing|ion|ions)$/.test(value)) return 'contribut';
+  if (/^entertain(?:s|ed|ing|ment|ments)$/.test(value)) return 'entertain';
+  if (/^claim(?:s|ed|ing|able)$/.test(value)) return 'claim';
   if (value.endsWith('ies') && value.length > 4) return `${value.slice(0, -3)}y`;
   if (/(?:sses|shes|ches|xes|zes)$/.test(value) && value.length > 4) return value.slice(0, -2);
   if (value.endsWith('s') && !value.endsWith('ss') && value.length > 4) return value.slice(0, -1);
@@ -2004,6 +2095,28 @@ function recordMatchesGovernorAndDomain(record: AuthoritativeSourceRecord, autho
   return record.authority === authority;
 }
 
+function isIrasGstEntertainmentRecord(record: AuthoritativeSourceRecord): boolean {
+  const topic = getCoverageTopicById('iras-gst-entertainment');
+  return Boolean(topic?.canonicalSourceUrl && record.provenance === 'LIVE_EXTERNAL' &&
+    recordMatchesGovernorAndDomain(record, 'IRAS', topic) && record.sourceAuthority === 'IRAS' &&
+    record.officialSourceUrl === topic.canonicalSourceUrl && record.canonicalSourceUrl === topic.canonicalSourceUrl &&
+    topicBoundToRecord(record, topic));
+}
+
+function supportsIrasGstEntertainmentTopic(
+  claim: VerifiedEvidenceClaim,
+  record: AuthoritativeSourceRecord,
+  topic: SingaporeCoverageTopic,
+  issue: ReconciledSemanticQuestionIssue
+): boolean {
+  // The scoped entertainment rule covers input-tax eligibility for this
+  // expense. It cannot establish the general input-tax rule for other purchases.
+  return (topic.id === 'iras-gst-entertainment' || topic.id === 'iras-gst-input-tax') &&
+    issue.mappedTopicIds.includes('iras-gst-entertainment') &&
+    claim.supportKind === 'EXACT_SOURCE_QUOTE' && isIrasGstEntertainmentRecord(record) &&
+    generalIrasRuleConceptSupport(claim.quote, issue, [topic]) === true;
+}
+
 /** Lets only the bounded MOM Part IV issue count a canonical quote for its legacy alias topic. */
 function supportsMomPartIvCanonicalAliasClaim(
   record: AuthoritativeSourceRecord,
@@ -2389,13 +2502,19 @@ function practicalCoverageRuleClaimsForRecords(
       const regularSalaryQuote = regularSalaryIssueOwned
         ? selectMomSalaryPaymentRuleQuote(scope.originalQuery, record.sourceText)
         : undefined;
+      const entertainmentQuote = topic.id === 'iras-gst-entertainment' &&
+        isIrasGstEntertainmentRecord(record) &&
+        generalIrasRuleConceptSupport(record.sourceText, scope.issue, [topic]) === true
+        ? selectIrasGstEntertainmentQuote(record.sourceText)
+        : undefined;
       const whtRule = scopedIrasWhtRule(topic, scope.issue, scope.originalQuery, record.sourceText, request.officialUrl);
       const quotes = [
         ...(whtRule ? selectIrasMasKnowledgeQuotes(whtRule) : []),
         ...selectPracticalExpansionQuotes(request),
         ...selectIrasCpfCoverageQuotes(request),
         ...selectMomAcraMasCoverageQuotes(request),
-        ...(regularSalaryQuote ? [regularSalaryQuote] : [])
+        ...(regularSalaryQuote ? [regularSalaryQuote] : []),
+        ...(entertainmentQuote ? [entertainmentQuote] : [])
       ];
       for (const quote of new Set(quotes)) claims.push({
         claim: { kind: 'RULE', text: quote, quote, recordId: record.id },
@@ -2521,6 +2640,7 @@ function issueClaimCoverage(
   for (const topic of topics) {
     const topicClaim = claims.some(claim => {
       const record = recordById.get(claim.recordId);
+      if (record && supportsIrasGstEntertainmentTopic(claim, record, topic, issue)) return true;
       const issueTopicBound = Boolean(record && issueTopicBoundToRecord(record, topic, originalQuery, issue.subject));
       if (record && issueTopicBound && claim.supportKind === 'EXACT_SOURCE_QUOTE') {
         const rule = scopedIrasWhtRule(topic, issue, originalQuery, record.sourceText, record.officialSourceUrl);
@@ -2596,7 +2716,10 @@ function issueClaimCoverage(
       const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, topics, [concept], originalQuery);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
-        ? matchesRequestedQuestionConcept(claim.quote, concept)
+        ? matchesRequestedQuestionConcept(claim.quote, concept, {
+          domainId: issue.population === 'COMPANY' ? 'IRAS_CORPORATE_TAX' : 'IRAS_INDIVIDUAL_TAX',
+          topicIds: issue.mappedTopicIds, subject: issue.subject, population: issue.population
+        })
         : [concept.label, ...concept.terms].some(term => textSupportsPhrase(claim.quote, term)) && textSupportsPhrase(claim.quote, issue.subject);
     });
     const companyTaxResidencyConcept = isGeneralCompanyTaxResidencyConcept(concept);
@@ -3025,6 +3148,7 @@ async function evaluateIssue(
   const verifiedClaims = cpfRateScheduleUnverified ? [] : acceptedClaims.filter(claim => {
     const record = admitted.find(item => item.id === claim.recordId);
     if (!record) return false;
+    if (evidenceTopics.some(topic => supportsIrasGstEntertainmentTopic(claim, record, topic, issue))) return true;
     if (whtIssue) {
       if (hasUnqualifiedCorporateWhtRate(claim.quote) &&
           !isIrasWhtCompanyRatePassage(claim.quote, record.officialSourceUrl)) return false;
@@ -3113,7 +3237,10 @@ async function evaluateIssue(
       const ruleSupport = generalIrasRuleConceptSupport(claim.quote, issue, evidenceTopics, [concept], query);
       if (ruleSupport !== undefined) return ruleSupport;
       return issue.domain === 'IRAS_INCOME_TAX'
-        ? matchesRequestedQuestionConcept(claim.quote, concept)
+        ? matchesRequestedQuestionConcept(claim.quote, concept, {
+          domainId: issue.population === 'COMPANY' ? 'IRAS_CORPORATE_TAX' : 'IRAS_INDIVIDUAL_TAX',
+          topicIds: issue.mappedTopicIds, subject: issue.subject, population: issue.population
+        })
         : [concept.label, ...concept.terms].some(term => textSupportsPhrase(claim.quote, term)) && textSupportsPhrase(claim.quote, issue.subject);
     });
     return supportsTopic || supportsConcept;
@@ -3181,6 +3308,30 @@ function issueGapForUnplanned(issue: ReconciledSemanticQuestionIssue): Authority
 }
 
 /** Resolves each material issue independently, then aggregates all scoped evidence and application gaps. */
+function summarizeWorkstream(plan: InternalPlan, results: AuthorityIssueEvidence[]): AuthorityWorkstreamResult {
+  const verifiedClaims = [...new Map(results.flatMap(item => item.verifiedClaims).map(claim =>
+    [`${claim.recordId}\n${claim.quote}`, claim]
+  )).values()];
+  const sourceIds = new Set(verifiedClaims.map(claim => claim.recordId));
+  const sources = [...new Map(results.flatMap(item => item.sources).filter(record => sourceIds.has(record.id))
+    .map(record => [record.id, record])).values()];
+  return {
+    id: plan.id,
+    authority: plan.authority,
+    domain: plan.domain,
+    sourceSections: plan.sourceSections,
+    populations: plan.populations,
+    issues: results,
+    evidenceStatus: results.length > 0 && results.length === plan.issuePlans.length &&
+      results.every(item => item.evidenceStatus === 'VERIFIED') ? 'VERIFIED' : 'INSUFFICIENT',
+    applicationStatus: results.some(item => item.applicationStatus === 'UNRESOLVED') ? 'UNRESOLVED'
+      : results.some(item => item.applicationStatus === 'VERIFIED') ? 'VERIFIED' : 'NOT_REQUIRED',
+    verifiedClaims,
+    sources,
+    gaps: results.flatMap(item => item.gaps)
+  };
+}
+
 export async function buildAuthorityWorkstreams(
   query: string,
   issuePlan: SemanticIssueReconciliation,
@@ -3224,31 +3375,28 @@ export async function buildAuthorityWorkstreams(
   }
 
   for (const plan of internalPlans) {
-    const results = await Promise.all(plan.issuePlans.map(issuePlanItem => evaluateIssue(
-      query, plan, issuePlanItem, requestOptions, retriever, understanding, referenceDate, candidateIssues,
-      issuePlan.issues, acraCandidateIssues
-    )));
+    const completed: AuthorityIssueEvidence[] = [];
+    const results = await Promise.all(plan.issuePlans.map(async (issuePlanItem, index) => {
+      const result = await evaluateIssue(query, plan, issuePlanItem, requestOptions, retriever, understanding,
+        referenceDate, candidateIssues, issuePlan.issues, acraCandidateIssues);
+      throwIfRequestAborted(options.signal);
+      completed[index] = result;
+      if (options.onPartialResult && result.verifiedClaims.length > 0) {
+        const partialWorkstreams = [...workstreams, summarizeWorkstream(plan, completed.filter(Boolean))];
+        options.onPartialResult({
+          query, issuePlan, requestCompletenessContext, workstreams: partialWorkstreams,
+          evidenceStatus: 'INSUFFICIENT', applicationStatus: 'UNRESOLVED', status: 'INSUFFICIENT',
+          gaps: [...topLevelGaps, ...partialWorkstreams.flatMap(stream => stream.gaps), {
+            issueId: 'issue-plan', authority: 'UNKNOWN', domain: 'UNKNOWN', subject: 'Question coverage',
+            operation: 'OTHER', stage: 'covered', code: 'REQUEST_TIMEOUT',
+            reason: 'The request timed out before all statutory issues could be assessed.'
+          }]
+        });
+      }
+      return result;
+    }));
     throwIfRequestAborted(options.signal);
-    const verifiedClaims = [...new Map(results.flatMap(item => item.verifiedClaims).map(claim =>
-      [`${claim.recordId}\n${claim.quote}`, claim]
-    )).values()];
-    const sourceIds = new Set(verifiedClaims.map(claim => claim.recordId));
-    const sources = [...new Map(results.flatMap(item => item.sources).filter(record => sourceIds.has(record.id)).map(record => [record.id, record])).values()];
-    const gaps = results.flatMap(item => item.gaps);
-    workstreams.push({
-      id: plan.id,
-      authority: plan.authority,
-      domain: plan.domain,
-      sourceSections: plan.sourceSections,
-      populations: plan.populations,
-      issues: results,
-      evidenceStatus: results.length > 0 && results.every(item => item.evidenceStatus === 'VERIFIED') ? 'VERIFIED' : 'INSUFFICIENT',
-      applicationStatus: results.some(item => item.applicationStatus === 'UNRESOLVED') ? 'UNRESOLVED'
-        : results.some(item => item.applicationStatus === 'VERIFIED') ? 'VERIFIED' : 'NOT_REQUIRED',
-      verifiedClaims,
-      sources,
-      gaps
-    });
+    workstreams.push(summarizeWorkstream(plan, results));
   }
 
   for (const issue of issuePlan.issues) {

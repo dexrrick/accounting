@@ -510,6 +510,13 @@ export function evaluateFastPathEligibility(
   return { canBypass: true, reason: 'All 6 authoritative deterministic conditions satisfied with claim-complete section-level verified primary sources' };
 }
 
+interface AccountingRequestProgress {
+  deterministicScenario?: AccountingScenarioState;
+  authorityWorkstreams?: AuthorityWorkstreamsResult;
+  groundedContext?: GroundedReasoningContext;
+  conversationBoundaryMessageId?: string;
+}
+
 export async function processAccountingQuery(
   userInput: string,
   currentScenario: AccountingScenarioState | null,
@@ -538,16 +545,16 @@ export async function processAccountingQuery(
       }
     }
     const profiler = new RequestProfiler(userInput, profiledModel);
-    let capturedDeterministicScenario: AccountingScenarioState | undefined;
+    const progress: AccountingRequestProgress = {};
     const operation = () => processAccountingQueryWithinDeadline(
       profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory,
-      outputPreference, diagnostics, journalRecallProposal, deadline.signal,
-      scenario => { capturedDeterministicScenario = structuredClone(scenario); }
+      outputPreference, diagnostics, journalRecallProposal, deadline.signal, progress
     );
     const response = await raceRequestWithAbort(operation, deadline).catch(async error => {
       if (callerSignal?.aborted) throw error;
       if (deadline.timedOut()) {
         profiler.recordTimeout();
+        const evidenceFallback = renderTimeoutEvidence(userInput, standard, progress);
         const currentUserTurn = findCurrentUserTurn(chatHistory, userInput);
         const journalSignalText = removeNegatedJournalDirectives(userInput);
         const asksForJournal =
@@ -565,8 +572,8 @@ export async function processAccountingQuery(
             hasConflictingPriorSubject(userInput, currentScenario)
           ) ? null : currentScenario;
           let candidateScenario =
-            capturedDeterministicScenario?.isComplete && (capturedDeterministicScenario.directGroups?.length ?? 0) > 0
-              ? capturedDeterministicScenario
+            progress.deterministicScenario?.isComplete && progress.deterministicScenario.directGroups?.length
+              ? progress.deterministicScenario
               : undefined;
           if (!candidateScenario && !hasForeignCurrencyMention(userInput)) {
             try {
@@ -616,19 +623,31 @@ export async function processAccountingQuery(
                 )
               : undefined;
             const rendered = renderStructuredOfflineResponse(sanitizedScenario, standard);
-            const messageText = `${rendered.messageText}\n\n### Statutory Advisory Unavailable\n\nOfficial statutory evidence retrieval timed out before the statutory analysis could be verified. The validated double-entry journal above is presented independently from the accounting engine; please retry the statutory question separately if official-source guidance is needed.`;
-            profiler.logSummary();
+            const messageText = evidenceFallback
+              ? `${rendered.messageText}\n\n${evidenceFallback.messageText}`
+              : `${rendered.messageText}\n\n### Statutory Advisory Unavailable\n\nOfficial statutory evidence retrieval timed out before the statutory analysis could be verified. The validated double-entry journal above is presented independently from the accounting engine; please retry the statutory question separately if official-source guidance is needed.`;
+            const evidence = evidenceFallback?.scenarioState;
             return {
               ...rendered,
+              conversationBoundaryMessageId: progress.conversationBoundaryMessageId,
               ...(committableTimeoutJournal ? { deterministicJournalScenario: committableTimeoutJournal } : {}),
               messageText,
               displayFullAnswer: true,
               answerPath: 'AI_GROUNDED_SYNTHESIS_FALLBACK' as const,
               advisoryFailureStatus: 'TIMEOUT' as const,
-              scenarioState: sanitizedScenario
+              scenarioState: evidence ? {
+                ...sanitizedScenario,
+                queryIntent: 'HYBRID' as const,
+                primaryDomain: evidence.primaryDomain ?? sanitizedScenario.primaryDomain,
+                authorityEvidencePresentation: evidence.authorityEvidencePresentation,
+                irasEvidencePresentation: evidence.irasEvidencePresentation,
+                statutoryAdvisory: evidence.statutoryAdvisory,
+                officialAnswerLinks: evidence.officialAnswerLinks
+              } : sanitizedScenario
             };
           }
         }
+        if (evidenceFallback) return evidenceFallback;
         profiler.logSummary();
       }
       throw error;
@@ -651,43 +670,50 @@ async function processAccountingQueryWithinDeadline(
   outputPreference?: OutputPreference,
   diagnostics?: AccountingQueryDiagnostics,
   journalRecallProposal?: AccountingScenarioState,
-  signal?: AbortSignal,
-  onDeterministicScenarioCapture?: (scenario: AccountingScenarioState) => void
+  signal: AbortSignal | undefined = undefined,
+  progress: AccountingRequestProgress = {}
 ): Promise<GeminiResponse> {
   throwIfRequestAborted(signal);
-  let groundedContext: GroundedReasoningContext | undefined;
-  let authorityWorkstreams: AuthorityWorkstreamsResult | undefined;
   let authorityEvidencePresentation: AuthorityEvidencePresentation | undefined;
-  let deterministicScenario: AccountingScenarioState | undefined;
   let synthesisHistory = chatHistory;
-  let conversationBoundaryMessageId: string | undefined;
+  const recordGroundedContext = (context: GroundedReasoningContext) => {
+    progress.groundedContext = context;
+    diagnostics?.onGroundedContext?.(context);
+  };
   const response = await processAccountingQueryCore(
     profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
     {
-      onGroundedContext: context => {
-        groundedContext = context;
-        diagnostics?.onGroundedContext?.(context);
-      },
+      onGroundedContext: recordGroundedContext,
+      onPartialAuthorityWorkstreams: result => { progress.authorityWorkstreams = result; },
       onAuthorityWorkstreams: (result, presentation) => {
-        authorityWorkstreams = result;
+        progress.authorityWorkstreams = result;
         authorityEvidencePresentation = presentation;
         diagnostics?.onAuthorityWorkstreams?.(result);
       }
     },
     history => {
       synthesisHistory = history;
-      conversationBoundaryMessageId = history.find(message => message.sender === 'user')?.id;
+      progress.conversationBoundaryMessageId = history.find(message => message.sender === 'user')?.id;
     },
     scenario => {
-      deterministicScenario = structuredClone(scenario);
-      onDeterministicScenarioCapture?.(scenario);
+      progress.deterministicScenario = structuredClone(scenario);
     },
     signal
   );
   throwIfRequestAborted(signal);
+  const { deterministicScenario, authorityWorkstreams, conversationBoundaryMessageId } = progress;
+  let groundedContext = progress.groundedContext;
   if (conversationBoundaryMessageId) response.conversationBoundaryMessageId = conversationBoundaryMessageId;
   // Reuse the governed result and its evidence; never restart a failed provider
   // request or let synthesis produce accounting state or image-derived facts.
+  if (deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138' &&
+      authorityWorkstreams && !hasConfiguredProvider(providerOrApiKey)) {
+    return buildGroundedSynthesisFailureResponse(
+      authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext,
+      'OTHER', deterministicScenario, currentScenario, synthesisHistory.filter(m => m.sender === 'user').map(m => m.text),
+      outputPreference
+    );
+  }
   if (response.displayFullAnswer || response.advisoryFailureStatus || response.providerStatus === 'FAILED' ||
       findCurrentUserTurn(chatHistory, userInput)?.images?.length || isJournalDisplayRequest(userInput)) return response;
   if (response.calculation && isStandaloneOutputGstCalculationRequest(userInput)) return response;
@@ -725,12 +751,15 @@ async function processAccountingQueryWithinDeadline(
         } : {})
       });
       throwIfRequestAborted(signal);
-      diagnostics?.onGroundedContext?.(groundedContext);
+      recordGroundedContext(groundedContext);
     }
     throwIfRequestAborted(signal);
     const synthesis = await tryGenerateGroundedSynthesis({
       query: userInput, standard, provider: providerOrApiKey, history: synthesisHistory,
-      response, context: groundedContext, workstreams: authorityWorkstreams
+      response, context: groundedContext, workstreams: authorityWorkstreams,
+      deterministicAccountingSummary: deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
+        ? deterministicScenario.accountingTreatmentSummary
+        : undefined
     }, { signal, onLlmUsage: profiler.recordLlmUsage });
     throwIfRequestAborted(signal);
     if (!synthesis) {
@@ -828,6 +857,30 @@ async function processAccountingQueryWithinDeadline(
   }
 }
 
+function renderTimeoutEvidence(
+  query: string,
+  standard: AccountingStandard,
+  { authorityWorkstreams, groundedContext, conversationBoundaryMessageId }: AccountingRequestProgress
+): GeminiResponse | undefined {
+  if (!authorityWorkstreams?.workstreams.some(stream => stream.authority !== 'ACCOUNTING_STANDARDS' &&
+        stream.authority !== 'IFRS_FOUNDATION' && stream.verifiedClaims.length > 0) &&
+      !groundedContext?.evidenceQuality?.eligibleRecords.length) return undefined;
+  const fallback = buildGroundedSynthesisFailureResponse(undefined, {
+    messageText: '',
+    scenarioState: getUntrustedFallbackScenario(query),
+    conversationBoundaryMessageId
+  }, query, standard, authorityWorkstreams, groundedContext, 'TIMEOUT');
+  const { authorityEvidencePresentation, irasEvidencePresentation } = fallback.scenarioState;
+  if (!authorityEvidencePresentation?.workstreams.some(stream => stream.authority !== 'ACCOUNTING_STANDARDS' &&
+        stream.authority !== 'IFRS_FOUNDATION' && stream.sources.length > 0) &&
+      !irasEvidencePresentation?.sourceGroups.some(group => group.passages.length > 0)) return undefined;
+  return {
+    ...fallback,
+    messageText: `The request timed out. The statutory evidence available before the deadline is shown below.\n\n${fallback.messageText}`,
+    scenarioState: { ...fallback.scenarioState, uncertaintyDisclaimer: 'The request timed out before advisory processing finished.' }
+  };
+}
+
 /** Rebuild the visible answer from admitted evidence after synthesis fails. */
 export const createGroundedSynthesisFailureResponse = buildGroundedSynthesisFailureResponse.bind(undefined, undefined);
 
@@ -844,7 +897,7 @@ function buildGroundedSynthesisFailureResponse(
   evidenceTexts?: string[],
   outputPreference?: OutputPreference
 ): GeminiResponse {
-  const baseScenario = deterministicScenario || getUntrustedFallbackScenario(response.scenarioState);
+  const baseScenario = deterministicScenario || getUntrustedFallbackScenario(response.scenarioState.rawQuery);
   const snapshotGroups = [
     ...(deterministicScenario?.directGroups || []),
     ...(deterministicScenario?.committedDirectGroups || []),
@@ -875,6 +928,9 @@ function buildGroundedSynthesisFailureResponse(
     userInput, deterministicScenario, standard, priorScenario, evidenceTexts
   );
   const balancedJournalAvailable = Boolean(deterministicJournalScenario);
+  const capitalisationScenario = deterministicScenario?.scenarioType === 'CAPITALISATION_SFRS138'
+    ? deterministicScenario
+    : undefined;
   const sanitizedScenario: AccountingScenarioState = {
     ...baseScenario,
     // Keep only transaction structure and amounts from the accounting engine.
@@ -886,11 +942,11 @@ function buildGroundedSynthesisFailureResponse(
     paymentMethodAccountName: undefined,
     transactionNature: undefined,
     underlyingTransaction: undefined,
-    accountingTreatmentSummary: undefined,
+    accountingTreatmentSummary: capitalisationScenario?.accountingTreatmentSummary,
     singaporeTaxTreatmentSummary: undefined,
     regulatoryMandatesSummary: undefined,
-    queryIntent: 'TRANSACTION',
-    primaryDomain: undefined,
+    queryIntent: capitalisationScenario?.queryIntent ?? 'TRANSACTION',
+    primaryDomain: capitalisationScenario?.primaryDomain,
     assumptions: [],
     effectiveDateOrTiming: undefined,
     missingFacts: deterministicScenario?.missingFacts,
@@ -962,6 +1018,9 @@ function buildGroundedSynthesisFailureResponse(
     messageText = '### Statutory evidence unresolved\n\nThe available evidence did not support a verified answer to the statutory question.' +
       (balancedJournalAvailable ? '\n\nThe deterministic journal remains available in the Double Entry Journal tab.' : '');
   }
+  if (sanitizedScenario.accountingTreatmentSummary) {
+    messageText = `### Accounting treatment\n\n${sanitizedScenario.accountingTreatmentSummary}\n\n${messageText}`;
+  }
   const hasValidatedEngineJournal = Boolean(
     balancedJournalAvailable ||
     (deterministicScenario?.directGroups?.some(g => g.isBalanced && g.lines?.length) &&
@@ -1026,7 +1085,12 @@ function buildGroundedSynthesisFailureResponse(
       statutoryAdvisory,
       authorityEvidencePresentation,
       irasEvidencePresentation,
-      ...(irasEvidencePresentation ? { primaryDomain: irasPrimaryDomain, queryIntent: irasQueryIntent } : {}),
+      ...(irasEvidencePresentation
+        ? {
+          primaryDomain: capitalisationScenario?.primaryDomain ?? irasPrimaryDomain,
+          queryIntent: capitalisationScenario ? 'HYBRID' as const : irasQueryIntent
+        }
+        : {}),
       uncertaintyDisclaimer: 'The original advisory response was not retained because its claims did not pass verification.' ,
       officialAnswerLinks: [...new Map(officialAnswerLinks.map(link => [link.url, link])).values()]
     },
@@ -1098,10 +1162,10 @@ function createCurrentDeterministicJournalScenario(
   return committed && committed !== baselinePrior ? committed : undefined;
 }
 
-function getUntrustedFallbackScenario(scenario: AccountingScenarioState): AccountingScenarioState {
+function getUntrustedFallbackScenario(rawQuery: string): AccountingScenarioState {
   return {
     scenarioType: 'UNRECOGNIZED',
-    rawQuery: scenario.rawQuery,
+    rawQuery,
     transactionTitle: 'Transaction details not verified',
     functionalCurrency: 'SGD',
     transactionCurrency: 'SGD',
@@ -1372,6 +1436,7 @@ async function processAccountingQueryCore(
   outputPreference?: OutputPreference,
   journalRecallProposal?: AccountingScenarioState,
   diagnostics?: Pick<AccountingQueryDiagnostics, 'onGroundedContext'> & {
+    onPartialAuthorityWorkstreams?: (result: AuthorityWorkstreamsResult) => void;
     onAuthorityWorkstreams?: (result: AuthorityWorkstreamsResult, presentation: AuthorityEvidencePresentation) => void;
   },
   onConversationScope?: (history: ChatMessage[]) => void,
@@ -2298,6 +2363,7 @@ async function processAccountingQueryCore(
     const authorityResult = await buildAuthorityWorkstreams(userInput, reconciledQuestionUnderstanding.issuePlan, {
       questionUnderstanding,
       requestCompletenessContext,
+      onPartialResult: diagnostics?.onPartialAuthorityWorkstreams,
       signal
     });
     throwIfRequestAborted(signal);
@@ -2330,10 +2396,19 @@ async function processAccountingQueryCore(
         relevantChatHistory = currentUserTurn ? [currentUserTurn] : [];
         onConversationScope?.(relevantChatHistory);
       }
+      const firstMappedIssueSubject = authorityResult.issuePlan.issues.find(
+        issue => issue.status === 'MAPPED' && issue.unresolvedReason !== 'UNASSIGNED_QUERY_TOPIC'
+      )?.subject;
+      const authorityTransactionTitle = unresolvedMixedJournal
+        ? 'Unresolved accounting and statutory obligations'
+        : firstMappedIssueSubject ||
+          (authorityEvidencePresentation.status === 'INSUFFICIENT'
+            ? 'Unresolved accounting and statutory obligations'
+            : 'Statutory & Regulatory Analysis');
       const authorityScenario: AccountingScenarioState = {
         scenarioType: unresolvedMixedJournal ? 'UNRECOGNIZED' : 'AUTHORITY_ADVISORY',
         rawQuery: userInput,
-        transactionTitle: 'Unresolved accounting and statutory obligations',
+        transactionTitle: authorityTransactionTitle,
         functionalCurrency: 'SGD',
         transactionCurrency: 'SGD',
         directGroups: [],

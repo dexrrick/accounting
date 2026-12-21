@@ -4,6 +4,7 @@ import { SINGAPORE_STATUTORY_REPOSITORY } from '../standards/singaporeStatutesKn
 import { computeProvisionHash, computeSha256Bytes } from '../standards/sourceVersioning';
 import {
   defaultExternalSourceValidator,
+  removeExplicitlyHiddenMarkup,
   type TopicContentExpectation
 } from './externalSourceValidator';
 import {
@@ -248,6 +249,19 @@ function supportedAct(request: OfficialDocumentExtractionRequest): { actTitle: s
 const EXCLUDED_HTML_ANCESTORS = new Set(['aside', 'footer', 'nav', 'script', 'style', 'template', 'noscript', 'svg']);
 const VOID_HTML_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
+function htmlAttributeValue(attributes: string, name: string): string {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?:^|\\s)${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attributes);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+}
+
+function isHiddenHtmlAttributes(attributes: string): boolean {
+  return /(?:^|\s)hidden(?:\s|=|\/|$)/i.test(attributes)
+    || /(?:^|\s)aria-hidden\s*=\s*(?:"true"|'true'|true)(?:\s|$)/i.test(attributes)
+    || /\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/i.test(htmlAttributeValue(attributes, 'style'))
+    || /\b(?:sr-only|visually-hidden|d-none)\b/i.test(htmlAttributeValue(attributes, 'class'));
+}
+
 function scanHtmlElements(html: string): HtmlElementBoundary[] {
   const elements: HtmlElementBoundary[] = [];
   const stack: HtmlElementBoundary[] = [];
@@ -277,7 +291,7 @@ function scanHtmlElements(html: string): HtmlElementBoundary[] {
       ...(idAttributes.length ? { idValue: idAttributes[0][1] ?? idAttributes[0][2] ?? idAttributes[0][3] ?? '' } : {}),
       idAttributeCount: idAttributes.length,
       startOffset: offset,
-      hidden: EXCLUDED_HTML_ANCESTORS.has(tagName) || stack.some(parent => parent.hidden),
+      hidden: EXCLUDED_HTML_ANCESTORS.has(tagName) || isHiddenHtmlAttributes(attributes) || stack.some(parent => parent.hidden),
       malformed: false
     };
     elements.push(element);
@@ -406,9 +420,12 @@ function selectHtmlText(html: string, request: OfficialDocumentExtractionRequest
   const heading = request.sectionHeading || request.relevantSection;
   if (heading) return extractHtmlHeadingSection(html, heading);
   const bodyMarkup = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(html)?.[1] || html;
-  const visibleMarkup = bodyMarkup
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<(script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+  const visibleMarkup = removeExplicitlyHiddenMarkup(
+    bodyMarkup
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+      .replace(/<(script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '),
+    true
+  );
   const substantiveText = cleanHtmlText(visibleMarkup);
   if (substantiveText.length < 55 || substantiveText.split(/\s+/).filter(Boolean).length < 10 || !hasSubstantiveHtmlContent(visibleMarkup)) return undefined;
   return {
@@ -880,7 +897,12 @@ export async function extractOfficialDocument(
     if (detectedKind === 'HTML') {
       const validation = defaultExternalSourceValidator.validateTopicContent(text, request.expectedTopic);
       const bodyMarkup = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(text)?.[1] || text;
-      documentBodyText = cleanHtmlText(bodyMarkup.replace(/<(script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '));
+      documentBodyText = cleanHtmlText(removeExplicitlyHiddenMarkup(
+        bodyMarkup
+          .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+          .replace(/<(script|style|noscript|svg|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '),
+        true
+      ));
       textForIdentity = validation.substantiveText || documentBodyText;
       const visibleTitle = htmlTitle(text);
       documentTitle = actualDocumentTitle(documentBodyText, visibleTitle, request.expectedTopic.expectedTitles) || '';

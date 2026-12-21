@@ -78,6 +78,7 @@ export interface GroundedSynthesisInput {
   response: GroundedSynthesisInputResponse;
   context?: GroundedReasoningContext;
   workstreams?: AuthorityWorkstreamsResult;
+  deterministicAccountingSummary?: string;
 }
 
 export type GroundedSynthesisWithheldReason =
@@ -177,7 +178,7 @@ interface EvidencePassage {
 
 interface TrustedOutput {
   id: string;
-  kind: 'GST_CALCULATION' | 'APPLICATION_CONCLUSION' | 'VALIDATED_JOURNAL' | 'EVIDENCE_GAP';
+  kind: 'GST_CALCULATION' | 'APPLICATION_CONCLUSION' | 'VALIDATED_JOURNAL' | 'ACCOUNTING_RULE_SUMMARY' | 'EVIDENCE_GAP';
   issueId?: string;
   authority?: string;
   domain?: string;
@@ -572,7 +573,12 @@ function buildClaimVerificationPassages(
       candidate.domain === issueRecord.domain && candidate.population === issueRecord.population &&
       issueRecord.governingAuthorities.includes(issue.authority) &&
       candidate.authorities?.includes(issue.authority));
-    if (!matchedScope || sourceAuthority !== issue.authority || record.domain !== sourceDomainForIssue(issueRecord.domain)) continue;
+    const matchesAuthority = sourceAuthority === issue.authority ||
+      (record.sourceAuthority === 'AGC' &&
+        record.authority === issue.authority &&
+        typeof record.officialSourceUrl === 'string' &&
+        record.officialSourceUrl.startsWith('https://sso.agc.gov.sg/'));
+    if (!matchedScope || !matchesAuthority || record.domain !== sourceDomainForIssue(issueRecord.domain)) continue;
     const issueMeta = {
       issueId: issueRecord.id,
       subject: issueRecord.subject,
@@ -730,6 +736,16 @@ function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
       kind: 'VALIDATED_JOURNAL',
       text: `Existing balanced journal group ${index + 1}: ${group.title} (${group.eventDate}); debit=${group.totalDebit}; credit=${group.totalCredit}; currency=${input.response.scenarioState.transactionCurrency || 'SGD'}; lines=${group.lines.map(line => `${line.accountName}: debit ${line.debit}, credit ${line.credit}`).join('; ')}.`,
       ...(accountingSummary ? { accountingSummary } : {})
+    });
+  }
+  if (input.deterministicAccountingSummary?.trim() &&
+      input.response.scenarioState.scenarioType === 'CAPITALISATION_SFRS138') {
+    const summary = input.deterministicAccountingSummary.trim();
+    outputs.push({
+      id: `deterministic-output-${outputs.length + 1}`,
+      kind: 'ACCOUNTING_RULE_SUMMARY',
+      text: summary,
+      accountingSummary: summary
     });
   }
   return outputs;
@@ -1226,6 +1242,16 @@ function isExactValidatedJournalSummary(
   const output = packet.trustedOutputs.find(candidate => candidate.id === claim.supportIds[0]);
   return Boolean(output && output.kind === 'VALIDATED_JOURNAL' && output.accountingSummary &&
     normalizeJournalSummary(claim.text) === normalizeJournalSummary(output.accountingSummary));
+}
+
+function isExactDeterministicAccountingSummary(
+  claim: SynthesisClaim,
+  packet: ReturnType<typeof buildPacket>
+): boolean {
+  if (claim.kind !== 'ACCOUNTING' || claim.supportIds.length !== 1) return false;
+  const output = packet.trustedOutputs.find(candidate => candidate.id === claim.supportIds[0]);
+  return Boolean(output && output.kind === 'ACCOUNTING_RULE_SUMMARY' &&
+    normalizeAdvisoryText(claim.text) === normalizeAdvisoryText(output.accountingSummary || output.text));
 }
 
 function unsupportedText(text: string, trustedJournalSummaries: string[] = []): string | undefined {
@@ -2128,7 +2154,7 @@ function validateBundle(
     };
     const journalSummaries = citedValidatedJournalSummaries(claim, packet);
     let reason: GroundedSynthesisWithheldReason | undefined;
-    if (!isExactValidatedJournalSummary(claim, packet) && unsupportedText(text, journalSummaries)) reason = 'UNSUPPORTED_TEXT';
+    if (!isExactValidatedJournalSummary(claim, packet) && !isExactDeterministicAccountingSummary(claim, packet) && unsupportedText(text, journalSummaries)) reason = 'UNSUPPORTED_TEXT';
     if (!reason && (!supportIds || !factRefs)) reason = 'INVALID_PACKET_ID';
     if (!reason && issueId && !issueIds.has(issueId)) reason = 'ISSUE_OUT_OF_SCOPE';
     if (!reason && kind !== 'LIMITATION' && supportIds?.some(id =>
@@ -2151,7 +2177,7 @@ function validateBundle(
       const accountingSource = packet.passages.some(passage => claim.supportIds.includes(passage.id) &&
         (/^ACCOUNTING/.test(passage.domain) || /SFRS\(I\)|IFRS|IAS\s?\d/i.test(`${passage.instrument} ${passage.sourceTitle}`)));
       const engineOutput = packet.trustedOutputs.some(output => claim.supportIds.includes(output.id) &&
-        output.kind === 'VALIDATED_JOURNAL');
+        (output.kind === 'VALIDATED_JOURNAL' || output.kind === 'ACCOUNTING_RULE_SUMMARY'));
       if (!accountingSource && !engineOutput) reason = 'MISSING_ACCOUNTING_SUPPORT';
     }
     if (!reason && kind === 'LIMITATION' && !claim.supportIds.length && !claim.factRefs.length) {
@@ -2162,7 +2188,9 @@ function validateBundle(
           passage.recordAuthority === 'IRAS' && passage.canonicalUrl?.includes('/taxes/withholding-tax/'))) {
       reason = 'UNSUPPORTED_NUMERIC_OR_PROVISION';
     }
-    if (!reason && !isExactValidatedJournalSummary(claim, packet) && unsupportedNumericAssertion(claim, packet)) {
+    if (!reason && !isExactValidatedJournalSummary(claim, packet) &&
+        !isExactDeterministicAccountingSummary(claim, packet) &&
+        unsupportedNumericAssertion(claim, packet)) {
       reason = 'UNSUPPORTED_NUMERIC_OR_PROVISION';
     }
     if (reason) invalidClaims.push({ claim, reason });
@@ -2253,7 +2281,8 @@ function isExactSourceRule(claim: SynthesisClaim, packet: ReturnType<typeof buil
 }
 
 function claimRequiresSemanticVerification(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
-  if (isExactValidatedJournalSummary(claim, packet)) return false;
+  if (isExactValidatedJournalSummary(claim, packet) ||
+      isExactDeterministicAccountingSummary(claim, packet)) return false;
   const isAccountingPassage = (passage: EvidencePassage) => /^ACCOUNTING/.test(passage.domain) ||
     /\b(?:IFRS|IAS|SFRS\s?\(?I\)?)\b/i.test(`${passage.instrument} ${passage.sourceTitle}`);
   const hasStatutoryScope = packet.passages.some(passage => !isAccountingPassage(passage)) ||
@@ -2526,7 +2555,7 @@ export async function tryGenerateGroundedSynthesis(
   const conversation = buildAdvisoryConversation(input.history, input.query);
   const packet = buildPacket(input, conversation);
   if (!isRelevantEvidence(packet.passages)) return undefined;
-  const generationSystem = `${GENERATION_SYSTEM}\nIf a validated journal output has an accountingSummary, quote that summary exactly as the accounting conclusion and cite only its output ID for that summary.`;
+  const generationSystem = `${GENERATION_SYSTEM}\nIf a validated journal or accounting rule summary output has an accountingSummary, quote that summary exactly as the accounting conclusion and cite only its output ID for that summary.`;
   const packetPrompt = makePacketForPrompt(input, packet, generationSystem);
   const issueIds = packetIssueIds(packet);
   const initialPayload = await callForJson(packetPrompt,
