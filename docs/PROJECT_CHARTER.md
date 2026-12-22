@@ -16,6 +16,8 @@ Relevant, verified official sources may support an answer even when no predefine
 
 Remove retrieval restrictions only after checking their purpose. A broader retrieval path must still distinguish verified official evidence from untrusted websites, model-supplied links and fabricated references. Source identity alone does not establish that a conclusion is supported.
 
+Under the approved **Option A (Tiered Provenance)** policy, verified official Singapore authorities (`IRAS`, `CPF Board`, `MOM`, `ACRA`, `MAS`, `AGC`) remain the primary authority layer with verified official links whenever retrieved. When an official source is not yet mapped in the registry or covers only part of a practical question, the assistant may provide helpful general advisory guidance clearly labeled as **General Guidance (Unverified — confirm against official authority guidance)**, while strictly forbidding fabricated URLs or invented statutory citations and never creating or overriding double-entry journal state.
+
 ## 3. The accounting engine independently handles double entry
 
 Preserve the existing accounting engine for journals, debit and credit calculations, transactions, monetary calculations and deterministic accounting validation. AI may assist with interpreting a transaction description; the engine remains responsible for validated calculations and journal state.

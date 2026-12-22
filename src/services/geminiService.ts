@@ -93,6 +93,7 @@ import { createRequestCompletenessContext, isCurrentRequestCompletenessContext, 
 import { buildAdvisoryConversation, classifyAdvisoryFailure, generateAiFirstAdvisory, hasConfiguredProvider, isAiFirstAdvisoryEligible,
   isHighRiskStatutoryClaim } from './aiFirstAdvisory';
 import { hasCompleteGroundedSynthesisResponseEvidence, tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
+import { generateOptionAPracticalGuidance, isEligibleForOptionAGeneralGuidance } from './practicalAdvisorySynthesis';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
 import type { IrasApplicationConclusion } from './irasApplicationEvaluator';
 import { defaultQueryTopicResolver } from '../retrieval/queryTopicResolver';
@@ -661,6 +662,7 @@ async function processAccountingQueryWithinDeadline(
   let deterministicScenario: AccountingScenarioState | undefined;
   let synthesisHistory = chatHistory;
   let conversationBoundaryMessageId: string | undefined;
+  let scenarioResetByCore = false;
   const response = await processAccountingQueryCore(
     profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
     {
@@ -675,6 +677,7 @@ async function processAccountingQueryWithinDeadline(
       }
     },
     history => {
+      scenarioResetByCore = true;
       synthesisHistory = history;
       conversationBoundaryMessageId = history.find(message => message.sender === 'user')?.id;
     },
@@ -705,17 +708,25 @@ async function processAccountingQueryWithinDeadline(
         issue.governingAuthorities.includes('IRAS') && issue.domain.startsWith('IRAS_') &&
         evidenceWorkstreams.workstreams.some(stream => stream.issues.some(candidate =>
           candidate.issueId === issue.id && candidate.verifiedClaims.length === 0)));
-      const retrievalTopicIds = irasIssue ? defaultQueryTopicResolver.decomposeQuery(irasIssue.subject).topics
+      const subjectTopicIds = irasIssue ? defaultQueryTopicResolver.decomposeQuery(irasIssue.subject).topics
         .filter(topic => topic.authorities.includes('IRAS')).map(topic => topic.id) : [];
-      const requestedConcepts = irasIssue ? [{ id: `synthesis-rule-${irasIssue.id}`, topicIds: retrievalTopicIds,
-        label: irasIssue.subject, terms: [irasIssue.subject] }] : [];
+      const queryTopicIds = defaultQueryTopicResolver.decomposeQuery(userInput).topics
+        .filter(topic => topic.authorities.includes('IRAS')).map(topic => topic.id);
+      const useWholeQueryIrasScope = subjectTopicIds.length === 0 && queryTopicIds.length > 0 &&
+        evidenceWorkstreams.workstreams.every(stream =>
+          stream.authority === 'IRAS' && stream.issues.every(issue => issue.verifiedClaims.length === 0)
+        );
+      const retrievalTopicIds = subjectTopicIds;
+      const requestedConcepts = irasIssue && !useWholeQueryIrasScope
+        ? [{ id: `synthesis-rule-${irasIssue.id}`, topicIds: retrievalTopicIds, label: irasIssue.subject, terms: [irasIssue.subject] }]
+        : [];
       throwIfRequestAborted(signal);
       groundedContext = await buildGroundedReasoningContext(userInput, null, undefined, undefined, {
         questionUnderstanding: { mode: 'DETERMINISTIC_FALLBACK', failure: 'NO_PROVIDER' },
         requestCompletenessContext: response.scenarioState.requestCompletenessContext,
         signal,
         fetchOptions: signal ? { signal } : undefined,
-        ...(irasIssue ? {
+        ...(irasIssue && !useWholeQueryIrasScope ? {
           evidenceScope: {
             authority: 'IRAS' as const, domain: irasIssue.domain, topicIds: retrievalTopicIds, requestedConcepts,
             context: { domainId: irasIssue.domain, population: irasIssue.population,
@@ -725,6 +736,9 @@ async function processAccountingQueryWithinDeadline(
         } : {})
       });
       throwIfRequestAborted(signal);
+      if (useWholeQueryIrasScope && groundedContext.evidenceQuality?.eligibleRecords.length) {
+        authorityWorkstreams = undefined;
+      }
       diagnostics?.onGroundedContext?.(groundedContext);
     }
     throwIfRequestAborted(signal);
@@ -733,6 +747,61 @@ async function processAccountingQueryWithinDeadline(
       response, context: groundedContext, workstreams: authorityWorkstreams
     }, { signal, onLlmUsage: profiler.recordLlmUsage });
     throwIfRequestAborted(signal);
+    const resolveTrustedEngineJournalAttachment = (baseMessageText: string) => {
+      const responseEngineGroups = (response.scenarioState.directGroups || []).filter(
+        g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
+      );
+      const snapshotEngineGroups = (deterministicScenario?.directGroups || []).filter(
+        g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
+      );
+      const engineGroups = responseEngineGroups.length > 0
+        ? responseEngineGroups
+        : (outputPreference?.journal !== false &&
+            response.answerPath !== 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION' &&
+            deterministicScenario?.isComplete &&
+            snapshotEngineGroups.length > 0)
+          ? snapshotEngineGroups
+          : [];
+      const hasTrustedDeterministicGroups = Boolean(
+        outputPreference?.journal !== false &&
+        snapshotEngineGroups.length > 0 &&
+        engineGroups.length > 0 &&
+        validateJournalGroups(engineGroups).isValid
+      );
+      let finalMessageText = baseMessageText;
+      if (hasTrustedDeterministicGroups) {
+        const missingJournalDetail = engineGroups.some(grp => {
+          const titlePresent = Boolean(grp.title && finalMessageText.includes(grp.title));
+          const paymentNotes = grp.lines
+            .filter(l => (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation)
+            .map(l => l.lineExplanation!);
+          const paymentNoteMissing = paymentNotes.some(note => !finalMessageText.includes(note));
+          return !titlePresent || paymentNoteMissing;
+        });
+        if (missingJournalDetail) {
+          const currency = response.scenarioState.transactionCurrency || response.scenarioState.functionalCurrency || 'SGD';
+          const fmt2 = (val: number) => val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const journalMarkdown = engineGroups.map(grp => {
+            const linesMd = grp.lines.map(l => {
+              const side = l.debit > 0 ? 'Debit' : 'Credit';
+              const amt = l.debit > 0 ? l.debit : l.credit;
+              const note = (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation
+                ? ` *(${l.lineExplanation})*`
+                : '';
+              return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${note}`;
+            }).join('\n');
+            return `**${grp.title}** (${grp.eventDate})\n\n${linesMd}`;
+          }).join('\n\n');
+          finalMessageText = `${finalMessageText}\n\n### Double-Entry Journal\n\n${journalMarkdown}`;
+        }
+      }
+      return {
+        finalMessageText,
+        engineGroups,
+        hasTrustedDeterministicGroups,
+        responseEngineGroups
+      };
+    };
     if (!synthesis) {
       const accountingOnlyPlan = hasOnlyAccountingAuthorityPlan(authorityWorkstreams) ||
         (!authorityWorkstreams && hasExclusiveAccountingJournalScope(
@@ -747,6 +816,69 @@ async function processAccountingQueryWithinDeadline(
         Boolean(authorityWorkstreams?.workstreams.some(stream =>
           stream.authority !== 'ACCOUNTING_STANDARDS' && stream.authority !== 'IFRS_FOUNDATION'))
       ));
+      const hasUnmappedGroundedStatutoryGap = Boolean(
+        !authorityWorkstreams &&
+        response.scenarioState.scenarioType !== 'EVENT_SEQUENCE' &&
+        !(response.scenarioState.directGroups?.length) &&
+        !(deterministicScenario?.directGroups?.length) &&
+        groundedContext?.evidenceQuality &&
+        groundedContext.evidenceQuality.status === 'INSUFFICIENT' &&
+        groundedContext.evidenceQuality.eligibleRecords.length === 0
+      );
+      if (statutoryRequest &&
+          hasUnmappedGroundedStatutoryGap &&
+          hasConfiguredProvider(providerOrApiKey) &&
+          response.providerStatus !== 'SUCCEEDED' &&
+          isEligibleForOptionAGeneralGuidance({
+            query: userInput,
+            provider: providerOrApiKey,
+            response,
+            outputPreference,
+            hasImages: Boolean(findCurrentUserTurn(chatHistory, userInput)?.images?.length)
+          })) {
+        try {
+          const optionAGuidance = await generateOptionAPracticalGuidance({
+            query: userInput,
+            standard,
+            provider: providerOrApiKey as ProviderSettings | string,
+            history: synthesisHistory,
+            currentScenario: scenarioResetByCore ? null : currentScenario,
+            deterministicScenario,
+            engineGroups: deterministicScenario?.directGroups
+          }, {
+            signal,
+            onUsage: profiler.usageObserver('grounded_synthesis')
+          });
+          throwIfRequestAborted(signal);
+          const attached = resolveTrustedEngineJournalAttachment(optionAGuidance.messageText);
+          return {
+            ...response,
+            messageText: attached.finalMessageText,
+            displayFullAnswer: true,
+            answerPath: 'AI_OPTION_A_GENERAL_GUIDANCE',
+            providerStatus: 'SUCCEEDED',
+            scenarioState: {
+              ...response.scenarioState,
+              ...(attached.hasTrustedDeterministicGroups && attached.responseEngineGroups.length === 0
+                ? { directGroups: attached.engineGroups }
+                : {}),
+              officialAnswerLinks: optionAGuidance.officialAnswerLinks
+            }
+          };
+        } catch (optionAError) {
+          throwIfRequestAborted(signal);
+          console.warn('[Option A general guidance] Falling back after provider error:', optionAError);
+        }
+      }
+      if (!hasConfiguredProvider(providerOrApiKey) &&
+          (response.applicationConclusions?.length || response.calculation) &&
+          response.evidenceQuality &&
+          response.evidenceQuality.uncoveredTopicIds.filter(id => !id.startsWith('iras-authority-query-')).length === 0) {
+        return {
+          ...response,
+          displayFullAnswer: true
+        };
+      }
       if (hasConfiguredProvider(providerOrApiKey) && statutoryRequest) {
         const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
         return buildGroundedSynthesisFailureResponse(
@@ -756,63 +888,19 @@ async function processAccountingQueryWithinDeadline(
       }
       return response;
     }
-    const responseEngineGroups = (response.scenarioState.directGroups || []).filter(
-      g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
-    );
-    const snapshotEngineGroups = (deterministicScenario?.directGroups || []).filter(
-      g => g.isBalanced && g.lines?.length && (g.authorityStatus === 'DETERMINISTIC' || g.authorityStatus === 'CONDITIONAL')
-    );
-    const engineGroups = responseEngineGroups.length > 0
-      ? responseEngineGroups
-      : (outputPreference?.journal !== false &&
-          response.answerPath !== 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION' &&
-          deterministicScenario?.isComplete &&
-          snapshotEngineGroups.length > 0)
-        ? snapshotEngineGroups
-        : [];
-    const hasTrustedDeterministicGroups = Boolean(
-      outputPreference?.journal !== false &&
-      snapshotEngineGroups.length > 0 &&
-      engineGroups.length > 0 &&
-      validateJournalGroups(engineGroups).isValid
-    );
-    let finalMessageText = synthesis.messageText;
-    if (hasTrustedDeterministicGroups) {
-      const missingJournalDetail = engineGroups.some(grp => {
-        const titlePresent = Boolean(grp.title && finalMessageText.includes(grp.title));
-        const paymentNotes = grp.lines
-          .filter(l => (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation)
-          .map(l => l.lineExplanation!);
-        const paymentNoteMissing = paymentNotes.some(note => !finalMessageText.includes(note));
-        return !titlePresent || paymentNoteMissing;
-      });
-      if (missingJournalDetail) {
-        const currency = response.scenarioState.transactionCurrency || response.scenarioState.functionalCurrency || 'SGD';
-        const fmt2 = (val: number) => val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        const journalMarkdown = engineGroups.map(grp => {
-          const linesMd = grp.lines.map(l => {
-            const side = l.debit > 0 ? 'Debit' : 'Credit';
-            const amt = l.debit > 0 ? l.debit : l.credit;
-            const note = (l.accountCode === '1010' || l.accountCode === '1000') && l.lineExplanation
-              ? ` *(${l.lineExplanation})*`
-              : '';
-            return `* **${side}**: **${l.accountName}** — **${currency} ${fmt2(amt)}**${note}`;
-          }).join('\n');
-          return `**${grp.title}** (${grp.eventDate})\n\n${linesMd}`;
-        }).join('\n\n');
-        finalMessageText = `${finalMessageText}\n\n### Double-Entry Journal\n\n${journalMarkdown}`;
-      }
-    }
+    const attached = resolveTrustedEngineJournalAttachment(synthesis.messageText);
     return {
       ...response,
-      messageText: finalMessageText,
+      messageText: attached.finalMessageText,
       displayFullAnswer: true,
       answerPath: 'AI_GROUNDED_SYNTHESIS',
       providerStatus: 'SUCCEEDED',
       synthesisVerification: synthesis.verification,
       scenarioState: {
         ...response.scenarioState,
-        ...(hasTrustedDeterministicGroups && responseEngineGroups.length === 0 ? { directGroups: engineGroups } : {}),
+        ...(attached.hasTrustedDeterministicGroups && attached.responseEngineGroups.length === 0
+          ? { directGroups: attached.engineGroups }
+          : {}),
         officialAnswerLinks: synthesis.officialAnswerLinks
       }
     };
@@ -2898,7 +2986,8 @@ async function processAccountingQueryCore(
       const compatible = getOpenAICompatibleConfig(providerOrApiKey);
       if (active === 'azure' && providerOrApiKey.azure?.apiKey && providerOrApiKey.azure.endpoint) {
         try {
-          return validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal, profiler)));
+          const azureResult = validateJournalResponse(attachAmendmentProvenance(await callAzureOpenAI(userInput, activeScenario, standard, providerOrApiKey.azure, relevantChatHistory, groundedContext, deterministicScenario, signal, profiler)));
+          return { ...azureResult, providerStatus: azureResult.providerStatus ?? 'SUCCEEDED' };
         } catch (err: any) {
         throwIfRequestAborted(signal);
           console.warn('Azure OpenAI API call failed, falling back to smart universal engine:', err);
@@ -2907,7 +2996,7 @@ async function processAccountingQueryCore(
         }
       } else if (active === 'gemini' && providerOrApiKey.gemini?.apiKey && providerOrApiKey.gemini.apiKey.trim().length > 10) {
         try {
-          return validateJournalResponse(attachAmendmentProvenance(await callGeminiAPI(
+          const geminiResult = validateJournalResponse(attachAmendmentProvenance(await callGeminiAPI(
             userInput,
             activeScenario,
             standard,
@@ -2920,6 +3009,7 @@ async function processAccountingQueryCore(
             imageAttachments,
             signal
           )));
+          return { ...geminiResult, providerStatus: geminiResult.providerStatus ?? 'SUCCEEDED' };
         } catch (err: any) {
           throwIfRequestAborted(signal);
           console.warn('Gemini API call failed, falling back to smart universal engine:', err);
@@ -2928,7 +3018,7 @@ async function processAccountingQueryCore(
         }
       } else if (compatible?.apiKey && compatible.apiKey.trim().length > 10) {
         try {
-          return validateJournalResponse(attachAmendmentProvenance(await callStandardOpenAI(
+          const openAiResult = validateJournalResponse(attachAmendmentProvenance(await callStandardOpenAI(
             userInput,
             activeScenario,
             standard,
@@ -2940,6 +3030,7 @@ async function processAccountingQueryCore(
             profiler,
             providerOrApiKey
           )));
+          return { ...openAiResult, providerStatus: openAiResult.providerStatus ?? 'SUCCEEDED' };
         } catch (err: any) {
           throwIfRequestAborted(signal);
           console.warn(`${compatible.label} API call failed, falling back to smart universal engine:`, err);
@@ -2949,7 +3040,7 @@ async function processAccountingQueryCore(
       }
     } else if (typeof providerOrApiKey === 'string' && providerOrApiKey.trim().length > 10) {
       try {
-        return validateJournalResponse(attachAmendmentProvenance(await callGeminiAPI(
+        const geminiKeyResult = validateJournalResponse(attachAmendmentProvenance(await callGeminiAPI(
           userInput,
           activeScenario,
           standard,
@@ -2962,6 +3053,7 @@ async function processAccountingQueryCore(
           imageAttachments,
           signal
         )));
+        return { ...geminiKeyResult, providerStatus: geminiKeyResult.providerStatus ?? 'SUCCEEDED' };
       } catch (err: any) {
         throwIfRequestAborted(signal);
         console.warn('Gemini API call failed, falling back to smart universal engine:', err);

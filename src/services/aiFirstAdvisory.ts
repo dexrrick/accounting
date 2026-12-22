@@ -4,6 +4,7 @@ import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel'
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { isAnswerGroundingEligibleSource } from '../retrieval/sourceRetriever';
 import { defaultSourceVersioningManager } from '../standards/sourceVersioning';
+import { evaluateSingaporeTaxPractical } from './singaporeTaxCalculator';
 import { classifyQuestion } from '../classification/questionClassifier';
 import { buildGroundedReasoningContext, type GroundedReasoningContext } from './groundingContextBuilder';
 import { executeStructuredLlmCall } from './aiTransport';
@@ -145,6 +146,7 @@ export function isAiFirstAdvisoryEligible(
   const normalizedQuery = normalizeAdvisoryText(query);
   const classification = classifyQuestion(normalizedQuery);
   if (classification.journalEntryRequired || classification.calculationRequired) return false;
+  if (evaluateSingaporeTaxPractical(normalizedQuery).length > 0) return false;
   if (isDefinitiveApplicabilityQuestion(normalizedQuery)) return false;
   if (isCaseSpecificStatutoryOutcomeQuestion(normalizedQuery)) return false;
   if (isStatutoryObligationQuestion(normalizedQuery)) return false;

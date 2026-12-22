@@ -327,5 +327,63 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     historicalPredecessorRecordId: 'GST_RATE_8_PERCENT_2023'
   },
 
+  IRAS_GST_COMPULSORY_REGISTRATION_TIMELINE: {
+    id: 'IRAS_GST_COMPULSORY_REGISTRATION_TIMELINE',
+    authority: 'IRAS',
+    authorityName: 'Inland Revenue Authority of Singapore (IRAS)',
+    sourcePublisher: 'Inland Revenue Authority of Singapore (IRAS)',
+    legalOrStandardInstrument: 'Goods and Services Tax Act 1993 — First Schedule & IRAS GST Registration Guidance',
+    actTitle: 'Do I need to register for GST',
+    actCode: 'GSTA1993',
+    sectionOrSchedule: 'First Schedule — Compulsory Registration Application Deadline & Effective Date',
+    ruleTitle: 'Compulsory GST Registration Application Deadline and Effective Date (Retrospective & Prospective Bases)',
+    category: 'TAX_GST',
+    principle: 'Under Singapore compulsory GST registration rules: (1) Retrospective basis — if a business\'s taxable turnover at the end of any calendar year (1 January to 31 December) exceeds SGD 1,000,000, it must apply to IRAS for GST registration within 30 days of the end of that calendar year (by 30 January of the following year), and its effective date of GST registration will be 1 March of that following year (the first day of the month after the month following the end of the calendar year), from which date it must charge and account for GST on standard-rated supplies; (2) Prospective basis — if at any time there are reasonable grounds to expect taxable turnover in the next 12 months to exceed SGD 1,000,000 (such as signed contracts or business agreements), the business must apply for GST registration within 30 days from the date of the forecast, and its effective date of GST registration will be the 31st day from the date of the forecast.',
+    application: 'Distinguish the calendar-year retrospective test (apply by 30 January of Year+1, effective 1 March of Year+1) from an earlier mid-year prospective trigger (apply within 30 days of forecast, effective on the 31st day).',
+    practicalRules: [
+      'Retrospective Basis: If taxable turnover for a calendar year exceeds SGD 1,000,000, submit the GST registration application by 30 January of the following year; effective date of registration is 1 March of that following year.',
+      'Prospective Basis: If at any time taxable turnover in the next 12 months is reasonably expected to exceed SGD 1,000,000, apply within 30 days of the forecast date; effective date of registration is the 31st day from that forecast date.'
+    ],
+    canonicalUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/gst-registration-deregistration/do-i-need-to-register-for-gst',
+    tags: ['compulsory gst registration', 'effective date of registration', '30 january', '1 march', 'retrospective gst registration', 'prospective gst registration', '1 million taxable turnover'],
+    sourceStatus: 'VERIFIED',
+    sourceType: 'CURATED_SUMMARY',
+    evidenceTier: 'OFFICIAL_GUIDANCE',
+    isVerbatimText: false,
+    effectiveDate: '2019-01-01',
+    validFrom: '2019-01-01',
+    lastVerifiedDate: '2026-09-26',
+    reviewAuditCycleDays: 90
+  },
+
+  IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE: {
+    id: 'IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE',
+    authority: 'IRAS',
+    authorityName: 'Inland Revenue Authority of Singapore (IRAS)',
+    sourcePublisher: 'Inland Revenue Authority of Singapore (IRAS)',
+    legalOrStandardInstrument: 'Goods and Services Tax Act 1993 — Section 16 & IRAS Charging GST Guidance',
+    actTitle: 'When to Charge Goods and Services Tax (GST)',
+    actCode: 'GSTA1993',
+    sectionOrSchedule: 'Section 16 — Standard-Rated Supply Output Tax & Tax Fraction',
+    ruleTitle: 'Calculating Output GST on GST-Exclusive and GST-Inclusive Local Standard-Rated Supplies (9%)',
+    category: 'TAX_GST',
+    principle: 'A GST-registered business making a local standard-rated supply of goods or services in Singapore must account for output GST to IRAS at the prevailing standard rate of 9% (effective from 1 January 2024). For a GST-exclusive amount, output GST equals 9% of the net value of supply. For a GST-inclusive consideration or payment at the 9% standard rate, output GST payable to IRAS is calculated using the tax fraction 9/109 of the gross GST-inclusive amount, and the net GST-exclusive value of supply is 100/109 of the gross amount.',
+    application: 'Apply 9% to GST-exclusive standard-rated consideration, or the tax fraction 9/109 to 9% GST-inclusive standard-rated consideration.',
+    practicalRules: [
+      'GST-Exclusive Supply: Output GST = 9% × net value of supply (gross invoice total = 109% of net value).',
+      'GST-Inclusive Supply: Output GST = 9/109 × gross GST-inclusive amount; net GST-exclusive value = 100/109 × gross amount.'
+    ],
+    canonicalUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/charging-gst-(output-tax)/when-to-charge-goods-and-services-tax-(gst)',
+    tags: ['output gst', 'gst-inclusive', '9/109', 'tax fraction', 'standard-rated supply', '9% gst', 'local standard-rated supply'],
+    sourceStatus: 'VERIFIED',
+    sourceType: 'CURATED_SUMMARY',
+    evidenceTier: 'OFFICIAL_GUIDANCE',
+    isVerbatimText: false,
+    effectiveDate: '2024-01-01',
+    validFrom: '2024-01-01',
+    lastVerifiedDate: '2026-09-26',
+    reviewAuditCycleDays: 90
+  }
+
   // -------------------------------------------------------------
 };

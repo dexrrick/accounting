@@ -67,7 +67,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sectionOrSchedule: 'Section 15(1)(k)',
     ruleTitle: 'Passenger Motor Car Expense and Capital Allowance Restrictions (with Exceptions)',
     category: 'TAX_INCOME',
-    principle: 'Section 15(1)(k) generally disallows outgoings and expenses (including employee reimbursements) in respect of qualifying passenger motor cars, subject to vehicle- and business-specific exceptions. Capital allowances on motor cars are governed separately by Sections 19 and 19A and are generally unavailable except under limited vehicle-specific rules. Vehicle category, registration date and use must be checked before deciding whether a deduction or allowance is available.',
+    principle: 'Under Section 15(1)(k) of the Income Tax Act 1947, running and operating outgoings and expenses (including petrol, maintenance, servicing, parking, ERP, road tax, motor insurance, and employee or director reimbursements) incurred on private passenger motor cars (such as S-plated passenger cars, and Q- or RU-plated business cars registered on or after 1 April 1998) are completely non-deductible against taxable income even when the car is used for business purposes such as client visits, subject to vehicle- and business-specific exceptions. Capital allowances under Sections 19 and 19A are likewise generally disallowed on such private passenger cars, and accounting depreciation must be added back. Narrow statutory exceptions apply only where the taxpayer carries on a car-hire or driving-instruction business, operates qualifying taxis under Section 15(1)(k)(i) and Section 15(2D), or uses qualifying foreign-registered cars exclusively outside Singapore for business.',
     application: 'Identify the vehicle category and registration date, how the car is used, and the type of cost. Distinguish tax depreciation from capital allowances and running-cost deductions; do not infer eligibility from a G/Y plate or the label “commercial vehicle”.',
     practicalRules: [
       'Running expenses for private cars (e.g. S-plated cars) and business cars (e.g. Q- and RU-plated cars registered on or after 1 April 1998) are generally non-deductible even when used for business. Direct costs and employee reimbursements are treated alike.',
@@ -77,8 +77,9 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
       'Capital allowances are generally unavailable for private and business cars. IRAS identifies exceptions for private-hire cars and instructional cars hired out or used for driving instruction in the business; the Acts also contain other narrowly conditioned exceptions, including for taxis, qualifying foreign-registered cars and specified legacy business service passenger vehicles. Confirm the exact statutory conditions before applying an exception. Qualifying vans, lorries and motorcycles used for business may qualify under Sections 19 or 19A.',
       'Accounting depreciation is not itself a tax deduction. Add it back where the vehicle is within the tax disallowance; assess any capital-allowance exception separately.'
     ],
-    canonicalUrl: 'https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P15-#pr15-',
+    canonicalUrl: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/business-expenses/tax-treatment-of-business-expenses-(m-r)',
     supplementaryOfficialSources: [
+      { title: 'Singapore Statutes Online — Income Tax Act 1947 Section 15(1)(k)', url: 'https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P15-#pr15-', authority: 'AGC' },
       { title: 'IRAS — Tax Treatment of Business Expenses (Motor Vehicle Expenses)', url: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/business-expenses/tax-treatment-of-business-expenses-%28m-r%29', authority: 'IRAS' },
       { title: 'IRAS — Capital Allowances (Motor Vehicles)', url: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/claiming-allowances/capital-allowances', authority: 'IRAS' }
     ],
@@ -130,12 +131,14 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     id: 'ITA_SUTE_PTE_TAX_EXEMPTION',
     authority: 'IRAS',
     authorityName: 'Inland Revenue Authority of Singapore (IRAS)',
+    sourcePublisher: 'Inland Revenue Authority of Singapore (IRAS)',
+    legalOrStandardInstrument: 'Income Tax Act 1947 — Section 43 & Tax Exemption Schemes',
     actTitle: 'Income Tax Act 1947',
     actCode: 'ITA1947',
     sectionOrSchedule: 'Section 43 & Tax Exemption Schemes',
     ruleTitle: 'Corporate Income Tax (CIT) Rate & Tax Exemption Schemes (SUTE & PTE)',
     category: 'TAX_INCOME',
-    principle: 'Headline corporate income tax rate in Singapore is a flat 17%. Qualifying companies enjoy Start-Up Tax Exemption (SUTE) or Partial Tax Exemption (PTE).',
+    principle: 'The headline corporate income tax rate in Singapore is a flat 17% on chargeable income. Under the Start-Up Tax Exemption (SUTE) scheme for qualifying new Singapore-incorporated tax-resident companies in each of their first 3 consecutive Years of Assessment (YAs), 75% of the first SGD 100,000 of normal chargeable income and 50% of the next SGD 100,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 125,000 per YA; investment holding and property development companies for sale/investment are excluded, and shareholding conditions require no more than 20 individual shareholders or at least one individual holding at least 10% of issued ordinary shares). Under the Partial Tax Exemption (PTE) scheme for all other companies from YA 2020 onwards, 75% of the first SGD 10,000 and 50% of the next SGD 190,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 102,500 per YA).',
     application: 'Reduces effective corporate tax significantly below 17%.',
     practicalRules: [
       'Headline Corporate Tax Rate: 17% on chargeable income.',
@@ -143,8 +146,16 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
       'Partial Tax Exemption (PTE) for all other companies:\n  - 75% exemption on the first SGD 10,000\n  - 50% exemption on the next SGD 190,000\n  - Maximum tax exemption of SGD 102,500.',
       'SUTE Qualifying Conditions: Incorporated in Singapore, tax resident in Singapore, max 20 individual shareholders (or at least 1 individual holding $\\ge 10\\%$ of ordinary shares).'
     ],
-    canonicalUrl: 'https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P111-#pr43-',
-    tags: ['tax rate', 'sute', 'pte', 'corporate tax', 'tax exemption', '17%']
+    canonicalUrl: 'https://www.iras.gov.sg/quick-links/tax-rates/corporate-income-tax-rates',
+    tags: ['tax rate', 'sute', 'pte', 'corporate tax', 'tax exemption', '17%'],
+    sourceStatus: 'VERIFIED',
+    sourceType: 'CURATED_SUMMARY',
+    evidenceTier: 'OFFICIAL_GUIDANCE',
+    isVerbatimText: false,
+    effectiveDate: '2020-01-01',
+    validFrom: '2020-01-01',
+    lastVerifiedDate: '2026-09-26',
+    reviewAuditCycleDays: 90
   },
 
   IRAS_FORM_CS_LITE_CRITERIA: {
@@ -156,7 +167,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sectionOrSchedule: 'Form C-S / Form C-S (Lite) / Form C Guidelines',
     ruleTitle: 'Eligibility Criteria for Form C-S and Form C-S (Lite) Tax Filing',
     category: 'TAX_INCOME',
-    principle: 'For YA 2026, Singapore-incorporated companies satisfying the Form C-S eligibility conditions may file a simplified return without attaching financial statements or tax computations. Companies with annual revenue of SGD 200,000 or below that qualify for Form C-S may choose Form C-S (Lite).',
+    principle: 'Singapore-incorporated companies may file Form C-S (without attaching financial statements or tax computations, which must still be prepared and retained) if all four conditions are met: (1) incorporated in Singapore; (2) annual revenue of SGD 5 million or below; (3) only derives income taxable at the prevailing corporate income tax rate of 17% (one-tier tax-exempt Singapore dividends and specified Section 13(8) exempt foreign income remain permitted); and (4) not claiming carry-back of current-year capital allowances or losses, group relief, investment allowance, foreign tax credit, or tax deducted at source for that Year of Assessment. Qualifying companies with annual revenue of SGD 200,000 or below may file Form C-S (Lite). Otherwise, Form C is required. The e-filing deadline is 30 November of the Year of Assessment.',
     application: 'Check annual revenue, tax rate of income and disqualifying claims before choosing a return type.',
     practicalRules: [
       'Form C-S (Lite): First satisfy Form C-S conditions; annual revenue must be SGD 200,000 or below.',
@@ -199,7 +210,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
       'A waiver of the shareholding test may be available in qualifying circumstances; do not assume it applies.'
     ],
     canonicalUrl: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/unutilised-items-%28capital-allowances-trade-losses-donations%29',
-    tags: ['loss carry forward', 'section 37', 'tax losses', 'substantial shareholding', 'sst 50%', 'unabsorbed losses'],
+    tags: ['loss carry forward', 'loss carry-forward', 'carry-forward', 'section 37', 'tax losses', 'substantial shareholding', 'sst 50%', 'unabsorbed losses'],
     sourceStatus: 'VERIFIED',
     sourceType: 'CURATED_SUMMARY',
     evidenceTier: 'OFFICIAL_GUIDANCE',
@@ -417,7 +428,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sectionOrSchedule: 'Section 14N',
     ruleTitle: 'Deduction for Renovation and Refurbishment (R&R) Costs',
     category: 'TAX_INCOME',
-    principle: 'Under Section 14N of the Income Tax Act 1947, qualifying non-structural renovation or refurbishment expenditure for a continuing trade, business or profession may be deducted, subject to a SGD 300,000 cap for each fixed 3-year period beginning YA 2025. For the first fixed period, YA 2025 to YA 2027, a taxpayer whose existing relevant period does not coincide with that period receives a refreshed SGD 300,000 cap. A 1-year write-off may be elected for qualifying expenditure incurred from YA 2025.',
+    principle: 'Under Section 14N of the Income Tax Act 1947, qualifying non-structural renovation or refurbishment expenditure (such as flooring, floor tiles, fixed partitions, false ceilings, wall coverings, doors, general lighting, and electrical installations) incurred for a continuing trade, business or profession is normally deducted on a straight-line basis as one-third deduction in each of 3 consecutive Years of Assessment (YAs), subject to a SGD 300,000 cap for each fixed 3-year period beginning YA 2025 (YA 2025 to YA 2027, YA 2028 to YA 2030, etc.). For the first fixed period, YA 2025 to YA 2027, a taxpayer whose existing relevant period does not coincide with that period receives a refreshed SGD 300,000 cap. An irrevocable 1-year write-off may be elected for qualifying expenditure incurred from YA 2025.',
     application: 'Check the YA from the company’s basis period, qualifying work, trade continuity, the remaining fixed-period cap, whether the transitional refreshed cap applies, and any irrevocable 1-year election before calculating a deduction.',
     practicalRules: [
       'Cap: SGD 300,000 for each fixed 3-year period: YA 2025–2027, YA 2028–2030, YA 2031–2033, and each later consecutive period.',
@@ -464,5 +475,65 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     ],
     canonicalUrl: 'https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P15-#pr14C-',
     tags: ['eis', 'enterprise innovation scheme', '400% deduction', 'r&d tax deduction', 'section 14c', 'intangibles tax']
+  },
+
+  ITA_SEC14_5_MEDICAL_EXPENSE_CAP: {
+    id: 'ITA_SEC14_5_MEDICAL_EXPENSE_CAP',
+    authority: 'IRAS',
+    authorityName: 'Inland Revenue Authority of Singapore (IRAS)',
+    sourcePublisher: 'Inland Revenue Authority of Singapore (IRAS)',
+    legalOrStandardInstrument: 'Income Tax Act 1947',
+    actTitle: 'Income Tax Act 1947',
+    actCode: 'ITA1947',
+    sectionOrSchedule: 'Section 14(5) — Medical Expenses Cap',
+    ruleTitle: 'Corporate Income Tax Deduction Cap on Employee Medical Expenses (1% vs 2% of Remuneration)',
+    category: 'TAX_INCOME',
+    principle: 'Under Section 14(5) of the Income Tax Act 1947 and IRAS business-expense guidance, employee medical expenses incurred by an employer are generally tax-deductible up to a cap of 1% of total employee remuneration accrued for the basis period. The deduction cap increases to 2% of total employee remuneration only if the employer implements the Portable Medical Benefits Scheme (PMBS), the Transferable Medical Insurance Scheme (TMIS), or provides inpatient medical insurance benefits in the form of portable medical shield plans. Total employee remuneration includes employees\' salaries, allowances, bonuses, directors\' remuneration, and employer CPF contributions, excluding directors\' fees, medical expenses, skills development levy, and benefits-in-kind. Any medical expense exceeding the applicable 1% or 2% remuneration cap is non-deductible and must be added back in the corporate tax computation.',
+    application: 'Compute 1% (or 2% if qualifying portable medical benefits apply) of total qualifying employee remuneration for the year; deduct medical expenses up to that cap and disallow any excess.',
+    practicalRules: [
+      'Default Cap (1%): Medical expenses are capped at 1% of total qualifying employee remuneration accrued for the basis period.',
+      'Enhanced Cap (2%): Cap increases to 2% only where the employer implements PMBS, TMIS, or qualifying portable inpatient medical shield plans.',
+      'Excess Add-Back: Medical expenses exceeding the applicable 1% or 2% remuneration cap are non-deductible and must be added back in the corporate tax computation.'
+    ],
+    canonicalUrl: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/business-expenses/tax-treatment-of-business-expenses-(m-r)',
+    tags: ['iras-cit-medical-expenses', 'medical expenses', '1% remuneration', '2% portable medical', 'portable medical benefits scheme', 'section 14(5)'],
+    sourceStatus: 'VERIFIED',
+    sourceType: 'CURATED_SUMMARY',
+    evidenceTier: 'OFFICIAL_GUIDANCE',
+    isVerbatimText: false,
+    effectiveDate: '2004-04-01',
+    validFrom: '2004-04-01',
+    lastVerifiedDate: '2026-09-26',
+    reviewAuditCycleDays: 90
+  },
+
+  IRAS_BASIS_PERIOD_FIRST_ACCOUNTS: {
+    id: 'IRAS_BASIS_PERIOD_FIRST_ACCOUNTS',
+    authority: 'IRAS',
+    authorityName: 'Inland Revenue Authority of Singapore (IRAS)',
+    sourcePublisher: 'Inland Revenue Authority of Singapore (IRAS)',
+    legalOrStandardInstrument: 'Income Tax Act 1947 & IRAS Basic Guide to Corporate Income Tax',
+    actTitle: 'IRAS Basic Guide to Corporate Income Tax for Companies',
+    actCode: 'ITA1947',
+    sectionOrSchedule: 'Section 35 — Basis Period and First Set of Financial Statements',
+    ruleTitle: 'Determination of Basis Period and Year of Assessment (Including First Accounts Exceeding 12 Months)',
+    category: 'TAX_INCOME',
+    principle: 'In Singapore, corporate income tax is assessed on a preceding-year basis: the basis period for any Year of Assessment (YA) is generally the 12-month financial year ending in the calendar year immediately preceding that YA. Because a tax basis period generally cannot exceed 12 months, when a newly incorporated company closes its first set of financial statements covering a period longer than 12 months (for example, a 15-month period from incorporation to its first Financial Year End), IRAS requires the company to split that period into two separate basis periods assessed across two consecutive Years of Assessment anchored to its chosen Financial Year End (FYE): the second basis period covers the final 12 months ending on the first FYE, and the first basis period covers the initial months from incorporation up to the day before that 12-month period. Income and expenses must be directly identified and attributed to each respective basis period from actual accounting records (or time-apportioned where direct identification is not reasonably practicable), with separate tax computations and returns filed for each of the two YAs.',
+    application: 'Anchor the final 12 months to the chosen FYE as the second basis period, treat the initial months from incorporation as the first basis period, attribute income and expenses to each period, and determine each YA as the calendar year following the year in which each basis period ends.',
+    practicalRules: [
+      'Maximum 12-Month Basis Period: A corporate tax basis period generally cannot exceed 12 months even if the first statutory financial statements cover more than 12 months.',
+      'Backwards-Anchored Split: Anchor 12 months back from the first Financial Year End (FYE) as the second basis period, and assign the earlier initial months from incorporation as the first basis period.',
+      'Separate YAs and Attribution: File separate tax computations and returns for each of the two consecutive YAs, attributing income and expenses directly from accounting records (or time-apportioning where direct identification is not reasonably practicable).'
+    ],
+    canonicalUrl: 'https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/basic-guide-to-corporate-income-tax-for-companies',
+    tags: ['basis period', 'year of assessment', 'first set of financial statements', 'first accounts exceeding 12 months', '15-month period', 'incorporation basis period'],
+    sourceStatus: 'VERIFIED',
+    sourceType: 'CURATED_SUMMARY',
+    evidenceTier: 'OFFICIAL_GUIDANCE',
+    isVerbatimText: false,
+    effectiveDate: '2000-01-01',
+    validFrom: '2000-01-01',
+    lastVerifiedDate: '2026-09-26',
+    reviewAuditCycleDays: 90
   }
 };

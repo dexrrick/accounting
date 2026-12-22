@@ -143,6 +143,7 @@ function filterContextualTopics<T extends QueryTopic>(query: string, topics: rea
   const generalWhtTreatyEffect = topics.some(topic => topic.id === 'iras-wht-treaty-relief') &&
     !queryHasSpecificWhtTreatyScope(query);
   const individualDtaScope = /\b(?:individuals?|employees?|employment|secondments?|personal(?:\s+(?:income|tax))?)\b/i.test(q);
+  const hasGstReverseChargeContext = /\b(?:gst|goods\s+and\s+services\s+tax|reverse\s+charge|imported\s+services?|b2b\s+imported)\b/i.test(q);
   return topics.filter(topic =>
     !(cpfTimingOnly && topic.id === 'cpf_contribution_rates') &&
     !(generalWhtTreatyEffect && topic.id === 'iras-double-tax-agreements') &&
@@ -150,7 +151,8 @@ function filterContextualTopics<T extends QueryTopic>(query: string, topics: rea
     !(passengerCarInputTaxContext && !hasSeparateGstWorkstream && topic.domainId === 'IRAS_GST' &&
       !['iras-gst-blocked-input-tax', 'iras-gst-motor-vehicles'].includes(topic.id)) &&
     !(hasCashTopUpReliefRequest && !hasSeparateCompulsoryCpfReliefRequest && topic.id === 'iras-individual-cpf-relief') &&
-    !(cmsLicensingIsLfmcScoped && topic.id === 'mas-cms-licence')
+    !(cmsLicensingIsLfmcScoped && topic.id === 'mas-cms-licence') &&
+    !(topic.id === 'gst_reverse_charge' && !hasGstReverseChargeContext)
   );
 }
 
