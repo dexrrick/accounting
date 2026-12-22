@@ -20,6 +20,7 @@ import {
 } from '../verification/claimEvidenceVerifier';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { evaluateIrasApplications } from './irasApplicationEvaluator';
+import { evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { createIrasEvidencePresentation } from '../utils/irasEvidencePresentation';
 import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
@@ -1104,12 +1105,36 @@ export function renderIrasEvidenceResponse(
     : undefined;
   const calculation = validatedGeneralRuleForRendering ? undefined
     : computeVerifiedStandardGst(query, quality.eligibleRecords, quality.targetDate, unresolvedGstFacts(context));
-  const applicationConclusions = !validatedGeneralRuleForRendering && quality.uncoveredTopicIds.length === 0
+  const practicalEvaluations = validatedGeneralRuleForRendering
+    ? []
+    : evaluateSingaporeTaxPractical(query, quality.eligibleRecords, quality.targetDate)
+        .filter(item => quality.eligibleRecords.some(record => record.id === item.sourceRecordId));
+  const nonProvisionalUncoveredTopics = quality.uncoveredTopicIds.filter(id => !id.startsWith('iras-authority-query-'));
+  const canCloseProvisionalWithPractical = practicalEvaluations.length > 0 && nonProvisionalUncoveredTopics.length === 0;
+  const effectivePresentationQuality = !validatedGeneralRuleForRendering && canCloseProvisionalWithPractical && quality.uncoveredTopicIds.length > 0
+    ? {
+        ...presentationQuality,
+        status: quality.missingFacts.length > 0
+          ? 'LIMITED' as const
+          : quality.eligibleRecords.every(record => record.provenance === 'LOCAL_STATIC')
+            ? 'LOCAL_SUFFICIENT' as const
+            : 'RETRIEVED_SUFFICIENT' as const,
+        coveredTopicIds: [...presentationQuality.coveredTopicIds, ...quality.uncoveredTopicIds],
+        uncoveredTopicIds: [] as string[],
+        uncoveredConcepts: [] as string[]
+      }
+    : presentationQuality;
+  const applicationConclusions = !validatedGeneralRuleForRendering &&
+      (quality.uncoveredTopicIds.length === 0 || canCloseProvisionalWithPractical)
     ? evaluateIrasApplications(query, quality.eligibleRecords, quality.targetDate)
     : [];
-  const missingFacts = validatedGeneralRuleForRendering
+  const practicalIds = practicalEvaluations.map(item => item.id);
+  const rawMissingFacts = validatedGeneralRuleForRendering
     ? context.missingFacts.filter(fact => whtScope && fact === IRAS_WHT_CASE_FACTS)
     : [...new Set([...context.missingFacts, ...quality.missingFacts])];
+  const missingFacts = validatedGeneralRuleForRendering
+    ? rawMissingFacts
+    : filterRedundantPracticalMissingFacts(rawMissingFacts, practicalIds);
   const hasCompleteGeneralRuleAnswer = validatedGeneralExplainRule &&
     (quality.status === 'LOCAL_SUFFICIENT' || quality.status === 'RETRIEVED_SUFFICIENT') &&
     quality.uncoveredTopicIds.length === 0 && !(quality.uncoveredConcepts?.length) &&
@@ -1127,6 +1152,12 @@ export function renderIrasEvidenceResponse(
       ? ` [Rate evidence](<${record.canonicalSourceUrl || record.officialSourceUrl}>)`
       : '';
     lines.push(`Output GST: SGD ${calculation.outputTax.toFixed(2)} (${(calculation.rate * 100).toFixed(2).replace(/\.00$/, '')}% of SGD ${calculation.netAmount.toFixed(2)}). Invoice total: SGD ${calculation.invoiceTotal.toFixed(2)}. Calculated deterministically from the dated local rate and the stated aligned supply, invoice and payment dates.${rateLink ? `${rateLink}.` : ''}`);
+  } else if (practicalEvaluations.length > 0) {
+    const primaryPractical = practicalEvaluations[0];
+    lines.push(primaryPractical.directAnswer);
+    if (primaryPractical.calculationBreakdown.length > 0) {
+      lines.push(`Calculation & breakdown:\n${primaryPractical.calculationBreakdown.map(step => `- ${step}`).join('\n')}`);
+    }
   }
   if (context.classification.multiAuthority) lines.push('This evidence review covers the IRAS component. Other authority requirements have not been verified by this tax evidence check.');
   if (treatment) lines.push(treatment);
@@ -1139,10 +1170,11 @@ export function renderIrasEvidenceResponse(
   if (mode === 'PROVIDER_FAILURE') lines.push('The provider could not complete the answer. The available source evidence is shown below.');
   if (mode === 'PROVIDER_NO_CLAIMS') lines.push('The provider returned no verifiable tax claims. Only complete source paragraphs that passed claim verification are shown below.');
   if (answerPath === 'PROVIDER_CLAIMS_REJECTED') lines.push('The provider claims did not pass verification. Independently selected source quotations are shown below if they also pass the evidence checks.');
-  if (presentationQuality.status === 'INSUFFICIENT' || presentationQuality.uncoveredTopicIds.length > 0 ||
+  if (!canCloseProvisionalWithPractical && (
+      effectivePresentationQuality.status === 'INSUFFICIENT' || effectivePresentationQuality.uncoveredTopicIds.length > 0 ||
       (validatedGeneralRuleForRendering &&
         ((quality.status !== 'LOCAL_SUFFICIENT' && quality.status !== 'RETRIEVED_SUFFICIENT') ||
-          Boolean(presentationQuality.uncoveredConcepts?.length)))) {
+          Boolean(effectivePresentationQuality.uncoveredConcepts?.length))))) {
     lines.push('The available verified evidence does not cover the full tax question. I cannot establish the tax treatment from it.');
   }
   if (generalRuleGapMessage) lines.push(generalRuleGapMessage);
@@ -1151,6 +1183,17 @@ export function renderIrasEvidenceResponse(
     const verifiedUrl = hasVerifiedSourceUrlProvenance(record) && (record.canonicalSourceUrl || record.officialSourceUrl);
     const linkLabel = record.sourceType === 'CURATED_SUMMARY' || record.isVerbatimText === false
       ? 'Related IRAS guidance page' : 'Supporting rule';
+    const matchedPractical = !calculation
+      ? practicalEvaluations.find(item => item.sourceRecordId === conclusion.sourceRecordId)
+      : undefined;
+    if (matchedPractical && conclusion.text === matchedPractical.directAnswer) {
+      if (matchedPractical.conditionsAndAssumptions.length > 0) {
+        lines.push(`Conditions & assumptions:\n${matchedPractical.conditionsAndAssumptions.map(item => `- ${item}`).join('\n')}${verifiedUrl ? `\n[${linkLabel}](<${verifiedUrl}>).` : ''}`);
+      } else if (verifiedUrl) {
+        lines.push(`[${linkLabel}](<${verifiedUrl}>).`);
+      }
+      continue;
+    }
     lines.push(`${conclusion.text}${verifiedUrl ? ` [${linkLabel}](<${verifiedUrl}>).` : ''}`);
   }
   if (missingFacts.length > 0) {
@@ -1175,7 +1218,7 @@ export function renderIrasEvidenceResponse(
         lines.push(`> ${claim.text.replace(/\n/g, '\n> ')}\n\n${sourceLabel} — ${record.provenance === 'LIVE_EXTERNAL' ? 'retrieved official evidence' : 'validated local evidence'}${urlNote}${scope}.`);
       }
     }
-    if (!calculation && applicationConclusions.length === 0 && !validatedGeneralRuleForRendering) {
+    if (!calculation && applicationConclusions.length === 0 && practicalEvaluations.length === 0 && !validatedGeneralRuleForRendering) {
       lines.push('This evidence states the recorded rules; it does not by itself confirm that every condition is met in this case.');
     }
   } else if (omittedGovernmentClaims.length > 0) {
@@ -1186,16 +1229,19 @@ export function renderIrasEvidenceResponse(
   const irasEvidencePresentation = createIrasEvidencePresentation({
     query,
     classification: context.classification,
-    quality: presentationQuality,
+    quality: effectivePresentationQuality,
     acceptedClaims: presentationClaims,
     missingFacts,
     existingFactPrompts: validatedGeneralRuleForRendering ? [] : deterministicScenario?.missingFields?.map(field => field.prompt) || [],
     applicationConclusions,
-    hasVerifiedCalculation: Boolean(calculation),
+    hasVerifiedCalculation: Boolean(calculation || practicalEvaluations.some(item => item.certainty === 'DETERMINISTIC')),
     hasApplicationUncertainty: !calculation && applicationConclusions.length === 0 &&
+      practicalEvaluations.length === 0 &&
       !validatedGeneralRuleForRendering && !hasCompleteGeneralRuleAnswer,
     isGeneralRuleRequest: validatedGeneralRuleForRendering,
-    calculationLead: calculation ? lines.find(line => line.startsWith('Output GST:')) : undefined
+    calculationLead: calculation
+      ? lines.find(line => line.startsWith('Output GST:'))
+      : practicalEvaluations[0]?.directAnswer
   });
   const hasCompleteDeterministicJournal = Boolean(
     deterministicScenario?.isComplete &&
@@ -1211,9 +1257,12 @@ export function renderIrasEvidenceResponse(
     rawQuery: query, transactionTitle: 'IRAS evidence review',
     functionalCurrency: deterministicScenario?.functionalCurrency || 'SGD',
     transactionCurrency: deterministicScenario?.transactionCurrency || 'SGD',
-    authorityStatus: (calculation && missingFacts.length === 0) || hasCompleteGeneralRuleAnswer ? 'DETERMINISTIC' : 'CONDITIONAL',
-    isComplete: Boolean((calculation || hasCompleteGeneralRuleAnswer) && presentationQuality.uncoveredTopicIds.length === 0 &&
-      !(presentationQuality.uncoveredConcepts?.length) && missingFacts.length === 0), missingFacts,
+    authorityStatus: (calculation && missingFacts.length === 0) ||
+      (practicalEvaluations.some(item => item.certainty === 'DETERMINISTIC') && missingFacts.length === 0) ||
+      hasCompleteGeneralRuleAnswer ? 'DETERMINISTIC' : 'CONDITIONAL',
+    isComplete: Boolean((calculation || practicalEvaluations.some(item => item.certainty === 'DETERMINISTIC') || hasCompleteGeneralRuleAnswer) &&
+      effectivePresentationQuality.uncoveredTopicIds.length === 0 &&
+      !(effectivePresentationQuality.uncoveredConcepts?.length) && missingFacts.length === 0), missingFacts,
     ...(hasCompleteDeterministicJournal
       ? {
           hasCompleteDeterministicJournal: true,

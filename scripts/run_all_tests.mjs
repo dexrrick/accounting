@@ -208,6 +208,7 @@ const testSuites = [
   { name: 'Singapore Statutory Engine', file: 'test_statutory_engine.mjs', layer: 'accounting-invariants', tier: 'full' },
   { name: 'Universal Accounting Engine & FX', file: 'test_universal.mjs', layer: 'accounting-invariants', tier: 'full' },
   { name: 'Practical Statutory Synthesis Acceptance', file: 'test_synthesis_practical_answers.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
+  { name: 'Practical IRAS/GST Calculators & Option A Tiered Provenance', file: 'test_practical_iras_gst_and_option_a.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Phase 6A Bookkeeping Lifecycle & Boundary Isolation', file: 'test_phase6_bookkeeping_lifecycle.mjs', layer: 'accounting-invariants', tier: 'smoke' }
 ];
 

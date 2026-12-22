@@ -1,4 +1,5 @@
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
+import { evaluateSingaporeTaxPractical } from './singaporeTaxCalculator';
 
 export interface IrasApplicationConclusion {
   text: string;
@@ -54,5 +55,19 @@ export function evaluateIrasApplications(
       });
     }
   }
+
+  const practicalResults = evaluateSingaporeTaxPractical(query, eligibleRecords, targetDate);
+  for (const result of practicalResults) {
+    if (conclusions.some(existing => existing.sourceRecordId === result.sourceRecordId)) continue;
+    const record = admittedLocalRecord(eligibleRecords, result.sourceRecordId, targetDate);
+    if (record) {
+      conclusions.push({
+        sourceRecordId: record.id,
+        certainty: result.certainty,
+        text: result.summaryText
+      });
+    }
+  }
+
   return conclusions;
 }

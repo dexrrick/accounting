@@ -93,11 +93,20 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\bemployment\s+benefits?\b/i.test(query);
   const employeeBenefitsTaxContext = employmentBenefitSubject && namesEmploymentRecipient &&
     /\b(?:tax(?:able|ability|ed)?|income\s+tax|perquisites?|benefits?\s+in\s+kind)\b/i.test(query);
-  const individualTaxContext = /\b(?:individual|personally|my (?:income|salary|tax)|i (?:earn|receive)|singapore tax resident|tax resident in singapore|employee|employment income|salary|wages|secondment|overseas posting|non[ -]resident individual|non[ -]resident employee)\b/i.test(query) || employeeBenefitsTaxContext;
+  const corporateMedicalExpenseCapContext =
+    /\bmedical(?:\s+expenses?|\s+costs?|\s+bills?)?\b/i.test(query) &&
+    /\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?)\b/i.test(query) &&
+    /\b(?:deduct\w*|add[- ]back|cap|1%|2%|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b/i.test(query) &&
+    !/\b(?:taxable\s+(?:to|for|on)\s+(?:the\s+)?employee|employee['’]s\s+taxable\s+income|benefit[- ]in[- ]kind|ir8a|ais)\b/i.test(query);
+  const individualTaxContext = !corporateMedicalExpenseCapContext && (
+    /\b(?:individual|personally|my (?:income|salary|tax)|i (?:earn|receive)|singapore tax resident|tax resident in singapore|employee|employment income|salary|wages|secondment|overseas posting|non[ -]resident individual|non[ -]resident employee)\b/i.test(query) ||
+    employeeBenefitsTaxContext
+  );
   // A company or employer can be mentioned in an individual employee query.
   // Treat it as the taxpayer only where the query is not framed around an
   // individual's employment, or the company is explicitly the income/tax subject.
-  const explicitlyCorporateTaxTarget = /\b(?:corporate tax|company tax|form c(?:-s|\b)|business income|trade or business|company profits?|branch profits?|company income|company deductions?|company taxable profits?|corporate deductions?)\b/i.test(query);
+  const explicitlyCorporateTaxTarget = corporateMedicalExpenseCapContext ||
+    /\b(?:corporate tax|company tax|form c(?:-s|\b)|business income|trade or business|company profits?|branch profits?|company income|company deductions?|company taxable profits?|corporate deductions?)\b/i.test(query);
   const corporateTaxContext = explicitlyCorporateTaxTarget ||
     (/\b(?:company|companies|corporation)\b/i.test(query) && !individualTaxContext && !employeeBenefitsTaxContext);
   const taxOutcomeContext = /\b(?:tax(?:able|ed|ability|ation)?|exempt(?:ion)?|chargeable)\b/i.test(query);
@@ -123,6 +132,11 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:tax|iras|disposal|exemption|safe harbour|safe harbor)\b/i.test(q) &&
     !explicitAccountingIntent &&
     !/\b(?:acra|companies act|share class rights|allotment|annual return|corporate filing)\b/i.test(q);
+  const irasBasisPeriodOnlyContext =
+    /\biras\b/i.test(query) &&
+    /\b(?:basis\s+period|year\s+of\s+assessment|\bya\b)\b/i.test(query) &&
+    /\b(?:first\s+(?:set\s+of\s+)?(?:financial\s+statements|accounts)|newly\s+incorporated|incorporation)\b/i.test(query) &&
+    !/\b(?:acra|agm|annual[- ]returns?|xbrl|audit\s+exemption|companies\s+act|section\s*(?:175|197|201|205c)|journal|bookkeeping|double\s+entr\w*|debit|credit|sfrs|ifrs|ias\s*\d+|recognition|accounting\s+(?:treatment|entr\w*|standard\w*))\b/i.test(entryIntentQuery);
   const topicMetadata = allTopicMetadata.filter(topic =>
     !(foreignTaxOnlyContext && topic.domainId.startsWith('IRAS_')) &&
     !(individualTaxContext && !corporateTaxContext && topic.domainId === 'IRAS_CORPORATE_TAX') &&
@@ -130,6 +144,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     !(individualTaxContext && !employerComplianceContext && topic.domainId === 'IRAS_EMPLOYER_TAX' && /\b(?:foreign|overseas|cross[ -]border|tax resident|double tax|tax credit)\b/i.test(query)) &&
     !(passengerCarTaxOnlyContext && topic.domainId.startsWith('ACCOUNTING_')) &&
     !(employmentTaxAssessmentContext && topic.domainId.startsWith('ACRA_')) &&
+    !(irasBasisPeriodOnlyContext && !topic.domainId.startsWith('IRAS_')) &&
     !(withholdingDueDateOnlyContext && topic.id === 'iras-withholding-tax') &&
     !(section13wTaxOnlyContext && [
       'acra_preference-shares', 'acra_share-transfers', 'acra_share-allotments',
@@ -172,7 +187,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     q.includes('trade discount') ||
     q.includes('balance sheet') ||
     q.includes('p&l') ||
-    (!isAcraXbrlFilingAdvisory && (q.includes('financial statement') || q.includes('financial statements'))) ||
+    (!isAcraXbrlFilingAdvisory && !irasBasisPeriodOnlyContext && (q.includes('financial statement') || q.includes('financial statements'))) ||
     q.includes('statement of profit') ||
     q.includes('statement of comprehensive income') ||
     q.includes('restatement') ||
@@ -388,7 +403,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   if (hasMasFunds && !domains.some(domain => domain.startsWith('MAS_'))) addDomainIfMissing('MAS_FUND_MANAGEMENT');
   if (hasTax) {
     if (/\b(ir21|ir8a|ir8s|ais)\b/i.test(q)) addDomainIfMissing('IRAS_EMPLOYER_TAX');
-    else if (corporateTaxContext && (hasPartialTaxExemption || /\b(corporate tax|company tax|income tax|tax deduct\w*|deductib\w*|capital allowance|form c|sute|section 14|section 15|section 19|transfer pricing|tax loss|group relief|withholding tax|eci)\b/i.test(q))) addDomainIfMissing('IRAS_CORPORATE_TAX');
+    else if (corporateTaxContext && (corporateMedicalExpenseCapContext || irasBasisPeriodOnlyContext || hasPartialTaxExemption || /\b(corporate tax|company tax|income tax|tax deduct\w*|deductib\w*|capital allowance|form c|sute|section 14|section 15|section 19|transfer pricing|tax loss|group relief|withholding tax|eci)\b/i.test(q))) addDomainIfMissing('IRAS_CORPORATE_TAX');
     else if (employeeBenefitsTaxContext || /\b(benefits-in-kind|benefits in kind)\b/i.test(q)) addDomainIfMissing('IRAS_EMPLOYER_TAX');
     else if (individualTaxContext) addDomainIfMissing('IRAS_INDIVIDUAL_TAX');
     else if (/\b(personal tax|individual tax|tax residency|tax resident|183[- ]day|personal relief)\b/i.test(q)) addDomainIfMissing('IRAS_INDIVIDUAL_TAX');
@@ -754,7 +769,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     currentInformationRequired,
     accountingAnalysisRequired: hasAccounting,
     taxAnalysisRequired: hasTax || hasGst,
-    regulatoryAnalysisRequired: hasCorporate || hasPayroll || hasEmployment || topicMetadata.some(topic => !topic.domainId.startsWith('ACCOUNTING_')),
+    regulatoryAnalysisRequired: !irasBasisPeriodOnlyContext && (hasCorporate || hasPayroll || hasEmployment || topicMetadata.some(topic => !topic.domainId.startsWith('ACCOUNTING_'))),
     calculationRequired,
     journalEntryRequired,
     missingFacts,

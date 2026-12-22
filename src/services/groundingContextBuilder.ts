@@ -79,6 +79,7 @@ import {
 } from '../retrieval/acraAnnualReturnFilingRule';
 import { formatIrasEvidencePrompt, renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEvidencePolicy';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
+import { evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
 import type { AuthorityAdmittedDocumentContext, AuthorityEvidenceScope } from '../types/authorityEvidence';
 import {
   buildSemanticDiscoveryQuery,
@@ -705,6 +706,69 @@ function applyStandaloneGstCalculationCoverage(
     status,
     coveredTopicIds: [...assessment.coveredTopicIds, ...uncoveredProvisionalIds],
     uncoveredTopicIds,
+    ...(uncoveredConceptGroups && Object.keys(uncoveredConceptGroups).length > 0
+      ? { uncoveredConceptGroups }
+      : { uncoveredConceptGroups: undefined })
+  };
+}
+
+function applyPracticalTaxEvaluationCoverage(
+  query: string,
+  assessment: EvidenceQualityAssessment
+): EvidenceQualityAssessment {
+  const practicalResults = evaluateSingaporeTaxPractical(query, assessment.eligibleRecords, assessment.targetDate);
+  const eligibleIds = new Set(assessment.eligibleRecords.map(record => record.id));
+  const matchedPracticalResults = practicalResults.filter(result => eligibleIds.has(result.sourceRecordId));
+  if (matchedPracticalResults.length === 0) {
+    return assessment;
+  }
+  const filteredMissingFacts = filterRedundantPracticalMissingFacts(
+    assessment.missingFacts,
+    matchedPracticalResults.map(result => result.id)
+  );
+  const canCloseProvisionalTopics =
+    assessment.uncoveredTopicIds.length > 0 &&
+    assessment.uncoveredTopicIds.every(id => id.startsWith('iras-authority-query-'));
+  if (!canCloseProvisionalTopics) {
+    if (filteredMissingFacts.length === assessment.missingFacts.length) {
+      return assessment;
+    }
+    const status: EvidenceQualityAssessment['status'] = assessment.status === 'INSUFFICIENT'
+      ? 'INSUFFICIENT'
+      : filteredMissingFacts.length > 0 || assessment.uncoveredTopicIds.length > 0
+        ? 'LIMITED'
+        : assessment.eligibleRecords.every(record => record.provenance === 'LOCAL_STATIC')
+          ? 'LOCAL_SUFFICIENT'
+          : 'RETRIEVED_SUFFICIENT';
+    return {
+      ...assessment,
+      status,
+      missingFacts: filteredMissingFacts
+    };
+  }
+  const coveredProvisionalIds = [...assessment.uncoveredTopicIds];
+  const covered = new Set(coveredProvisionalIds);
+  const uncoveredTopicIds = assessment.uncoveredTopicIds.filter(id => !covered.has(id));
+  const uncoveredConceptGroups = assessment.uncoveredConceptGroups
+    ? Object.fromEntries(Object.entries(assessment.uncoveredConceptGroups).filter(([id]) => !covered.has(id)))
+    : undefined;
+  const status: EvidenceQualityAssessment['status'] = filteredMissingFacts.length > 0 || uncoveredTopicIds.length > 0
+    ? 'LIMITED'
+    : assessment.eligibleRecords.every(record => record.provenance === 'LOCAL_STATIC')
+      ? 'LOCAL_SUFFICIENT'
+      : 'RETRIEVED_SUFFICIENT';
+  return {
+    ...assessment,
+    status,
+    missingFacts: filteredMissingFacts,
+    coveredTopicIds: [...assessment.coveredTopicIds, ...coveredProvisionalIds],
+    uncoveredTopicIds,
+    ...(assessment.uncoveredConcepts?.length
+      ? {
+          coveredConcepts: [...new Set([...(assessment.coveredConcepts || []), ...assessment.uncoveredConcepts])],
+          uncoveredConcepts: []
+        }
+      : {}),
     ...(uncoveredConceptGroups && Object.keys(uncoveredConceptGroups).length > 0
       ? { uncoveredConceptGroups }
       : { uncoveredConceptGroups: undefined })
@@ -3275,9 +3339,9 @@ export async function buildGroundedReasoningContext(
     authorities: ['IRAS' as const],
     referenceDate: retrievalOptions.referenceDate || TargetDateResolver.CURRENT_SYSTEM_DATE
   };
-  const localQuality = irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
+  const localQuality = irasPolicy ? applyPracticalTaxEvaluationCoverage(userInput, applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
     ...qualityScope, records: contextualLocalRetrieved, provisionalTopics: authorityDiscoveryContexts
-  }), classification.missingFacts) : undefined;
+  }), classification.missingFacts)) : undefined;
   const localRetrievedIds = new Set(contextualLocalRetrieved.map(record => record.id));
   const locallyUncoveredConcepts = new Set(localQuality?.uncoveredConcepts || []);
   const uncoveredProvisionalDomains = new Set(authorityDiscoveryContexts
@@ -3337,10 +3401,10 @@ export async function buildGroundedReasoningContext(
   const evidenceQuality = mappedFallback.trace.path === 'NOT_NEEDED' &&
       mappedFallback.records.length === 0 && mappedFallback.provisionalTopics.length === 0
     ? localQuality
-    : irasPolicy ? applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
+    : irasPolicy ? applyPracticalTaxEvaluationCoverage(userInput, applyStandaloneGstCalculationCoverage(userInput, evaluateEvidenceQuality({
       ...qualityScope, records: allRetrieved, sourceMapFallbackTrace: mappedFallback.trace,
       provisionalTopics: mappedFallback.provisionalTopics.length ? mappedFallback.provisionalTopics : authorityDiscoveryContexts
-    }), classification.missingFacts) : undefined;
+    }), classification.missingFacts)) : undefined;
   const retrieved = evidenceQuality ? evidenceQuality.eligibleRecords : allRetrieved;
 
   // 3. Four-Tier Evidence Sorting based explicitly on evidenceTier

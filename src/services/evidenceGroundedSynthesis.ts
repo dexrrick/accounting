@@ -17,6 +17,7 @@ import { verifyEvidenceClaims, type VerifiedEvidenceClaim } from '../verificatio
 import { completeVisibleEvidenceListSpan, normalizeEvidenceText, splitEvidenceTextBlocks, visibleEvidenceListSpan } from '../utils/evidenceTextBoundaries';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
 import type { IrasApplicationConclusion } from './irasApplicationEvaluator';
+import { evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
 import { validateJournalGroups } from '../verification/journalIntegrity';
 import { renderIrasEvidenceResponse } from './irasEvidencePolicy';
 import { executeStructuredLlmCall } from './aiTransport';
@@ -177,13 +178,17 @@ interface EvidencePassage {
 
 interface TrustedOutput {
   id: string;
-  kind: 'GST_CALCULATION' | 'APPLICATION_CONCLUSION' | 'VALIDATED_JOURNAL' | 'EVIDENCE_GAP';
+  kind: 'GST_CALCULATION' | 'APPLICATION_CONCLUSION' | 'VALIDATED_JOURNAL' | 'EVIDENCE_GAP' | 'PRACTICAL_TAX_EVALUATION';
   issueId?: string;
   authority?: string;
   domain?: string;
   subject?: string;
   text: string;
   accountingSummary?: string;
+  derivedNumericValues?: number[];
+  directAnswer?: string;
+  summaryText?: string;
+  matchingPassageId?: string;
 }
 
 interface RequestedIssue {
@@ -679,7 +684,7 @@ const PLAN_GAP_ISSUE_ID = 'issue-plan';
 function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
   calculation?: VerifiedStandardGstCalculation;
   applicationConclusions?: IrasApplicationConclusion[];
-}): TrustedOutput[] {
+}, passages: EvidencePassage[] = []): TrustedOutput[] {
   const outputs: TrustedOutput[] = [];
   const workstreams = input.workstreams;
   for (const workstream of workstreams?.workstreams || []) {
@@ -730,6 +735,32 @@ function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
       kind: 'VALIDATED_JOURNAL',
       text: `Existing balanced journal group ${index + 1}: ${group.title} (${group.eventDate}); debit=${group.totalDebit}; credit=${group.totalCredit}; currency=${input.response.scenarioState.transactionCurrency || 'SGD'}; lines=${group.lines.map(line => `${line.accountName}: debit ${line.debit}, credit ${line.credit}`).join('; ')}.`,
       ...(accountingSummary ? { accountingSummary } : {})
+    });
+  }
+  const eligibleRecordMap = new Map<string, AuthoritativeSourceRecord>();
+  for (const record of input.response.evidenceQuality?.eligibleRecords || []) {
+    eligibleRecordMap.set(record.id, record);
+  }
+  for (const record of input.context?.evidenceQuality?.eligibleRecords || []) {
+    if (!eligibleRecordMap.has(record.id)) eligibleRecordMap.set(record.id, record);
+  }
+  const eligibleRecords = [...eligibleRecordMap.values()];
+  const targetDate = input.response.evidenceQuality?.targetDate || input.context?.evidenceQuality?.targetDate;
+  const practicalTaxResults = evaluateSingaporeTaxPractical(input.query, eligibleRecords, targetDate);
+  for (const result of practicalTaxResults) {
+    const matchingPassage = passages.find(passage => passage.sourceRecordId === result.sourceRecordId);
+    if (!matchingPassage) continue;
+    outputs.push({
+      id: `calc-practical-${result.id.toLowerCase()}`,
+      kind: 'PRACTICAL_TAX_EVALUATION',
+      issueId: matchingPassage.issueId,
+      authority: 'IRAS',
+      subject: matchingPassage.subject,
+      text: `${result.summaryText} Breakdown: ${result.calculationBreakdown.join(' ')}`,
+      derivedNumericValues: result.derivedNumericValues,
+      directAnswer: result.directAnswer,
+      summaryText: result.summaryText,
+      matchingPassageId: matchingPassage.id
     });
   }
   return outputs;
@@ -850,10 +881,18 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
     else add(text, undefined, undefined, 'FACT_REQUEST');
   };
 
-  const qualityMissingFacts = input.response.evidenceQuality?.missingFacts || input.context?.evidenceQuality?.missingFacts || [];
+  const practicalIds = evaluateSingaporeTaxPractical(input.query).map(item => item.id);
+  const qualityMissingFacts = filterRedundantPracticalMissingFacts(
+    input.response.evidenceQuality?.missingFacts || input.context?.evidenceQuality?.missingFacts || [],
+    practicalIds
+  );
   for (const fact of qualityMissingFacts) addContextualFact(fact, contextIssueId);
-  for (const fact of input.context?.missingFacts || []) addContextualFact(fact);
-  for (const fact of input.response.scenarioState.missingFacts || []) addContextualFact(fact);
+  for (const fact of filterRedundantPracticalMissingFacts(input.context?.missingFacts || [], practicalIds)) {
+    addContextualFact(fact);
+  }
+  for (const fact of filterRedundantPracticalMissingFacts(input.response.scenarioState.missingFacts || [], practicalIds)) {
+    addContextualFact(fact);
+  }
   for (const field of input.response.scenarioState.missingFields || []) addContextualFact(field.prompt);
   return entries.slice(0, 32);
 }
@@ -1000,7 +1039,7 @@ function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConver
     workstreamPassages.verifiedPassages, claimPassages, workstreamPassages.admittedDocumentPassages
   );
   const facts = factsForInput(input, conversation);
-  const trustedOutputs = buildTrustedOutputs(input, derived);
+  const trustedOutputs = buildTrustedOutputs(input, derived, passages);
   const gapEntries = buildGapEntries(input);
   const issueGaps = Object.fromEntries(gapEntries.filter(gap => gap.issueId).map(gap => [
     gap.issueId!, [...new Set(gapEntries.filter(candidate => candidate.issueId === gap.issueId).map(candidate => candidate.text))]
@@ -1984,6 +2023,36 @@ function unsupportedNumericAssertion(claim: SynthesisClaim, packet: ReturnType<t
     .flatMap(output => output.text.split(';').map(field => field.trim()));
   const trustedJournalNumericClauses = citedValidatedJournalSummaries(claim, packet)
     .flatMap(text => numericClauses(text)).map(normalizeNumericClause);
+  const claimIssueId = applicationIssueId(claim, packet);
+  const matchingPracticalOutputs = packet.trustedOutputs.filter(output =>
+    output.kind === 'PRACTICAL_TAX_EVALUATION' && (
+      claim.supportIds.includes(output.id) ||
+      (output.matchingPassageId ? claim.supportIds.includes(output.matchingPassageId) : false) ||
+      (claimIssueId !== undefined && output.issueId === claimIssueId)
+    )
+  );
+  const practicalOutputAssertions = matchingPracticalOutputs.flatMap(output =>
+    numericClauses(output.text).flatMap(clause => numericAssertions(clause, 'IRAS SGD'))
+  );
+  const factAssertions = claim.factRefs.includes('fact-current-question')
+    ? packet.facts
+        .filter(fact => fact.origin === 'CURRENT_QUESTION')
+        .flatMap(fact => numericClauses(fact.text).flatMap(clause => numericAssertions(clause, 'IRAS SGD')))
+    : [];
+  const citedPracticalOutputs = matchingPracticalOutputs.filter(output => claim.supportIds.includes(output.id));
+  const practicalProvisionRefs = new Set<string>(sourceProvisionReferences);
+  for (const output of matchingPracticalOutputs) {
+    for (const ref of provisionReferences(output.text)) {
+      practicalProvisionRefs.add(ref);
+    }
+  }
+  const citedPracticalOutputData = citedPracticalOutputs.map(output => {
+    const outputAssertions = numericAssertions(output.text);
+    const allowedDates = new Set(
+      outputAssertions.filter(a => a.unit === 'date').map(a => String(a.value))
+    );
+    return { output, outputAssertions, allowedDates };
+  });
   return claimedClauses.some(clause => {
     const normalizedClause = normalizeNumericClause(clause);
     if (trustedJournalNumericClauses.includes(normalizedClause)) return false;
@@ -1993,7 +2062,8 @@ function unsupportedNumericAssertion(claim: SynthesisClaim, packet: ReturnType<t
     const refs = provisionReferences(clause);
     const withoutReferences = removeProvisionReferenceSpans(clause);
     const assertionsWithoutReferences = numericAssertions(withoutReferences);
-    if (refs.some(reference => !supportsProvisionReference(reference, sourceProvisionReferences, sourceListMarkers))) return true;
+    const activeProvisionRefs = matchingPracticalOutputs.length > 0 ? practicalProvisionRefs : sourceProvisionReferences;
+    if (refs.some(reference => !supportsProvisionReference(reference, activeProvisionRefs, sourceListMarkers))) return true;
     if (refs.length && assertionsWithoutReferences.length === 0) return false;
     const assertions = numericClaimPredicateSegments(clause).flatMap(segment => numericAssertions(segment));
     if (passageAssertions.some((source, idx) => numericAssertionsMatchSource(
@@ -2005,6 +2075,40 @@ function unsupportedNumericAssertion(claim: SynthesisClaim, packet: ReturnType<t
         numericAssertionsMatchSource(assertions, passageAssertions.flat(), false)) return false;
     const field = deterministicFieldForClaim(clause);
     if (field && deterministicOutputs.some(output => deterministicFieldMatchesClause(field, clause, output))) return false;
+    if (matchingPracticalOutputs.length > 0 && assertionsWithoutReferences.length > 0) {
+      if (numericAssertionsMatchSource(assertionsWithoutReferences, [...practicalOutputAssertions, ...factAssertions], true)) {
+        return false;
+      }
+      if (citedPracticalOutputData.length > 0) {
+        const allUnitMatched = assertionsWithoutReferences.every(assertion => {
+          if (assertion.unit === 'date') {
+            return citedPracticalOutputData.some(({ allowedDates }) => allowedDates.has(String(assertion.value)));
+          }
+          const val = Number(assertion.value) * assertion.sign;
+          if (!Number.isFinite(val)) return false;
+          return citedPracticalOutputData.some(({ output, outputAssertions }) => {
+            const hasDerived = (output.derivedNumericValues || []).some(allowed => Math.abs(val - allowed) <= 0.01);
+            if (!hasDerived) return false;
+            if (assertion.unit === 'percent') {
+              const escapedVal = String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              return new RegExp(`(?<!\\d)${escapedVal}(?:\\.0+)?\\s*(?:%|percent\\b|per\\s+cent\\b)`, 'i').test(output.text);
+            }
+            if (assertion.unit.startsWith('currency:')) {
+              return outputAssertions.some(a =>
+                a.unit.startsWith('currency:') && Math.abs(Number(a.value) * a.sign - val) <= 0.01
+              );
+            }
+            const escapedVal = String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const appearsAsPercent = new RegExp(`(?<!\\d)${escapedVal}(?:\\.0+)?\\s*(?:%|percent\\b|per\\s+cent\\b)`, 'i').test(output.text);
+            const appearsAsNonPercent = outputAssertions.some(a =>
+              a.unit !== 'percent' && a.unit !== 'date' && Math.abs(Number(a.value) * a.sign - val) <= 0.01
+            );
+            return !appearsAsPercent || appearsAsNonPercent;
+          });
+        });
+        if (allUnitMatched) return false;
+      }
+    }
     return true;
   });
 }
@@ -2497,7 +2601,9 @@ function addUncoveredIssueLimitations(
   for (const issue of packet.requestedIssues) {
     const needsApplication = issueNeedsApplicationConclusion(issue);
     const addressed = claims.some(claim => claim.issueId === issue.id && (
-      claim.kind === 'LIMITATION' || (issue.domain === 'ACCOUNTING'
+      claim.kind === 'LIMITATION' ||
+      (claim.id.startsWith('verified-practical-') && !(packet.issueFactRequests[issue.id]?.length)) ||
+      (issue.domain === 'ACCOUNTING'
         ? claim.kind === 'ACCOUNTING'
         : needsApplication ? claim.kind === 'APPLICATION' : claim.kind === 'RULE')
     ));
@@ -2514,6 +2620,90 @@ function addUncoveredIssueLimitations(
     }
   }
   return [...new Set(limitations)];
+}
+
+function hasPrimaryPracticalResultClaim(
+  output: TrustedOutput,
+  issueClaims: SynthesisClaim[]
+): boolean {
+  if (!issueClaims.length) return false;
+  const combinedText = issueClaims.map(claim => claim.text).join(' ');
+  const combinedLower = combinedText.toLowerCase();
+  const claimedNums = numericAssertions(combinedText)
+    .filter(assertion => assertion.unit !== 'date')
+    .map(assertion => Number(assertion.value) * assertion.sign)
+    .filter(Number.isFinite);
+  const hasNum = (target: number | undefined) => target !== undefined &&
+    claimedNums.some(value => Math.abs(value - target) <= 0.01);
+
+  const nums = output.derivedNumericValues || [];
+  if (output.id === 'calc-practical-practical_section_14_5_medical_cap') {
+    return hasNum(nums[4]) && hasNum(nums[5]);
+  }
+  if (output.id === 'calc-practical-practical_sute_exemption' ||
+      output.id === 'calc-practical-practical_pte_exemption') {
+    return hasNum(nums[1]) && hasNum(nums.at(-1));
+  }
+  if (output.id === 'calc-practical-practical_section_14n_rr') {
+    return hasNum(nums[1]) && hasNum(nums[2]);
+  }
+  if (output.id === 'calc-practical-practical_gst_standard_inclusive' ||
+      output.id === 'calc-practical-practical_gst_standard_exclusive') {
+    return hasNum(nums[2]);
+  }
+  if (output.id === 'calc-practical-practical_section_15_1_k_motor_car') {
+    return nums.length >= 2
+      ? hasNum(0) && hasNum(nums[1])
+      : hasNum(0) || /\b(?:non[- ]deductible|not\s+(?:tax[- ]?)?deductible|disallowed)\b/i.test(combinedText);
+  }
+  if (output.id === 'calc-practical-practical_gst_compulsory_timeline') {
+    const outputDates = numericAssertions(output.directAnswer || '')
+      .filter(assertion => assertion.unit === 'date')
+      .map(assertion => String(assertion.value));
+    const claimedDates = new Set(
+      numericAssertions(combinedText)
+        .filter(assertion => assertion.unit === 'date')
+        .map(assertion => String(assertion.value))
+    );
+    return outputDates.length > 0 && outputDates.every(date => claimedDates.has(date));
+  }
+  if (output.id === 'calc-practical-practical_basis_period_first_accounts') {
+    return nums.length >= 3
+      ? hasNum(nums[1]) && hasNum(nums[2])
+      : hasNum(nums[0]) && /\b(?:two|separate)\s+basis\s+periods?\b/i.test(combinedLower);
+  }
+  if (output.id === 'calc-practical-practical_form_cs_ftc_disqualifier' ||
+      output.id === 'calc-practical-practical_form_cs_ineligible') {
+    return /\bform\s+c\b/i.test(combinedLower) && /\b(?:cannot|does\s+not\s+qualify|must\s+be\s+filed|required)\b/i.test(combinedLower);
+  }
+  if (output.id === 'calc-practical-practical_form_cs_eligible' ||
+      output.id === 'calc-practical-practical_form_cs_lite_eligible') {
+    return /\bform\s+c-s\b/i.test(combinedLower) && /\b(?:qualif\w*|eligible)\b/i.test(combinedLower);
+  }
+  return nums.length === 0 || nums.every(value => hasNum(value));
+}
+
+function retainMissingPracticalTaxClaims(
+  packet: ReturnType<typeof buildPacket>,
+  finalClaims: SynthesisClaim[]
+): void {
+  for (const output of packet.trustedOutputs) {
+    if (output.kind !== 'PRACTICAL_TAX_EVALUATION' || !output.matchingPassageId) continue;
+    const retainedText = output.summaryText || output.directAnswer;
+    if (!retainedText) continue;
+    const retainedId = `verified-practical-${output.id}`;
+    if (finalClaims.some(claim => claim.id === retainedId)) continue;
+    const issueClaims = finalClaims.filter(claim => applicationIssueId(claim, packet) === output.issueId);
+    if (hasPrimaryPracticalResultClaim(output, issueClaims)) continue;
+    finalClaims.push({
+      id: retainedId,
+      kind: 'RULE',
+      text: retainedText,
+      supportIds: [output.matchingPassageId],
+      factRefs: [],
+      ...(output.issueId ? { issueId: output.issueId } : {})
+    });
+  }
 }
 
 /** Synthesize admitted issue evidence once, then selectively verify source-based statutory meaning. */
@@ -2554,6 +2744,7 @@ export async function tryGenerateGroundedSynthesis(
     if (retained) finalClaims.push(retained);
     else withheldReasons.set(claim.id, 'INCOMPLETE_ATOMIC_LIST');
   }
+  retainMissingPracticalTaxClaims(packet, finalClaims);
   if (!finalClaims.length) {
     throw new Error('Evidence-grounded synthesis produced no supportable claims.');
   }
@@ -2584,11 +2775,31 @@ export async function tryGenerateGroundedSynthesis(
     finalClaims.push({ id: 'verified-wht-company-rate-' + passage.id, kind: 'RULE',
       text: quote, supportIds: [passage.id], factRefs: [], issueId: passage.issueId });
   }
+  retainMissingPracticalTaxClaims(packet, finalClaims);
   for (const claim of finalClaims) {
     claim.issueId = applicationIssueId(claim, packet);
   }
   const issueLimitations = addUncoveredIssueLimitations(packet, finalClaims);
-  const rendered = renderSynthesis(finalClaims, packet, withheldReasons.size, issueLimitations);
+  const allInitialClaimsById = new Map(
+    [...initial.claims, ...initial.invalidClaims.map(item => item.claim)].map(claim => [claim.id, claim])
+  );
+  const practicalCoveredIssueIds = new Set(
+    finalClaims
+      .filter(claim => claim.id.startsWith('verified-practical-'))
+      .map(claim => claim.issueId)
+      .filter((id): id is string => Boolean(id))
+  );
+  let effectiveWithheldCount = 0;
+  for (const claimId of withheldReasons.keys()) {
+    const withheldClaim = allInitialClaimsById.get(claimId);
+    const withheldIssueId = withheldClaim
+      ? (applicationIssueId(withheldClaim, packet) ||
+        withheldClaim.supportIds.map(id => packet.trustedOutputs.find(output => output.id === id)?.issueId).find(Boolean))
+      : undefined;
+    if (withheldIssueId && practicalCoveredIssueIds.has(withheldIssueId)) continue;
+    effectiveWithheldCount += 1;
+  }
+  const rendered = renderSynthesis(finalClaims, packet, effectiveWithheldCount, issueLimitations);
   const verificationClaims: GroundedSynthesisClaimVerification[] = [
     ...initial.claims, ...initial.invalidClaims.map(item => item.claim), ...finalClaims
   ]
