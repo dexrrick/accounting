@@ -1210,3 +1210,20 @@ try {
   defaultSourceCache.clear();
 }
 console.log('Evidence-grounded synthesis production pipeline passed: existing semantic retrieval/admission, practical conditional answer, citations, full display and safe fallback.');
+
+for (const messageText of [
+  'Amount due to director',
+  '* **Counterparty**: DIRECTOR',
+  'Counterparty: DIRECTOR AI Semantic.',
+  'The director paid personally and the company owes him reimbursement.',
+  'Recognise prepaid insurance under SFRS(I) 1-1 Presentation of Financial Statements and credit the liability due to the director.'
+]) {
+  assert.equal(hasUnverifiedStatutoryClaim({messageText, scenarioState: {}}), false, messageText);
+}
+for (const messageText of [
+  'The director must disclose the payment.',
+  'The company must file its financial statements with ACRA.',
+  'The director paid personally and the GST is deductible.'
+]) {
+  assert.equal(hasUnverifiedStatutoryClaim({messageText, scenarioState: {}}), true, messageText);
+}

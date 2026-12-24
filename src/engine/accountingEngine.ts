@@ -87,10 +87,8 @@ export function calculateDoubleEntries(
           assetsDelta += (line.debit - line.credit);
         } else if (line.category === 'LIABILITY') {
           liabDelta += (line.credit - line.debit);
-        } else if (line.category === 'REVENUE') {
-          pnlImpact += line.credit;
-        } else if (line.category === 'EXPENSE') {
-          pnlImpact -= line.debit;
+        } else if (line.category === 'REVENUE' || line.category === 'EXPENSE') {
+          pnlImpact += line.credit - line.debit;
         } else if (line.category === 'OTHER_COMPREHENSIVE_INCOME') {
           ociImpact += (line.credit - line.debit);
         }
@@ -438,7 +436,8 @@ export function calculateDoubleEntries(
 
       const stockGainForeign = scenario.saleAmountForeign - purchaseAmountForeign;
       const stockGainFunctional = Math.round((stockGainForeign * sellRate) * 100) / 100;
-      const fxGainFunctional = Math.round((purchaseAmountForeign * (sellRate - buyRate)) * 100) / 100;
+      // Allocate the rounding residual to FX so the components match the booked cash and cost.
+      const fxGainFunctional = Math.round((totalNetGainLoss - stockGainFunctional) * 100) / 100;
 
       const sellLines: JournalLine[] = [];
 
@@ -480,6 +479,16 @@ export function calculateDoubleEntries(
             credit: stockGainFunctional,
             lineExplanation: `Stock appreciation gain of ${foreign} ${stockGainForeign.toLocaleString()} translated at the disposal spot rate (${sellRateEquation}).`
           });
+        } else if (stockGainFunctional < 0) {
+          sellLines.push({
+            id: 'line-sell-stock-loss',
+            accountCode: '5500',
+            accountName: `Fair Value Loss on Shares (${scenario.assetName || 'Equity Shares'}) [P&L]`,
+            category: 'EXPENSE',
+            debit: -stockGainFunctional,
+            credit: 0,
+            lineExplanation: `Share price loss of ${foreign} ${Math.abs(stockGainForeign).toLocaleString()} translated at the disposal spot rate (${sellRateEquation}).`
+          });
         }
 
         if (fxGainFunctional > 0) {
@@ -501,17 +510,6 @@ export function calculateDoubleEntries(
             debit: Math.abs(fxGainFunctional),
             credit: 0,
             lineExplanation: `Realized foreign currency depreciation on initial capital.`
-          });
-        } else {
-          // If rate remained constant
-          sellLines.push({
-            id: 'line-sell-fx-gain-zero',
-            accountCode: '4600',
-            accountName: `Realized Foreign Exchange Gain/Loss (${foreign}/${func}) [P&L / ${stdPrefix21}]`,
-            category: 'REVENUE',
-            debit: 0,
-            credit: 0,
-            lineExplanation: `No currency exchange fluctuation occurred between purchase and sale (spot rate remained ${sellRateEquation}).`
           });
         }
       } else {
@@ -538,6 +536,16 @@ export function calculateDoubleEntries(
         }
       }
 
+      // Equity FVTOCI changes stay in OCI on disposal, including the currency component.
+      if (classification === 'FVTOCI') {
+        for (const line of sellLines) {
+          if (line.category !== 'REVENUE' && line.category !== 'EXPENSE') continue;
+          line.category = 'OTHER_COMPREHENSIVE_INCOME';
+          line.accountCode = '3410';
+          line.accountName = `Equity FVTOCI ${line.id.includes('-fx-') ? 'currency' : 'fair value'} ${line.debit ? 'loss' : 'gain'} [OCI]`;
+        }
+      }
+
       const totalDr = Math.round(sellLines.reduce((s, l) => s + l.debit, 0) * 100) / 100;
       const totalCr = Math.round(sellLines.reduce((s, l) => s + l.credit, 0) * 100) / 100;
 
@@ -556,9 +564,9 @@ export function calculateDoubleEntries(
           getCitation('IFRS9_EQUITY_CLASSIFICATION', standard)
         ],
         rationalePoints: [
-          `Realized FX Gain Double Entry: Initial capital of ${foreign} ${purchaseAmountForeign.toLocaleString()} translated at spot rate change from ${buyRateEquation} to ${sellRateEquation} (FX movement: ${func} ${fxGainFunctional.toLocaleString()}).`,
-          `Stock Appreciation Double Entry: Share price gain equals ${func} ${stockGainFunctional.toLocaleString()}.`,
-          `Statutory Compliance (${stdPrefix21} §23(c)): Companies may present this either as a combined Fair Value Gain or bifurcated into Fair Value Gain and Realized FX Gain.`
+          `Currency movement: Initial capital of ${foreign} ${purchaseAmountForeign.toLocaleString()} translated at spot rate change from ${buyRateEquation} to ${sellRateEquation} (FX movement: ${func} ${fxGainFunctional.toLocaleString()}).`,
+          `Share price movement: ${func} ${stockGainFunctional.toLocaleString()}.`,
+          `Both components are recognised in ${classification === 'FVTOCI' ? 'OCI without recycling' : 'profit or loss'} for this ${classification} equity investment.`
         ]
       });
     }
@@ -578,10 +586,8 @@ export function calculateDoubleEntries(
         assetsDelta += (line.debit - line.credit);
       } else if (line.category === 'LIABILITY') {
         liabDelta += (line.credit - line.debit);
-      } else if (line.category === 'REVENUE') {
-        pnlImpact += line.credit;
-      } else if (line.category === 'EXPENSE') {
-        pnlImpact -= line.debit;
+      } else if (line.category === 'REVENUE' || line.category === 'EXPENSE') {
+        pnlImpact += line.credit - line.debit;
       } else if (line.category === 'OTHER_COMPREHENSIVE_INCOME') {
         ociImpact += (line.credit - line.debit);
       }

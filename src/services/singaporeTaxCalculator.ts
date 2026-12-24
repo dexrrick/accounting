@@ -301,15 +301,19 @@ function evaluateStandardRatedOutputGst(
   const isExclusive = /\b(?:gst[\s-]*exclusive|tax[\s-]*exclusive|exclusive\s+of\s+gst|excluding\s+gst|before\s+gst)\b/i.test(query);
   if (isInclusive === isExclusive) return undefined;
 
-  const explicitRateMatch = /\b(7|8|9)\s*%/i.exec(query);
-  let rate = 9n;
-  if (explicitRateMatch) {
-    rate = BigInt(explicitRateMatch[1]);
-  } else if (targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
-    if (targetDate <= '2022-12-31') rate = 7n;
-    else if (targetDate <= '2023-12-31') rate = 8n;
-    else rate = 9n;
-  }
+  // Bind percentages to GST, never to an unrelated discount or margin.
+  const statedRates = new Set(Array.from(query.matchAll(
+    /\bgst(?:\s+rate)?(?:\s+(?:at|of|is))?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%|(?<![\d.])(\d+(?:\.\d+)?)\s*%\s*gst\b/gi
+  ), match => Number(match[1] ?? match[2])));
+  if (statedRates.size > 1 || (!statedRates.size && query.includes('%'))) return undefined;
+  const [statedRate] = statedRates;
+  if (statedRate !== undefined && ![7, 8, 9].includes(statedRate)) return undefined;
+  const datedRate = targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+    ? (targetDate < '2023-01-01' ? 7 : targetDate < '2024-01-01' ? 8 : 9)
+    : undefined;
+  if (datedRate !== undefined && statedRate !== undefined && statedRate !== datedRate) return undefined;
+  const rate = BigInt(datedRate ?? statedRate ?? 9);
+  const assumption = `Assumes a local standard-rated supply made by a GST-registered business at ${rate}% GST.`;
 
   const rateNum = Number(rate);
   if (isInclusive) {
@@ -328,7 +332,7 @@ function evaluateStandardRatedOutputGst(
         `Net GST-exclusive value (${formatSgdFromCents(amountCents)} - ${formatSgdFromCents(outputTaxCents)}): ${formatSgdFromCents(netCents)}.`
       ],
       conditionsAndAssumptions: [
-        'Assumes the supply is a local standard-rated supply made by a GST-registered business at the prevailing 9% rate (effective 1 January 2024; 8% in 2023; 7% prior to 2023).'
+        assumption
       ],
       summaryText: directAnswer,
       derivedNumericValues: [centsToNumber(amountCents), rateNum, centsToNumber(outputTaxCents), centsToNumber(netCents)]
@@ -349,7 +353,7 @@ function evaluateStandardRatedOutputGst(
       `Gross GST-inclusive invoice total: ${formatSgdFromCents(grossCents)}.`
     ],
     conditionsAndAssumptions: [
-      'Assumes the supply is a local standard-rated supply made by a GST-registered business at the prevailing 9% rate (effective 1 January 2024; 8% in 2023; 7% prior to 2023).'
+      assumption
     ],
     summaryText: directAnswer,
     derivedNumericValues: [centsToNumber(amountCents), rateNum, centsToNumber(outputTaxCents), centsToNumber(grossCents)]

@@ -3578,7 +3578,7 @@ Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,0
 Return ONLY this concise, compact JSON payload:
 {
   "transactionNature": "Brief title/nature of the transaction",
-  "treatment": "Authoritative financial reporting treatment under ${stdLabel}",
+  "treatment": "Explain the initial entry under ${stdLabel} and give debit and credit directions for any requested future recognition or reimbursement separately. Keep future events out of requiredAccounts.",
   "requiredAccounts": [
     {
       "accountName": "Account Name (e.g. Office Equipment)",

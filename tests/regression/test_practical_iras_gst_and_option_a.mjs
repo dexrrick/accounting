@@ -514,3 +514,11 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
+
+const discountedSale = 'After an 8% discount, the final GST-exclusive sale price is S$1,000. ';
+const outputTax = suffix => evaluateSingaporeTaxPractical(discountedSale + suffix, undefined, '2025-01-01');
+assert.match(outputTax('Calculate output GST at 9%.')[0].directAnswer, /SGD 90\.00/);
+assert.match(outputTax('Calculate output GST using 9% GST.')[0].directAnswer, /SGD 90\.00/);
+for (const suffix of ['Calculate output GST.', 'Calculate output GST at 8%.', 'Calculate output GST at 9% or 8% GST.', 'Calculate output GST at 9.5%.']) {
+  assert.deepEqual(outputTax(suffix), []);
+}

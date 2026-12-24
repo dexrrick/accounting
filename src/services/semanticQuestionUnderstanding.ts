@@ -1005,7 +1005,7 @@ Choose each issue's operation by the requested output:
 - EXPLAIN_RULE for general principles or conditions without applying them to a case, including responsibilities and pre-application facts. Assign fact-gathering to the authority whose rule makes the facts relevant. Asking which facts are needed does not ask for eligibility or calculation.
 - EXPLAIN_INTERACTION only for a requested relationship between rules; multiple issues alone are not interaction.
 - FILING_REQUIREMENT for filing, reporting, or notification procedures; a requested withholding amount is CALCULATE, while a separately requested procedure is FILING_REQUIREMENT.
-- PREPARE_JOURNAL for requested entries, COMPARE for requested alternatives, otherwise OTHER.
+- PREPARE_JOURNAL for entries. Stated GST facts alone request no tax advice. COMPARE for alternatives, otherwise OTHER.
 
 Do not emit a requiresUserSpecificFacts field: the application derives case specificity and per-issue evidence from the query, independently of fact counts or hints. CALCULATE, DETERMINE_TREATMENT, and PREPARE_JOURNAL are always case-specific. CHECK_ELIGIBILITY is so only for a specific claimant or transaction. General rules, generic/class eligibility and "who can claim/qualifies" stay source-only even with parties, claims, conditions or example amounts. Audience is not a case fact; specificity does not imply missing facts. Root specificity ORs issue specificity and root-operation requirements; keep mixed issues' evidence independent. evidenceRequirement follows domain, operation and specificity. factsExplicitlyProvided holds only user-supplied facts, excluding hypotheticals and general conditions.
 

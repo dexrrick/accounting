@@ -1490,7 +1490,7 @@ function extractPrepaidElapsedAndCoverage(query: string): {
   const covPrefix7 = new RegExp(`(?<![\\w-])(${NUM_WORD_OR_DIGIT})[- ]week\\s+${ASSET_NOUNS}\\b`, 'i');
   const covPrefix8 = new RegExp(`(?<![\\w-])(${NUM_WORD_OR_DIGIT})[- ]day\\s+${ASSET_NOUNS}\\b`, 'i');
 
-  const covClause = new RegExp(`\\b(?:covering|covers|coverage\\s+of|for\\s+a\\s+period\\s+of|over\\s+a\\s+period\\s+of|for|over)\\s+(?:(semi[- ]annual|half\\s+a\\s+year|annual|yearly|quarterly|one[- ]quarter|1[- ]quarter)|(?:(${NUM_WORD_OR_DIGIT})\\s+)?(years?|quarters?|half[- ]years?|months?|weeks?|days?))\\b`, 'i');
+  const covClause = new RegExp(`\\b(?:covering|covers|coverage\\s+of|for\\s+a\\s+period\\s+of|over\\s+a\\s+period\\s+of|for|over)\\s+(?:the\\s+next\\s+)?(?:(semi[- ]annual|half\\s+a\\s+year|annual|yearly|quarterly|one[- ]quarter|1[- ]quarter)|(?:(${NUM_WORD_OR_DIGIT})\\s+)?(years?|quarters?|half[- ]years?|months?|weeks?|days?))\\b`, 'i');
 
   const cp1 = maskedQuery.match(covPrefix1);
   const cp2 = maskedQuery.match(covPrefix2);
@@ -1539,6 +1539,25 @@ function extractPrepaidElapsedAndCoverage(query: string): {
   }
 
   return { elapsed, coverage };
+}
+
+/** Illustrate future charges separately from the current journal. Require a
+ * single stated SGD cost matching the actual debit and an exact allocation. */
+export function monthlyPrepaymentExample(query: string, group: JournalEntryGroup): string | undefined {
+  if (!group.isBalanced || group.lines.length !== 2 || hasForeignCurrencyMention(query) ||
+      hasUnresolvedMonetaryAmount(query)) return;
+  const asset = group.lines.find(line => line.category === 'ASSET' && line.debit > 0 &&
+    /^prepaid\s+/i.test(line.accountName));
+  if (!asset) return;
+  const amounts = getAllAmounts(query);
+  if (amounts.length !== 1 || amounts[0].amount !== asset.debit) return;
+  const { elapsed, coverage } = extractPrepaidElapsedAndCoverage(query);
+  if (coverage?.family !== 'MONTH' || coverage.units <= 1 ||
+      elapsed?.family !== 'MONTH' || elapsed.units !== 1 || !elapsed.matchStr?.toLowerCase().startsWith('monthly')) return;
+  const charge = resolvePeriodAdjustmentCharge('PREPAID_EXPENSE_RECOGNITION', query);
+  if (!charge.cents || charge.cents * BigInt(coverage.units) !== amounts[0].cents) return;
+  const amount = (Number(charge.cents) / 100).toLocaleString('en-SG', {minimumFractionDigits: 2});
+  return `### Monthly recognition once coverage begins\n\nAssuming equal recognition over ${coverage.units} months, each month debit the related expense and credit ${asset.accountName} by SGD ${amount}. These future entries are excluded from today's journal.`;
 }
 
 function isExplicitPrepaidPeriodCharge(query: string): boolean {

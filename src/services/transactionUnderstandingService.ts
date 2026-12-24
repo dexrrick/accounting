@@ -1711,7 +1711,7 @@ Return ONLY a JSON object conforming strictly to this JSON schema:
   },
   "transactionType": string,
   "subject": string,
-  "instrument": string,
+  "instrument": ${VALID_CANONICAL_INSTRUMENTS.map(value => JSON.stringify(value)).join(" | ")},
   "ownershipContext": "own_equity" | "external_investment" | "not_applicable" | "unknown",
   "paymentStatus": "paid" | "unpaid" | "partially_paid" | "unknown",
   "amount": number | null,

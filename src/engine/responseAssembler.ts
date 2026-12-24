@@ -13,7 +13,7 @@ import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel'
 import { defaultCitationVerifier } from '../verification/citationVerifier';
 import { appendStatutorySourceFooter, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { formatSingaporeDate } from '../utils/dateUtils';
-import { extractExplicitTransactionDate } from './basicTransactions';
+import { extractExplicitTransactionDate, monthlyPrepaymentExample } from './basicTransactions';
 import {
   extractAccountingContext,
   calculateAccountingDelta,
@@ -569,22 +569,8 @@ export function assembleDeterministicResponse(
       keyParameters.push(...deterministicScenario.keyParameters);
     }
   } else {
-    keyParameters.push({
-      label: 'Evaluation Mode',
-      value: 'AI Grounded Reasoning',
-      badge: 'AI Active'
-    });
-    keyParameters.push({
-      label: 'Detected Domain',
-      value: groundedContext.classification.primaryDomain,
-      badge: 'Classification'
-    });
-    keyParameters.push({
-      label: 'AI Status',
-      value: 'Live Grounded Pipeline Connected',
-      badge: 'Online'
-    });
-
+    // Keep routing diagnostics out of the displayed accounting facts. A
+    // classifier label such as GST is not a statutory claim by the provider.
     if (groundedContext.semanticUnderstanding) {
       const sem = groundedContext.semanticUnderstanding;
       const provenanceBadge = sem.provenance?.isFallback ? 'Heuristic Rule' : 'AI Semantic';
@@ -787,7 +773,7 @@ export function assembleDeterministicResponse(
       }
 
       if (keyParameters.length > 0) {
-        messageText += `---\n\n#### 4. Key Statutory & Computational Facts\n`;
+        messageText += `---\n\n#### Transaction facts\n`;
         for (const p of keyParameters) {
           messageText += `* **${p.label}**: ${p.value}\n`;
         }
@@ -824,6 +810,11 @@ export function assembleDeterministicResponse(
         }
       }
     }
+  }
+
+  if (directGroups.length === 1 && directGroups[0].id === 'grp-ai-proposed-1') {
+    const example = monthlyPrepaymentExample(userInput, directGroups[0]);
+    if (example) messageText += '\n\n' + example;
   }
 
   const hasPendingValuation = directGroups.some(g => !g.isBalanced && g.authorityStatus === 'CONDITIONAL');

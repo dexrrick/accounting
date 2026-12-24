@@ -1360,14 +1360,15 @@ const EXPLICIT_STATUTORY_ADVISORY_CUE_PATTERN = /\b(?:confirm\s+whether|check\s+
 function scopeSelectedPaymentJournal(
   query: string,
   understanding: SemanticQuestionUnderstanding,
-  classification: QuestionClassificationResult
+  classification: QuestionClassificationResult,
+  statedTaxExclusion = false
 ): SemanticQuestionUnderstanding {
   const interpretation = understanding.interpretation;
   if (understanding.assessmentStatus !== 'PASSED' || !interpretation?.issues?.length ||
       usesIrasEvidencePolicy(classification, query) || classification.regulatoryAnalysisRequired ||
       query.includes('?') || EXPLICIT_STATUTORY_ADVISORY_CUE_PATTERN.test(query) ||
       /\bs[- ]?plate\b|\bprivate\s+cars?\b|\b(?:private\s+)?(?:motor|passenger)\s+cars?\b|\bregulation\s*27\b|\breg\s*27\b/i.test(query) ||
-      getSemanticQueryClauses(query).length !== 1) return understanding;
+      (!statedTaxExclusion && getSemanticQueryClauses(query).length !== 1)) return understanding;
 
   const journalIssues = interpretation.issues.filter(issue =>
     issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL');
@@ -2237,8 +2238,20 @@ async function processAccountingQueryCore(
     outputJournalRequested
   );
   throwIfRequestAborted(signal);
-  const rawQuestionUnderstanding = outputJournalRequested && outputPreference?.statutory === false && !hasImages
-    ? scopeSelectedPaymentJournal(userInput, providerQuestionUnderstanding, deterministicClassification)
+  // A standalone "No GST." is a supplied fact. Only narrow the evidence
+  // plan if a journal is requested and no other tax or regulatory scope remains.
+  const accountingText = userInput.replace(/(^|[.;\n])\s*no gst\s*(?=[.;\n]|$)/gi, '$1');
+  const statedTaxExclusion = accountingText !== userInput && !outputPreference?.statutory &&
+    !retainConversationContext && !hasImages &&
+    (journalRequested || providerQuestionUnderstanding.interpretation?.issues?.some(issue =>
+      issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL')) &&
+    !/\b(?:tax\w*|iras|gst|deduct\w*|allowances?|exempt\w*|claim\w*)\b/i.test(accountingText);
+  const journalClassification = statedTaxExclusion ? classifyQuestion(accountingText) : deterministicClassification;
+  const scopeTaxFact = Boolean(statedTaxExclusion && !journalClassification.taxAnalysisRequired &&
+    !journalClassification.regulatoryAnalysisRequired);
+  const selectedJournalOnly = outputJournalRequested && outputPreference?.statutory === false && !hasImages;
+  const rawQuestionUnderstanding = selectedJournalOnly || scopeTaxFact
+    ? scopeSelectedPaymentJournal(userInput, providerQuestionUnderstanding, scopeTaxFact ? journalClassification : deterministicClassification, scopeTaxFact)
     : providerQuestionUnderstanding;
   if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
     profiler.recordGeminiCall({ durationMs: performance.now() - questionUnderstandingStarted });
@@ -2247,7 +2260,9 @@ async function processAccountingQueryCore(
   else if (rawQuestionUnderstanding.failure && rawQuestionUnderstanding.failure !== 'NO_PROVIDER') profiler.recordFallback();
   const classificationStarted = performance.now();
   const reconciledQuestionUnderstanding = reconcileQuestionUnderstanding(
-    userInput, deterministicClassification, rawQuestionUnderstanding, requestCompletenessContext, semanticConversation
+    userInput, scopeTaxFact && rawQuestionUnderstanding !== providerQuestionUnderstanding
+      ? journalClassification : deterministicClassification,
+    rawQuestionUnderstanding, requestCompletenessContext, semanticConversation
   );
   requestCompletenessContext = reconciledQuestionUnderstanding.requestCompletenessContext;
   const classification = reconciledQuestionUnderstanding.classification;
@@ -3166,7 +3181,9 @@ export function renderStructuredOfflineResponse(
   // 1. UNRECOGNIZED / FREE-FORM QUERY (OFFLINE MODE)
   if (parsed.scenarioType === 'UNRECOGNIZED' && !groundedContext?.semanticUnderstanding?.ownershipContext?.includes('equity')) {
     return {
-      messageText: '### Unsupported transaction offline\n\nThis transaction type is not supported by the offline journal engine. Configure an AI provider or provide a more specific supported transaction.',
+      messageText: apiErrorMessage
+        ? '### Journal unavailable\n\nThe AI provider could not complete the request and the offline engine cannot verify this transaction. No entry was generated. Retry the request when the provider is available.'
+        : '### Unsupported transaction offline\n\nThis transaction type is not supported by the offline journal engine. Configure an AI provider or provide a more specific supported transaction.',
       scenarioState: { ...parsed, directGroups: [], isComplete: false }
     };
   }
@@ -3749,27 +3766,15 @@ export function renderStructuredOfflineResponse(
   if (parsed.scenarioType === 'EQUITY_INVESTMENT_FX' && parsed.isComplete &&
       parsed.purchaseDate && parsed.purchaseAmountForeign && parsed.purchaseFxRate !== undefined &&
       parsed.saleDate && parsed.saleAmountForeign !== undefined && parsed.saleFxRate !== undefined) {
-    const buyRate = parsed.purchaseFxRate;
-    const sellRate = parsed.saleFxRate;
-    const initialSGD = parsed.purchaseAmountForeign * buyRate;
-    const proceedsSGD = parsed.saleAmountForeign * sellRate;
-    const stockGainSGD = (parsed.saleAmountForeign - parsed.purchaseAmountForeign) * sellRate;
-    const fxGainSGD = parsed.purchaseAmountForeign * (sellRate - buyRate);
-
-    const replyText = `### Under ${std9} (*Financial Instruments*) & ${std21} (*Foreign Exchange*)\n\n` +
-      `For **${parsed.assetName}** (invested USD ${parsed.purchaseAmountForeign.toLocaleString()} on ${parsed.purchaseDate}, sold for USD ${parsed.saleAmountForeign.toLocaleString()} on ${parsed.saleDate}):\n\n` +
-      `**Spot Exchange Rates (${parsed.fxSource || 'source recorded in the scenario'})**:\n` +
-      `* Purchase Spot Rate: **${buyRate} SGD/USD**\n` +
-      `* Sale Spot Rate: **${sellRate} SGD/USD**\n\n` +
-      `#### Double Entries (Explicit Realized FX Gain View):\n` +
-      `1. **On Acquisition (${parsed.purchaseDate})**:\n` +
-      `   * **Dr. Financial Asset at FVTPL (${parsed.assetName})**: ${parsed.functionalCurrency} ${initialSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })}\n` +
-      `   * **Cr. Cash / Bank (USD Account)**: ${parsed.functionalCurrency} ${initialSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })}\n\n` +
-      `2. **On Sale / Disposal (${parsed.saleDate})**:\n` +
-      `   * **Dr. Cash / Bank (USD Account)**: ${parsed.functionalCurrency} ${proceedsSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })} *(Gross proceeds)*\n` +
-      `   * **Cr. Financial Asset at FVTPL (${parsed.assetName})**: ${parsed.functionalCurrency} ${initialSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })} *(Derecognition)*\n` +
-      `   * **Cr. Fair Value Gain on Shares (P&L)**: ${parsed.functionalCurrency} ${stockGainSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })} *(Stock appreciation)*\n` +
-      `   * **Cr. Realized Foreign Exchange Gain (P&L / ${std21})**: ${parsed.functionalCurrency} ${fxGainSGD.toLocaleString(undefined, { minimumFractionDigits: 2 })} *(Currency gain on capital)*`;
+    const journal = calculateDoubleEntries(parsed, standard).groups;
+    const details = journal.map(group => {
+      const lines = group.lines.map(line => {
+        const amount = line.debit || line.credit;
+        return `* **${line.debit ? 'Debit' : 'Credit'}**: **${line.accountName}** — **${parsed.functionalCurrency} ${amount.toLocaleString('en-SG', { minimumFractionDigits: 2 })}**`;
+      });
+      return [`#### ${group.title} (${group.eventDate})`, ...lines].join('\n');
+    }).join('\n\n');
+    const replyText = `### Under ${std9} (*Financial Instruments*) & ${std21} (*Foreign Exchange*)\n\n${details}`;
 
     return {
       messageText: finalizeMessage(replyText, parsed),
@@ -3961,6 +3966,23 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
       let buffer = '';
       let isFirstChunk = true;
 
+      const consumeEvent = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) return;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === '[DONE]') return;
+        const chunk = JSON.parse(data);
+        // Gemini can report a failure inside a successful HTTP stream.
+        // Never pass a truncated journal to JSON repair in that case.
+        if (chunk.error) {
+          streamFailureStatus = Number(chunk.error.code) || 503;
+          throw toSafeProviderError('Gemini API', streamFailureStatus);
+        }
+        for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+          if (!part.thought && part.text) rawJsonText += part.text;
+        }
+        updateStreamUsage(chunk.usageMetadata);
+      };
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -3971,30 +3993,9 @@ ${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith('data: ')) {
-            try {
-              const chunkJson = JSON.parse(trimmed.slice(6));
-              const partText = chunkJson?.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (partText) rawJsonText += partText;
-              updateStreamUsage(chunkJson?.usageMetadata);
-            } catch {
-              // Ignore partial SSE delimiter chunks
-            }
-          }
-        }
+        lines.forEach(consumeEvent);
       }
-      // The final event can carry usage without a trailing newline.
-      const trailingEvent = buffer.trim();
-      if (trailingEvent.startsWith('data: ')) {
-        try {
-          updateStreamUsage(JSON.parse(trailingEvent.slice(6))?.usageMetadata);
-        } catch {
-          // The stream can end with an incomplete event.
-        }
-      }
+      consumeEvent(buffer + decoder.decode());
     } else {
       streamFailureStatus = streamRes.status;
       throw toSafeProviderError('Gemini API', streamFailureStatus);
