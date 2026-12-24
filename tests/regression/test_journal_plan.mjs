@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { compileJournalPlan } from '../../src/engine/journalPlan.ts';
+import { formatAccountingHistory } from '../../src/services/conversationAccountingState.ts';
+import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
+import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
+import { updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
+
+const ar = { name:'Trade receivables', category:'ASSET' };
+const sales = { name:'Service revenue', category:'REVENUE' };
+const bank = { name:'Bank', category:'ASSET' };
+const payable = { name:'Supplier payable', category:'LIABILITY' };
+const plan = [
+  { source:'Billed SGD 1,800 for work completed on Monday.', title:'Invoice', debit:ar, credit:sales },
+  { source:'Received SGD 700 by bank on Friday. Show the journal entries.', title:'Collection', debit:bank, credit:ar, clears:1 }
+];
+const query = plan.map(e=>e.source).join(' ');
+const groups = compileJournalPlan(plan, query);
+assert.deepEqual(groups.map(g => g.totalDebit),[1800,700]);
+assert.equal(calculateDoubleEntries({directGroups:groups},'SFRS_I').financialImpact.pnlImpact,1800);
+for (const change of [
+  {clears:2}, {credit:sales}, {debit:ar}, {credit:payable}, {source:'Received SGD 700 by bank.'}
+]) assert.equal(compileJournalPlan([plan[0], {...plan[1],...change}],query),undefined);
+assert.equal(compileJournalPlan(plan.slice(0,1),query),undefined);
+const split = [{source:'Equipment cost SGD 5,000. Paid SGD 1,200 by bank.',
+  title:'Equipment purchased',debit:{name:'Equipment',category:'ASSET'},credit:payable,paidVia:bank}];
+assert.deepEqual(compileJournalPlan(split,split[0].source)[0].lines.map(l=>l.credit),[0,1200,3800]);
+for(const source of ['Paid USD 1200','Paid SGD 1,200 for equipment','Cost SGD 500 paid SGD 600']){
+  assert.equal(compileJournalPlan([{...split[0],source}],source),undefined);
+}
+const overpaid = plan.concat({...plan[1],source:'Received SGD 1,101.'});
+assert.equal(compileJournalPlan(overpaid,overpaid.map(p=>p.source).join(' ')),undefined);
+const issue = { subject:'Service invoice and collection',population:'COMPANY',domain:'ACCOUNTING',
+  governingAuthorities:['ACCOUNTING_STANDARDS'],contextualAuthorities:[],operation:'PREPARE_JOURNAL',
+  mappedTopicIds:[],evidenceRequirement:'CASE_FACTS',confidence:0.99 };
+const interpretation = {schemaVersion:2,jurisdiction:['Singapore'],authorityCandidates:issue.governingAuthorities,
+  contextualAuthorities:[],domain:issue.domain,population:issue.population,primarySubject:issue.subject,
+  concepts:[{concept:'trade receivables',role:'PRIMARY'}],requestedOperation:issue.operation,
+  factsExplicitlyProvided:['SGD 1800 invoice','SGD 700 receipt'],confidence:0.99,issues:[issue]};
+const original = globalThis.fetch;
+const calls=[];
+try {
+  globalThis.fetch = async (url,init) => {
+    const body = JSON.parse(init.body);
+    const prompt = JSON.stringify(body);
+    const value = prompt.includes('Interpret this question:') ? interpretation :
+      {transactionNature:'Bill and collection',treatment:'Recognise revenue once. The receipt reduces the receivable.',journalEvents:plan};
+    calls.push(value === interpretation ? 'interpret' : prompt.includes('journalEvents') ? 'journal' : 'other');
+    const data = {candidates:[{content:{parts:[{text:JSON.stringify(value)}]}}]};
+    return String(url).includes('streamGenerateContent') ? new Response('data: '+JSON.stringify(data)+'\n') : Response.json(data);
+  };
+  const response = await processAccountingQuery(query,null,'SFRS_I','synthetic-test-gemini');
+  assert.deepEqual(calls, ['interpret', 'journal']);
+  assert.deepEqual(response.scenarioState.directGroups.map(g=>g.totalDebit),[1800,700]);
+  assert.match(response.messageText,/1,800\.00/);
+  assert.match(response.messageText,/700\.00/);
+  assert.equal(updateCommittedJournalScenario(null,response.scenarioState,'SFRS_I'),null);
+  assert.doesNotMatch(formatAccountingHistory(response.scenarioState),/Trade receivables/);
+} finally { globalThis.fetch=original; }
+let state = await parseAccountingQuery('Borrowed SGD 5000 from bank and proceeds received in bank.');
+for (const n of [7000,7500]) {
+  state = await parseAccountingQuery('Actually, SGD '+n+'.',state);
+  assert.equal(state.directGroups[0].totalDebit,n);
+}
+assert.doesNotMatch(formatAccountingHistory(state),/5000|7000/);
+
+const disconnected = [plan[0],{...plan[1],clears:undefined}];
+assert.equal(compileJournalPlan(disconnected,query),undefined);
+const { resolveFactAmendment,buildAmendedQuery } = await import('../../src/services/factAmendmentService.ts');
+const draft = { scenarioType:'UNIVERSAL', rawQuery:'Workshop supplies cost SGD 140.', amount:140, functionalCurrency:'SGD' };
+assert.equal(buildAmendedQuery(draft,resolveFactAmendment('Actually, SGD 150.',draft).amendments),'Workshop supplies cost SGD 150.00.');
+assert.ok(resolveFactAmendment('Actually, SGD 150 and SGD 160.',draft).clarificationNeeded);
+assert.ok(resolveFactAmendment('Actually, USD 150.',draft).clarificationNeeded);
+
+const attempted = [];
+try {
+  globalThis.fetch = async (_url, init) => {
+    attempted.push(init.body);
+    return new Response('{}',{status:429});
+  };
+  const stopped = await processAccountingQuery(query,null,'SFRS_I','synthetic-test-gemini');
+  assert.equal(stopped.advisoryFailureStatus,'RATE_LIMIT');
+  assert.ok(attempted.length && attempted.every(body=>body.includes('Interpret this question:')));
+} finally { globalThis.fetch=original; }
+
+const {withoutExcludedGst} = await import('../../src/engine/basicTransactions.ts');
+assert.doesNotMatch(withoutExcludedGst('Show entries, ignoring GST.'), /GST/);
+for (const q of ['Do not ignore GST.', 'GST applies. Ignore GST.', 'Can we ignore GST?', 'Do not disregard GST.']) {
+  assert.equal(withoutExcludedGst(q), q);
+}
+
+const tax = await processAccountingQuery('Does 100% business use let a Singapore consulting firm deduct running costs for its own S-plate private car for income tax?',null,'SFRS_I');
+assert.doesNotMatch(tax.messageText,/control of an investee|Consolidated Financial Statements/i);
+assert.match(tax.messageText,/non.deductible|not deductible|disallow|add.back|cannot deduct/i);

@@ -253,6 +253,7 @@ function currentOwnedPracticalCoverageRequest(authority: string, topicId: string
  * Shared identically across Gemini, OpenAI, and Azure OpenAI adapters.
  */
 export interface GroundedReasoningContext {
+  eventSources?: string[];
   evidenceQuality?: EvidenceQualityAssessment;
   classification: QuestionClassificationResult;
   userFacts: string[];
@@ -428,6 +429,8 @@ export interface OfficialDomainSearchAdapter {
 }
 
 export interface MappedFallbackOptions {
+  /** Reuse the conversation-aware plan only for this exact top-level request. */
+  resolvedRequest?: { query: string; plan: ReturnType<typeof reconcileQuestionUnderstanding> };
   onLlmUsage?: LlmStageUsageCallback;
   journalRequested?: boolean;
   hasImages?: boolean;
@@ -3216,10 +3219,11 @@ export async function buildGroundedReasoningContext(
     }
   }
   requestCompletenessContext = ensureRequestCompletenessContext(userInput, requestCompletenessContext, initialQuestionUnderstanding);
-  const deterministicClassification = classifyQuestion(userInput);
-  const reconciledQuestion = reconcileQuestionUnderstanding(
-    userInput, deterministicClassification, initialQuestionUnderstanding, requestCompletenessContext
-  );
+  const shared = retrievalOptions.resolvedRequest;
+  const reconciledQuestion = shared?.query === userInput && !retrievalOptions.evidenceScope &&
+    shared.plan.requestCompletenessContext === requestCompletenessContext
+    ? shared.plan
+    : reconcileQuestionUnderstanding(userInput, classifyQuestion(userInput), initialQuestionUnderstanding, requestCompletenessContext);
   requestCompletenessContext = reconciledQuestion.requestCompletenessContext;
   const classification = retrievalOptions.evidenceScope
     ? {
@@ -3263,11 +3267,20 @@ export async function buildGroundedReasoningContext(
       issue.operation === 'PREPARE_JOURNAL') &&
     classification.authorities.some(authority => ['CPF', 'MOM', 'ACRA', 'MAS'].includes(authority));
   const imageOnly = retrievalOptions.hasImages && !userInput.trim();
+  // In a fresh, accounting-only sequence, a scalar transaction extraction
+  // loses event ownership. Let the journal decision classify each event.
+  const clauses = userInput.trim().split(/(?<=[;.!?])\s+/);
+  const eventSources = !imageOnly && !retrievalOptions.hasImages && !relevantScenario && !irasPolicy &&
+    retrievalOptions.journalRequested && questionUnderstanding.assessmentStatus === 'PASSED' &&
+    interpretation?.domain === 'ACCOUNTING' && interpretation.requestedOperation === 'PREPARE_JOURNAL' &&
+    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired &&
+    clauses.filter(c => defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(c).length).length > 1
+    ? clauses : undefined;
   const semanticUnderstanding = await defaultTransactionUnderstandingService.understandTransaction(
     userInput,
     relevantScenario?.functionalCurrency || 'SGD',
     'SG',
-    irasPolicy || pureStatutoryAdvisory || imageOnly ? undefined : providerOrApiKey,
+    irasPolicy || pureStatutoryAdvisory || imageOnly || eventSources ? undefined : providerOrApiKey,
     conversationContext,
     retrievalOptions.signal,
     onLlmUsage && (usage => onLlmUsage('transaction_understanding', usage))
@@ -3303,7 +3316,23 @@ export async function buildGroundedReasoningContext(
   // In a motor-car-only request, the general input-tax hit is contextual.
   const motorCarOnlyRecovery = !retrievalOptions.evidenceScope && semanticIrasContext?.domainId === 'IRAS_GST' &&
     isMotorCarOnlyInputTaxRequest(userInput, questionUnderstanding.interpretation, requestedConcepts);
-  const evidenceTopics = getCoverageTopicsByIds(retrievalOptions.evidenceScope?.topicIds || retrievalHints.topicIds || [])
+  // A calculation provides a candidate reference, never evidence. Resolve
+  // through the existing topic map and normal admission path. Do not expand
+  // scoped workstreams or mix tax domains.
+  const topics = retrievalOptions.evidenceScope?.topicIds || retrievalHints.topicIds || [];
+  const candidateTopics: string[] = [];
+  if (irasPolicy && !retrievalOptions.evidenceScope && !topics.length &&
+      !classification.multiAuthority && !classification.journalEntryRequired) {
+    const candidates = evaluateSingaporeTaxPractical(userInput);
+    if (candidates.length === 1) {
+      const sourceId = candidates[0].sourceRecordId;
+      const mapped = SINGAPORE_COVERAGE_REGISTRY.filter(topic => !topic.routingOnly &&
+        topic.domainId.startsWith('IRAS_') && topic.sourceRecordIds.includes(sourceId) &&
+        (topic.domainId === 'IRAS_GST') === (classification.primaryDomain === 'GST'));
+      if (mapped.length === 1) candidateTopics.push(mapped[0].id);
+    }
+  }
+  const evidenceTopics = getCoverageTopicsByIds([...topics, ...candidateTopics])
     .filter(topic => topicMatchesEvidenceScope(topic, retrievalOptions.evidenceScope) && !topic.routingOnly &&
       (!motorCarOnlyRecovery || topic.id !== 'iras-gst-input-tax'));
   const evidenceTopicIds = evidenceTopics.map(topic => topic.id);
@@ -3318,9 +3347,15 @@ export async function buildGroundedReasoningContext(
   const localRetrievalHints = irasPolicy
     ? { ...retrievalHints, domain: undefined, authorities: ['IRAS' as const], topicIds: irasTopicIds }
     : retrievalHints;
+  // Use the model's accounting concepts to rank candidates. Dates, authority
+  // restrictions and evidence admission still use the original user text.
+  const accountingTerms = questionUnderstanding.assessmentStatus === 'PASSED' &&
+    interpretation?.domain === 'ACCOUNTING' && !irasPolicy && !retrievalOptions.evidenceScope
+    ? [interpretation.primarySubject, ...interpretation.concepts.filter(c => c.role !== 'CONTEXT_ONLY').map(c => c.concept)]
+      .join(' ').slice(0, 500) : '';
   const localRetrieved = await retriever.retrieveSources({
     query: userInput,
-    ...(semanticIrasContext ? { semanticQuery: semanticDiscoveryQuery } : {}),
+    ...(semanticIrasContext ? { semanticQuery: semanticDiscoveryQuery } : accountingTerms ? { semanticQuery: accountingTerms } : {}),
     ...(irasPolicy ? { requestedConcepts } : {}),
     ...localRetrievalHints,
     maxResults: GROUNDING_SOURCE_MAX_RESULTS,
@@ -3473,6 +3508,7 @@ export async function buildGroundedReasoningContext(
 
   return {
     classification,
+    eventSources,
     userFacts,
     missingFacts,
     assumptions,
@@ -3575,18 +3611,13 @@ CRITICAL FOR LATENCY & ACCURACY:
 Do NOT write verbose markdown essays, redundant nested structures, or monetary amounts in JSON.
 The deterministic accounting engine automatically computes debit/credit balancing, monetary amounts, foreign exchange rates, and UI parameters.
 Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,000, $50,000, etc.). Focus strictly on accounting classification, applicable standard, required account names, categories, debit/credit orientation, and missing valuation facts.
+For a single entry use requiredAccounts. For separate completed events or an immediate part payment use journalEvents instead. Never repeat the full transaction amount on every line.
 Return ONLY this concise, compact JSON payload:
 {
   "transactionNature": "Brief title/nature of the transaction",
   "treatment": "Explain the initial entry under ${stdLabel} and give debit and credit directions for any requested future recognition or reimbursement separately. Keep future events out of requiredAccounts.",
-  "requiredAccounts": [
-    {
-      "accountName": "Account Name (e.g. Office Equipment)",
-      "category": "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE",
-      "debitCredit": "DEBIT" | "CREDIT",
-      "rationale": "Why debited/credited"
-    }
-  ],
+  "requiredAccounts": [{"accountName":"account","category":"ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE","debitCredit":"DEBIT|CREDIT","rationale":"why"}],
+  "journalEvents": [{"source":"exact user text","title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],
   "bifurcateFx": true | false,
   "tradeDiscountHandling": "string",
   "missingFacts": ["Any missing facts required to establish final treatment"],
@@ -3648,6 +3679,11 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
     }
   } else {
     prompt += `• None explicitly extracted from query.\n`;
+  }
+
+  if (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION') {
+    prompt += `\nFor journalEvents partition the entire current user query into consecutive verbatim source strings, including instructions. One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. For subsequent settlements use clears (one-based prior event index) and reverse the same account. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
+    if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources) + '\n';
   }
 
   // Section 1.1: Semantic Transaction Facts & Mandatory Guardrails
@@ -3804,6 +3840,7 @@ export function postProcessAIResponse(
   const isCompactPayload = Boolean(
     parsed &&
     (parsed.directAnswer !== undefined ||
+     parsed.journalEvents !== undefined ||
      parsed.requiredAccounts !== undefined ||
      (parsed.treatment !== undefined && (!parsed.directGroups || parsed.directGroups.length === 0)) ||
      (parsed.decision !== undefined && (!parsed.directGroups || parsed.directGroups.length === 0)) ||

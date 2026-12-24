@@ -1,3 +1,4 @@
+import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingStandard, AccountingScenarioState, ChatMessage } from '../types/accounting';
 import { DEFAULT_PROVIDER_SETTINGS, getOpenAICompatibleConfig, type AzureConfig, type OpenAIConfig, type ProviderSettings } from '../types/provider';
 import type { GeminiResponse } from './geminiService';
@@ -69,15 +70,7 @@ export function buildAccountingMessages(
   }
   messages.push(...conversationTurns);
 
-  const activeScenarioSummary = currentScenario ? `
-[CURRENT ACTIVE TRANSACTION CONTEXT]
-Transaction Title: ${currentScenario.transactionTitle || 'N/A'}
-Functional Currency: ${currentScenario.functionalCurrency || 'SGD'}
-Active Parameters:
-${JSON.stringify(groundedContext?.evidenceQuality ? [] : currentScenario.keyParameters || [], null, 2)}
-Active Double Entry Journal Groups:
-${currentScenario.directGroups?.map((g, idx) => `Group #${idx + 1} (${g.eventDate}) - ${g.title}:\n` + g.lines.map(l => `  ${l.debit > 0 ? `Debit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.debit}` : `Credit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.credit}`}`).join('\n')).join('\n') || 'None'}
-` : '';
+  const activeScenarioSummary = formatAccountingHistory(currentScenario, Boolean(groundedContext?.evidenceQuality));
 
   const currentTurnText = `${activeScenarioSummary}\n[USER QUERY / FOLLOW-UP]:\n${userInput}`.trim();
   messages.push({ role: 'user', content: currentTurnText });

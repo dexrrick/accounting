@@ -1028,3 +1028,28 @@ export function commitAccountingEvent(
 
   return [...committedList, eventToCommit];
 }
+
+/** Provider-neutral view of prior facts. Drafts and projections cannot become
+ * opening balances merely because they were displayed on the previous turn. */
+export function formatAccountingHistory(scenario: AccountingScenarioState | null, evidenceOnly = false): string {
+  if (!scenario) return '';
+  const currency = scenario.functionalCurrency || 'SGD';
+  const context = extractAccountingContext(scenario);
+  const latest = new Map((scenario.factAmendments || []).map(a => [a.field, a.value]));
+  const committed = getCommittedAccountingGroups(scenario).filter(group =>
+    !group.isHypothetical && group.authorityStatus === 'DETERMINISTIC' && group.isBalanced);
+  const history = {
+    currency,
+    title: scenario.transactionTitle,
+    parameters: evidenceOnly || latest.size || scenario.isHypothetical ? [] : scenario.keyParameters,
+    corrections: Object.fromEntries(latest),
+    committed: committed.map(group => ({
+      id: group.id, date: group.eventDate, title: group.title,
+      lines: group.lines.map(l => [l.accountName, l.debit, l.credit])
+    })),
+    outstanding: committed.length ? context.outstandingBalances.filter(b => b.remainingAmount > 0) : [],
+    priorWasHypothetical: !!scenario.isHypothetical
+  };
+  return '\n[CURRENT ACTIVE TRANSACTION CONTEXT]\n' + JSON.stringify(history) +
+    '\nLines are [account, debit, credit]. Use the latest correction for each fact. The current request overrides history. Never repost a prior event or treat a projection as completed.\n';
+}

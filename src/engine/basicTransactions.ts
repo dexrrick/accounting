@@ -2872,11 +2872,23 @@ const templates: Template[] = [
   }
 ];
 
+export function withoutExcludedGst(query: string): string {
+  // Excluding GST from an illustration is an output instruction. Keep the
+  // original text as evidence and leave any other GST mentions in scope.
+  const accountingOnly = query.replace(/(^|[.,;!\n])\s*(?:please\s+)?(?:ignore|ignoring|disregard|disregarding)\s+gst(?=\s*(?:[.,;!]|$))/gi, '$1');
+  return /\bgst\b/i.test(accountingOnly) ? query : accountingOnly;
+}
+
 /**
  * Call before generic expense and lease routing. A missing fact is a pending
  * scenario, never a zero-amount or invented entry.
  */
 export function matchBasicTransaction(query: string): AccountingScenarioState | undefined {
+  const accountingOnly = withoutExcludedGst(query);
+  if (accountingOnly !== query) {
+    const match = matchBasicTransaction(accountingOnly);
+    return match && { ...match, rawQuery: query };
+  }
   // Never override the specialized GST, lease, investment or FX routes.
   // The narrow equipment template is admitted only when the query explicitly
   // rules out GST and states a single immediate payment source.

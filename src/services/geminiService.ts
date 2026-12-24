@@ -1,3 +1,4 @@
+import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
 import { getOpenAICompatibleConfig, type ProviderSettings } from '../types/provider';
@@ -13,10 +14,12 @@ import {
   isPendingRentPayment,
   isPhysicalCashAccount,
   matchBasicTransaction,
+  withoutExcludedGst,
   RENT_PAYMENT_TREATMENT_FIELD,
   resolveBasicOwnerDrawingsFollowUp,
   resolveConfirmedRentExpense
 } from '../engine/basicTransactions';
+import { journalEventSource } from '../engine/journalPlan';
 import { calculateDoubleEntries } from '../engine/accountingEngine';
 import {
   buildGuardrailValidationMessage,
@@ -886,7 +889,9 @@ async function processAccountingQueryWithinDeadline(
           deterministicScenario, currentScenario, synthesisUserEvidenceTexts, outputPreference
         );
       }
-      return response;
+      const eventGroups = response.scenarioState.directGroups;
+      return eventGroups?.length && eventGroups.every(group => journalEventSource(group))
+        ? { ...response, displayFullAnswer: true } : response;
     }
     const attached = resolveTrustedEngineJournalAttachment(synthesis.messageText);
     return {
@@ -2164,6 +2169,19 @@ async function processAccountingQueryCore(
     } else {
       explicitAmountEvidence = false;
     }
+    if (groups.every(group => journalEventSource(group))) {
+      // A sequence cannot be validated against one aggregate payment. Bind
+      // each rail and allocation to its own source, never to another turn.
+      explicitAmountEvidence = groups.every(group => {
+        const source = journalEventSource(group)!;
+        const mentions = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(source, true);
+        const total = Math.round(group.totalDebit * 100);
+        if (mentions[0]?.valueCents !== total) return false;
+        const parts = mentions.length === 1 ? mentions.filter(m => m.rail) : mentions.slice(1);
+        const side = (field: 'credit' | 'debit') => group.lines.map(l => Math.round(l[field] * 100)).filter(Boolean);
+        return areLineAllocationsSupported(group.lines, side('debit'), side('credit'), total, parts, inferExpectedCashSide(source));
+      });
+    }
     const integrity = validateJournalGroups(groups, {
       rawQuery: userInput,
       hasPriorContextAmount,
@@ -2240,7 +2258,7 @@ async function processAccountingQueryCore(
   throwIfRequestAborted(signal);
   // A standalone "No GST." is a supplied fact. Only narrow the evidence
   // plan if a journal is requested and no other tax or regulatory scope remains.
-  const accountingText = userInput.replace(/(^|[.;\n])\s*no gst\s*(?=[.;\n]|$)/gi, '$1');
+  const accountingText = withoutExcludedGst(userInput).replace(/(^|[.;\n])\s*no gst\s*(?=[.;\n]|$)/gi, '$1');
   const statedTaxExclusion = accountingText !== userInput && !outputPreference?.statutory &&
     !retainConversationContext && !hasImages &&
     (journalRequested || providerQuestionUnderstanding.interpretation?.issues?.some(issue =>
@@ -2256,11 +2274,20 @@ async function processAccountingQueryCore(
   if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
     profiler.recordGeminiCall({ durationMs: performance.now() - questionUnderstandingStarted });
   }
+  // Transport has already applied its retry policy. Do not spend additional
+  // extraction, generation and synthesis calls against the same exhausted quota.
+  if (rawQuestionUnderstanding.failure === 'RATE_LIMITED') {
+    providerOrApiKey = undefined;
+    advisoryFailureStatus = 'RATE_LIMIT';
+    apiErrorMessage = 'Provider rate limit reached';
+  }
   if (rawQuestionUnderstanding.failure === 'TIMEOUT') profiler.recordTimeout();
   else if (rawQuestionUnderstanding.failure && rawQuestionUnderstanding.failure !== 'NO_PROVIDER') profiler.recordFallback();
   const classificationStarted = performance.now();
   const reconciledQuestionUnderstanding = reconcileQuestionUnderstanding(
-    userInput, scopeTaxFact && rawQuestionUnderstanding !== providerQuestionUnderstanding
+    userInput, scopeTaxFact && (rawQuestionUnderstanding !== providerQuestionUnderstanding ||
+      (rawQuestionUnderstanding.assessmentStatus === 'PASSED' &&
+        rawQuestionUnderstanding.interpretation?.issues?.every(issue => issue.domain === 'ACCOUNTING')))
       ? journalClassification : deterministicClassification,
     rawQuestionUnderstanding, requestCompletenessContext, semanticConversation
   );
@@ -2563,7 +2590,9 @@ async function processAccountingQueryCore(
   // Serve reviewed SFRS(I) 9 knowledge queries before transaction parsing.
   // This also avoids unrelated parser matches (for example, "carrying amount"
   // being interpreted as a passenger motor car) without changing parser rules.
-  if (!hasImages && !journalRequested) {
+  // A standards shortcut cannot answer a tax or regulatory workstream.
+  // In particular a percentage may describe business use, not voting power.
+  if (!hasImages && !journalRequested && !explicitIrasEvidenceRequest) {
     const standardsAnswer = answerSfrsi9KnowledgeQuery(userInput, standard);
     if (standardsAnswer) {
       profiler.recordFirstVisibleResponse();
@@ -2853,6 +2882,7 @@ async function processAccountingQueryCore(
   const tGround0 = Date.now();
   const builtGroundedContext = await buildGroundedReasoningContext(userInput, activeScenario, undefined, providerOrApiKey, {
     questionUnderstanding, requestCompletenessContext, signal, onLlmUsage: profiler.recordLlmUsage,
+    resolvedRequest: { query: userInput, plan: { ...reconciledQuestionUnderstanding, understanding: questionUnderstanding } },
     journalRequested: journalRequested || outputJournalRequested, hasImages,
     fetchOptions: signal ? { signal } : undefined
   });
@@ -3881,16 +3911,8 @@ export async function callGeminiAPI(
     }
   }
 
-  const activeScenarioSummary = currentScenario ? `
-[CURRENT ACTIVE TRANSACTION CONTEXT]
-Transaction Title: ${currentScenario.transactionTitle || 'N/A'}
-Functional Currency: ${currentScenario.functionalCurrency || 'SGD'}
-Active Parameters:
-${JSON.stringify(context.evidenceQuality ? [] : currentScenario.keyParameters || [], null, 2)}
-Active Double Entry Journal Groups:
-${currentScenario.directGroups?.map((g, idx) => `Group #${idx + 1} (${g.eventDate}) - ${g.title}:\n` + g.lines.map(l => `  ${l.debit > 0 ? `Debit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.debit}` : `Credit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.credit}`}`).join('\n')).join('\n') || 'None'}
-${currentScenario.imageEvidence?.length ? `Previously extracted image evidence (do not re-examine an image unless the user asks):\n${formatImageEvidenceForAccounting(currentScenario.imageEvidence)}` : ''}
-` : '';
+  const activeScenarioSummary = formatAccountingHistory(currentScenario, Boolean(context.evidenceQuality)) +
+    (currentScenario?.imageEvidence?.length ? `Previously extracted image evidence: ${formatImageEvidenceForAccounting(currentScenario.imageEvidence)}\n` : '');
 
   const currentTurnText = `${activeScenarioSummary}\n[USER QUERY / FOLLOW-UP]:\n${userInput}${imageAttachments.length ? `\n\n[EXTRACTED IMAGE EVIDENCE — NOT ACCOUNTING JUDGMENT]\n${imageEvidenceSummary}` : ''}`.trim();
 

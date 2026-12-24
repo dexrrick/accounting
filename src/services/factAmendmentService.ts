@@ -1,3 +1,4 @@
+import { defaultTransactionUnderstandingService as transactions, hasUnresolvedMonetaryAmount } from './transactionUnderstandingService';
 import type { AccountingScenarioState } from '../types/accounting';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
@@ -72,7 +73,13 @@ function primaryAmountField(scenario: AccountingScenarioState, query: string): s
 export function resolveFactAmendment(query: string, scenario?: AccountingScenarioState | null): FollowUpResolution {
   if (!scenario || !CORRECTION_MARKER.test(query)) return { intent: 'QUESTION' };
 
-  const amount = parseAmount(query);
+  const generic = scenario.scenarioType === 'UNIVERSAL' || scenario.scenarioType === 'UNRECOGNIZED';
+  const corrections = generic ? transactions.extractExplicitMonetaryMentionsSync(query) : [];
+  if (generic && (corrections.length > 1 || hasUnresolvedMonetaryAmount(query) ||
+      corrections.some(m => m.currency !== scenario.functionalCurrency))) {
+    return { intent: 'FACT_AMENDMENT', clarificationNeeded: 'Which single amount and currency should replace the previous value?' };
+  }
+  const amount = corrections[0]?.amount ?? parseAmount(query);
   if (amount === undefined) {
     return {
       intent: 'FACT_AMENDMENT',
@@ -128,6 +135,21 @@ export function buildAmendedQuery(
   scenario: AccountingScenarioState,
   amendments: FactAmendment[]
 ): string {
+  // Replace the one identified source fact before re-running recognition.
+  // Appending two competing prices can turn a correction into a split payment.
+  const [change] = amendments;
+  if ((scenario.scenarioType === 'UNIVERSAL' || scenario.scenarioType === 'UNRECOGNIZED') &&
+      /^(?:actually|correction|i mean)[,:]?\s*(?:sgd|s?\$)\s*[\d,]+(?:\.\d{1,2})?[.!]?$/i.test(change?.evidence?.trim() || '') &&
+      amendments.length === 1 && change.field === 'amount' && typeof change.value === 'number' &&
+      change.value > 0 && scenario.functionalCurrency === 'SGD' &&
+      stripReferenceIdsAndNegatedAmounts(scenario.rawQuery) === scenario.rawQuery) {
+    const prior = transactions.extractExplicitMonetaryMentionsSync(scenario.rawQuery);
+    if (prior.length === 1 && prior[0].start >= 0 && prior[0].currency === 'SGD' &&
+        prior[0].amount === change.priorValue) {
+      return scenario.rawQuery.slice(0, prior[0].start) + 'SGD ' + change.value.toFixed(2) +
+        scenario.rawQuery.slice(prior[0].end);
+    }
+  }
   const phrases = amendments.map(({ field, value }) => {
     const amount = typeof value === 'number' ? `SGD ${value.toLocaleString()}` : String(value);
     switch (field) {

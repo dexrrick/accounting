@@ -1709,7 +1709,7 @@ Return ONLY a JSON object conforming strictly to this JSON schema:
     "role": "shareholder" | "customer" | "supplier" | "employee" | "lender" | "director" | "government" | "investor" | "other" | "unknown",
     "description": string
   },
-  "transactionType": string,
+  "transactionType": ${VALID_CANONICAL_TRANSACTION_TYPES.map(value => JSON.stringify(value)).join(" | ")},
   "subject": string,
   "instrument": ${VALID_CANONICAL_INSTRUMENTS.map(value => JSON.stringify(value)).join(" | ")},
   "ownershipContext": "own_equity" | "external_investment" | "not_applicable" | "unknown",
