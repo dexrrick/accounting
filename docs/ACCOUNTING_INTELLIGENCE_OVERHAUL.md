@@ -142,3 +142,7 @@ node --import tsx tests/regression/test_journal_plan.mjs
 | advice-borrowing-2 | SFRS(I) we are actively building a qualifying plant using a dedicated loan. How to treat directly attributable interest during construction? | Fail | Fail |
 | advice-estimate-1 | IAS 8 revised remaining useful life of a machine due to new information, no error. Retrospective or prospective? | Fail | Fail |
 | advice-estimate-2 | SFRS(I) new engineering data changed our depreciation estimate. No prior mistake. Which periods should reflect the change? | Fail | Fail |
+
+## Follow-up live checks
+
+After clarifying how to link a payment to a prior event within the same message, Gemini produced the expected four journal lines for both credit-cycle phrasings. One request needed a retry after HTTP 503. Groq authenticated but encountered HTTP 429 during the initial checks. On the revised second phrasing Groq returned an unresolved statutory evidence message. Both providers left the GST-inclusive split unresolved in the initial checks. These synthetic spot checks are separate from the offline scores.

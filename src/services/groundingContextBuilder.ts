@@ -3682,7 +3682,7 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
   }
 
   if (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION') {
-    prompt += `\nFor journalEvents partition the entire current user query into consecutive verbatim source strings, including instructions. One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. For subsequent settlements use clears (one-based prior event index) and reverse the same account. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
+    prompt += `\nFor journalEvents partition the entire current user query into consecutive verbatim source strings, including instructions. One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. Every later payment against an earlier event MUST include "clears" on the payment object (one-based prior event index). Example: if event 2 collects part of event 1, event 2 includes "clears":1 and credits the identical receivable name. Include all trailing instructions in the last source. Joining source strings with spaces must reproduce the full user input. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
     if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources) + '\n';
   }
 

@@ -1775,6 +1775,7 @@ CRITICAL CLASSIFICATION INVARIANTS:
 6. AMOUNT:
    - Extract numeric transaction magnitude (e.g. 1 from "$1", 3000 from "3k"). Dates (e.g. 15/12/2026), percentages (9%), terms (30-day), or item counts (5 laptops) are NOT transaction amounts.
 7. MULTI-TURN CONVERSATION & FOLLOW-UP SETTLEMENTS:
+   - Set isFollowUp=false when the obligation and payment are both described in this message. A later event within one message does not reference a previous turn.
    - A change to an employee's resignation date, work period, salary, or CPF calculation is a payroll recalculation, NOT a settlement. The word "payroll" does not establish that money was paid. Preserve prior employee facts and mark "what if" changes as hypothetical.
    - When [PRIOR CONVERSATION ACCOUNTING CONTEXT] is provided and user asks about payment/settlement (e.g. "what if the shareholder did paid to company bank account", "what if they paid 50 cents"):
      * followUpAnalysis.eventType = "settlement" (or "partial_settlement" if amount < outstanding balance)
