@@ -1312,3 +1312,79 @@ function assertBalancedGroup(group, label) {
 }
 
 console.log('PASS | Phase 6A bookkeeping lifecycle, Reg 27, multi-turn boundary, and timeout survival passed');
+
+// Replay a synthetic director-funded policy through the default chat path.
+// Test both a multipart final SSE event and a mid-stream provider failure.
+{
+  const query = 'Boss used his own card for SGD 12000 of company insurance covering the next twelve months. We owe him the full amount. Show the journal entries including monthly recognition.';
+  const issue = {
+    subject: 'prepaid insurance journal entries', population: 'COMPANY', domain: 'ACCOUNTING',
+    governingAuthorities: ['ACCOUNTING_STANDARDS'], contextualAuthorities: [],
+    operation: 'PREPARE_JOURNAL', mappedTopicIds: [], evidenceRequirement: 'CASE_FACTS', confidence: 0.95
+  };
+  const plan = {
+    schemaVersion: 2, jurisdiction: ['Singapore'], authorityCandidates: issue.governingAuthorities,
+    contextualAuthorities: [], domain: issue.domain, population: issue.population,
+    primarySubject: issue.subject, concepts: [{ concept: 'prepaid expense', role: 'PRIMARY' }],
+    requestedOperation: issue.operation, factsExplicitlyProvided: ['SGD 12000'], confidence: 0.95, issues: [issue]
+  };
+  const facts = {
+    reportingEntity: { type: 'company' }, counterparty: { role: 'director' },
+    transactionType: 'director_expense_settlement', subject: 'Prepaid insurance',
+    instrument: 'accounts_payable', ownershipContext: 'not_applicable',
+    paymentStatus: 'unpaid', amount: 12000, currency: { value: 'SGD', source: 'explicit', confidence: 1 },
+    jurisdiction: 'SG', factsMissing: [], assumptions: [], confidence: 0.95
+  };
+  const decision = {
+    transactionNature: 'Director payment of company prepaid insurance',
+    treatment: 'Recognise a prepaid insurance asset and a liability due to the director.',
+    requiredAccounts: [
+      { accountName: 'Prepaid Insurance', category: 'ASSET', debitCredit: 'DEBIT' },
+      { accountName: 'Amount Due to Director', category: 'LIABILITY', debitCredit: 'CREDIT' }
+    ], missingFacts: [], assumptions: [], citations: []
+  };
+  const body = (...texts) => ({ candidates: [{ content: { parts: texts.map(text => ({text})) } }] });
+  for (const interrupted of [false, true]) {
+    const extraTaxIssue = {
+      ...issue, subject: 'insurance expense tax deductibility', domain: 'IRAS_INCOME_TAX',
+      governingAuthorities: ['IRAS'], operation: 'DETERMINE_TREATMENT',
+      evidenceRequirement: 'AUTHORITATIVE_SOURCE_AND_CASE_FACTS'
+    };
+    const answers = [interrupted ? {
+      ...plan, authorityCandidates: ['ACCOUNTING_STANDARDS', 'IRAS'], issues: [issue, extraTaxIssue]
+    } : plan, facts];
+    let recovered = false;
+    await withMockedFetch(async url => {
+      if (answers.length) return Response.json(body(JSON.stringify(answers.shift())));
+      const text = JSON.stringify(decision);
+      if (url.includes(':streamGenerateContent')) {
+        const end = interrupted ? { error: { code: 503 } } : body(text.slice(5, 20), text.slice(20));
+        return new Response(`data: ${JSON.stringify(body(text.slice(0, 5)))}\n\ndata: ${JSON.stringify(end)}`);
+      }
+      recovered = true;
+      return Response.json(body(text));
+    }, async () => {
+      const result = await processAccountingQuery(interrupted ? query + ' No GST.' : query, null, 'SFRS_I', geminiProvider);
+      assert.equal(recovered, interrupted);
+      assert.match(result.messageText, /SGD 1,000\.00/);
+      assert.deepEqual(result.scenarioState.directGroups.map(g => g.lines.map(l => [l.accountName, l.debit, l.credit])),
+        [[['Prepaid Insurance', 12000, 0], ['Amount Due to Director', 0, 12000]]]);
+    });
+  }
+}
+
+{
+  const { monthlyPrepaymentExample } = await import('../../src/engine/basicTransactions.ts');
+  const group = {isBalanced: true, lines: [
+    {accountName: 'Prepaid Insurance', category: 'ASSET', debit: 12000, credit: 0},
+    {accountName: 'Bank', category: 'ASSET', debit: 0, credit: 12000}
+  ]};
+  assert.match(monthlyPrepaymentExample('SGD 12,000 insurance for 6 months, monthly recognition', group), /SGD 2,000\.00/);
+  for (const input of [
+    'USD 12,000 insurance for 6 months, monthly recognition',
+    'SGD 12,000 insurance for 7 months, monthly recognition',
+    'SGD 12,000 insurance for 6 months and SGD 500 deposit, monthly recognition',
+    'SGD 12,000 insurance, monthly recognition',
+    'SGD 1,200 insurance for 6 months, monthly recognition'
+  ]) assert.equal(monthlyPrepaymentExample(input, group), undefined, input);
+}

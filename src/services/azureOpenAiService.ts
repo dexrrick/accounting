@@ -1,7 +1,8 @@
+import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingStandard, AccountingScenarioState, ChatMessage } from '../types/accounting';
 import { DEFAULT_PROVIDER_SETTINGS, getOpenAICompatibleConfig, type AzureConfig, type OpenAIConfig, type ProviderSettings } from '../types/provider';
 import type { GeminiResponse } from './geminiService';
-import { repairAndParseAIJson } from '../utils/jsonRepair';
+import { isMalformedAIJsonFallback, repairAndParseAIJson } from '../utils/jsonRepair';
 import { classifyQuestion } from '../classification/questionClassifier';
 import {
   buildGroundedReasoningContext,
@@ -69,15 +70,7 @@ export function buildAccountingMessages(
   }
   messages.push(...conversationTurns);
 
-  const activeScenarioSummary = currentScenario ? `
-[CURRENT ACTIVE TRANSACTION CONTEXT]
-Transaction Title: ${currentScenario.transactionTitle || 'N/A'}
-Functional Currency: ${currentScenario.functionalCurrency || 'SGD'}
-Active Parameters:
-${JSON.stringify(groundedContext?.evidenceQuality ? [] : currentScenario.keyParameters || [], null, 2)}
-Active Double Entry Journal Groups:
-${currentScenario.directGroups?.map((g, idx) => `Group #${idx + 1} (${g.eventDate}) - ${g.title}:\n` + g.lines.map(l => `  ${l.debit > 0 ? `Debit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.debit}` : `Credit: ${l.accountName} (${l.accountCode || ''}) - SGD ${l.credit}`}`).join('\n')).join('\n') || 'None'}
-` : '';
+  const activeScenarioSummary = formatAccountingHistory(currentScenario, Boolean(groundedContext?.evidenceQuality));
 
   const currentTurnText = `${activeScenarioSummary}\n[USER QUERY / FOLLOW-UP]:\n${userInput}`.trim();
   messages.push({ role: 'user', content: currentTurnText });
@@ -93,11 +86,19 @@ export function parseAccountingAIResponse(
   deterministicScenario?: AccountingScenarioState | null,
   standard: AccountingStandard = 'SFRS_I'
 ): GeminiResponse {
-  if (!rawJsonText) {
-    throw new Error('No content returned by AI provider.');
+  if (!rawJsonText || !rawJsonText.trim()) {
+    throw new Error('AI provider returned an empty response (INVALID_RESPONSE).');
   }
 
-  const parsed = repairAndParseAIJson(rawJsonText);
+  let parsed: any;
+  try {
+    parsed = repairAndParseAIJson(rawJsonText);
+  } catch {
+    throw new Error('AI provider returned malformed JSON (INVALID_RESPONSE).');
+  }
+  if (!parsed || typeof parsed !== 'object' || isMalformedAIJsonFallback(parsed)) {
+    throw new Error('AI provider returned malformed JSON (INVALID_RESPONSE).');
+  }
   const fallbackContext: GroundedReasoningContext = groundedContext || {
     classification: classifyQuestion(userInput),
     userFacts: [],
@@ -115,6 +116,111 @@ export function parseAccountingAIResponse(
     result, fallbackContext.semanticUnderstanding, currentScenario,
     deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency
   );
+}
+
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const MAX_TRANSIENT_ATTEMPTS = 2;
+
+async function waitWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  throwIfRequestAborted(signal);
+  if (delayMs <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timerId);
+      signal?.removeEventListener('abort', onAbort);
+      try {
+        throwIfRequestAborted(signal);
+        reject(new DOMException('Aborted', 'AbortError'));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    const timerId = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchWithTransientRetry(
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  label: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  isSafeError: boolean,
+  networkErrorTarget: string = url
+): Promise<{ res: Response; cleanupRequest: () => void }> {
+  const startedAt = Date.now();
+  const effectiveBudgetMs = Math.max(1, timeoutMs);
+  const deadline = startedAt + effectiveBudgetMs;
+
+  for (let attempt = 1; attempt <= MAX_TRANSIENT_ATTEMPTS; attempt += 1) {
+    throwIfRequestAborted(signal);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`${label} request timed out after 45s. Reverting to deterministic accounting engine.`);
+    }
+
+    const attemptTimeoutMs = attempt === 1 && remainingMs > 25_000 ? 20_000 : remainingMs;
+    const controller = new AbortController();
+    let attemptTimedOut = false;
+    const timeoutId = setTimeout(() => {
+      attemptTimedOut = true;
+      controller.abort();
+    }, attemptTimeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const cleanupRequest = () => {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+    };
+
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, signal: controller.signal });
+    } catch (netErr: any) {
+      cleanupRequest();
+      throwIfRequestAborted(signal);
+      if (attemptTimedOut || netErr?.name === 'AbortError' || controller.signal.aborted) {
+        const remainingAfterAttempt = deadline - Date.now();
+        if (attempt < MAX_TRANSIENT_ATTEMPTS && remainingAfterAttempt > 1_000) {
+          const jitterMs = Math.min(250 + Math.floor(Math.random() * 251), remainingAfterAttempt - 1_000);
+          if (jitterMs > 0) {
+            await waitWithAbort(jitterMs, signal);
+          }
+          continue;
+        }
+        throw new Error(`${label} request timed out after 45s. Reverting to deterministic accounting engine.`);
+      }
+      const detail = isSafeError ? '' : ` (${netErr?.message})`;
+      throw new Error(`${label} Connection Failed: Network error reaching ${networkErrorTarget}${detail}`);
+    }
+
+    if (!res.ok && TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < MAX_TRANSIENT_ATTEMPTS && !signal?.aborted) {
+      const remainingAfterAttempt = deadline - Date.now();
+      if (remainingAfterAttempt > 1_000) {
+        try {
+          await res.body?.cancel?.();
+        } catch {
+          // Ignore stream cancellation failures on transient error responses.
+        } finally {
+          cleanupRequest();
+        }
+        const jitterMs = Math.min(250 + Math.floor(Math.random() * 251), remainingAfterAttempt - 1_000);
+        if (jitterMs > 0) {
+          await waitWithAbort(jitterMs, signal);
+        }
+        continue;
+      }
+    }
+
+    return { res, cleanupRequest };
+  }
+
+  throw new Error(`${label} request timed out after 45s. Reverting to deterministic accounting engine.`);
 }
 
 export async function callAzureOpenAI(
@@ -158,40 +264,24 @@ export async function callAzureOpenAI(
     response_format: { type: 'json_object' }
   };
 
-  // 45-second AbortController timeout to guarantee reliable completion of complex statutory reasoning
-  const controller = new AbortController();
   const timeoutMs = signal ? getRequestTimeoutMs(signal, 45000) : 45000;
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  if (signal?.aborted) controller.abort();
-  else signal?.addEventListener('abort', onExternalAbort, { once: true });
-  const cleanupRequest = () => {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onExternalAbort);
-  };
-
   const tReq0 = Date.now();
-  let res: Response;
-  try {
-    res = await fetch(url, {
+  const { res, cleanupRequest } = await fetchWithTransientRetry(
+    url,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'api-key': azureConfig.apiKey.trim()
       },
-      body: JSON.stringify(requestPayload),
-      signal: controller.signal
-    });
-  } catch (netErr: any) {
-    cleanupRequest();
-    throwIfRequestAborted(signal);
-    if (netErr.name === 'AbortError' || controller.signal.aborted) {
-      throw new Error(`Azure OpenAI request timed out after 45s. Reverting to deterministic accounting engine.`);
-    }
-    throw new Error(`Azure OpenAI Connection Failed: Network error reaching ${endpoint}. Check endpoint address or CORS settings (${netErr?.message})`);
-  } finally {
-    // The timeout remains active while the response body is read below.
-  }
+      body: JSON.stringify(requestPayload)
+    },
+    'Azure OpenAI',
+    signal,
+    timeoutMs,
+    false,
+    `${endpoint}. Check endpoint address or CORS settings`
+  );
 
   profiler.recordStage('gemini_request', Date.now() - tReq0);
 
@@ -211,9 +301,15 @@ export async function callAzureOpenAI(
     throw new Error(`Azure OpenAI Error (${res.status}): ${errorText}`);
   }
 
-  let data;
-  try { data = await res.json(); }
-  finally { cleanupRequest(); }
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    throwIfRequestAborted(signal);
+    throw new Error('Azure OpenAI returned malformed JSON (INVALID_RESPONSE).');
+  } finally {
+    cleanupRequest();
+  }
   const usage = readLlmUsage('azure', data?.usage);
   if (usage) {
     profiler.recordLlmUsage('accounting_response', usage);
@@ -269,48 +365,37 @@ export async function callStandardOpenAI(
     ...getOpenAICompatibleRouting(id, model)
   };
 
-  // 45-second AbortController timeout to guarantee reliable completion of complex statutory reasoning
-  const controller = new AbortController();
   const timeoutMs = signal ? getRequestTimeoutMs(signal, 45000) : 45000;
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  if (signal?.aborted) controller.abort();
-  else signal?.addEventListener('abort', onExternalAbort, { once: true });
-  const cleanupRequest = () => {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onExternalAbort);
-  };
-
+  const isSafeError = id !== 'openai';
   const tReq0 = Date.now();
-  let res: Response;
-  try {
-    res = await fetch(url, {
+  const { res, cleanupRequest } = await fetchWithTransientRetry(
+    url,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey.trim()}`
       },
       body: JSON.stringify(requestPayload),
-      ...(id !== 'openai' && { redirect: 'error' as const }),
-      signal: controller.signal
-    });
-  } catch (netErr: any) {
-    cleanupRequest();
-    throwIfRequestAborted(signal);
-    if (netErr.name === 'AbortError' || controller.signal.aborted) {
-      throw new Error(`${label} request timed out after 45s. Reverting to deterministic accounting engine.`);
-    }
-    const detail = id === 'openai' ? ` (${netErr?.message})` : '';
-    throw new Error(`${label} Connection Failed: Network error reaching ${url}${detail}`);
-  } finally {
-    // Keep the timeout active while the response body is read below.
-  }
+      ...(id !== 'openai' && { redirect: 'error' as const })
+    },
+    label,
+    signal,
+    timeoutMs,
+    isSafeError
+  );
 
   profiler.recordStage('gemini_request', Date.now() - tReq0);
 
   if (!res.ok) {
-    if (id !== 'openai') {
-      cleanupRequest();
+    if (isSafeError) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // Ignore stream cancellation failures on error responses.
+      } finally {
+        cleanupRequest();
+      }
       throw toSafeProviderError(label, res.status);
     }
     let errorText = '';
@@ -324,9 +409,15 @@ export async function callStandardOpenAI(
     throw new Error(`OpenAI Error (${res.status}): ${errorText}`);
   }
 
-  let data;
-  try { data = await res.json(); }
-  finally { cleanupRequest(); }
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    throwIfRequestAborted(signal);
+    throw new Error(`${label} returned malformed JSON (INVALID_RESPONSE).`);
+  } finally {
+    cleanupRequest();
+  }
   const usage = readLlmUsage(id, data?.usage);
   if (usage) {
     profiler.recordLlmUsage('accounting_response', usage);

@@ -1,3 +1,4 @@
+import { bankStatementSide } from '../engine/paymentDirection';
 /**
  * Semantic Transaction Understanding Service
  *
@@ -912,7 +913,7 @@ export class DeterministicSemanticExtractor {
       const paymentText = includeStatementPaymentMethod && rawMatches.length === 1
         ? sanitized
         : `${localBefore} ${localAfter}`;
-      const hasBank = bankSpanRegex.test(paymentText);
+      const hasBank = bankSpanRegex.test(paymentText) || (rawMatches.length === 1 && Boolean(bankStatementSide(sanitized)));
       const hasCash = cashSpanRegex.test(paymentText);
       const rail: 'BANK' | 'CASH' | undefined = hasBank && !hasCash ? 'BANK' : hasCash && !hasBank ? 'CASH' : undefined;
       const isTotalLabel = totalLabelRegex.test(localBefore) || totalAfterRegex.test(localAfter);
@@ -1709,9 +1710,9 @@ Return ONLY a JSON object conforming strictly to this JSON schema:
     "role": "shareholder" | "customer" | "supplier" | "employee" | "lender" | "director" | "government" | "investor" | "other" | "unknown",
     "description": string
   },
-  "transactionType": string,
+  "transactionType": ${VALID_CANONICAL_TRANSACTION_TYPES.map(value => JSON.stringify(value)).join(" | ")},
   "subject": string,
-  "instrument": string,
+  "instrument": ${VALID_CANONICAL_INSTRUMENTS.map(value => JSON.stringify(value)).join(" | ")},
   "ownershipContext": "own_equity" | "external_investment" | "not_applicable" | "unknown",
   "paymentStatus": "paid" | "unpaid" | "partially_paid" | "unknown",
   "amount": number | null,
@@ -1775,6 +1776,7 @@ CRITICAL CLASSIFICATION INVARIANTS:
 6. AMOUNT:
    - Extract numeric transaction magnitude (e.g. 1 from "$1", 3000 from "3k"). Dates (e.g. 15/12/2026), percentages (9%), terms (30-day), or item counts (5 laptops) are NOT transaction amounts.
 7. MULTI-TURN CONVERSATION & FOLLOW-UP SETTLEMENTS:
+   - Set isFollowUp=false when the obligation and payment are both described in this message. A later event within one message does not reference a previous turn.
    - A change to an employee's resignation date, work period, salary, or CPF calculation is a payroll recalculation, NOT a settlement. The word "payroll" does not establish that money was paid. Preserve prior employee facts and mark "what if" changes as hypothetical.
    - When [PRIOR CONVERSATION ACCOUNTING CONTEXT] is provided and user asks about payment/settlement (e.g. "what if the shareholder did paid to company bank account", "what if they paid 50 cents"):
      * followUpAnalysis.eventType = "settlement" (or "partial_settlement" if amount < outstanding balance)

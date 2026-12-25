@@ -95,8 +95,8 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:tax(?:able|ability|ed)?|income\s+tax|perquisites?|benefits?\s+in\s+kind)\b/i.test(query);
   const corporateMedicalExpenseCapContext =
     /\bmedical(?:\s+expenses?|\s+costs?|\s+bills?)?\b/i.test(query) &&
-    /\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?)\b/i.test(query) &&
-    /\b(?:deduct\w*|add[- ]back|cap|1%|2%|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b/i.test(query) &&
+    /(?:\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?|qualifying\s+(?:employee\s+)?remuneration)\b|\bstaff\s+medical\b)/i.test(query) &&
+    /(?:\b(?:deduct\w*|disallowed|add[- ]back|cap|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b|\b[12]%)/i.test(query) &&
     !/\b(?:taxable\s+(?:to|for|on)\s+(?:the\s+)?employee|employee['’]s\s+taxable\s+income|benefit[- ]in[- ]kind|ir8a|ais)\b/i.test(query);
   const individualTaxContext = !corporateMedicalExpenseCapContext && (
     /\b(?:individual|personally|my (?:income|salary|tax)|i (?:earn|receive)|singapore tax resident|tax resident in singapore|employee|employment income|salary|wages|secondment|overseas posting|non[ -]resident individual|non[ -]resident employee)\b/i.test(query) ||
@@ -137,7 +137,12 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:basis\s+period|year\s+of\s+assessment|\bya\b)\b/i.test(query) &&
     /\b(?:first\s+(?:set\s+of\s+)?(?:financial\s+statements|accounts)|newly\s+incorporated|incorporation)\b/i.test(query) &&
     !/\b(?:acra|agm|annual[- ]returns?|xbrl|audit\s+exemption|companies\s+act|section\s*(?:175|197|201|205c)|journal|bookkeeping|double\s+entr\w*|debit|credit|sfrs|ifrs|ias\s*\d+|recognition|accounting\s+(?:treatment|entr\w*|standard\w*))\b/i.test(entryIntentQuery);
+  // The title of IAS 1 / SFRS(I) 1-1 alone does not request Companies Act advice.
+  const withoutStandardTitle = q.replace(/\bpresentation of financial statements\b/g, '');
+  const standardTitleOnly = withoutStandardTitle !== q &&
+    !/\b(?:financial statements|presentation of accounts|true and fair view|acra|companies act|section 201|filing|file|lodge|statutory)\b/.test(withoutStandardTitle);
   const topicMetadata = allTopicMetadata.filter(topic =>
+    !(standardTitleOnly && topic.id === 'acra_financial_statements') &&
     !(foreignTaxOnlyContext && topic.domainId.startsWith('IRAS_')) &&
     !(individualTaxContext && !corporateTaxContext && topic.domainId === 'IRAS_CORPORATE_TAX') &&
     !(corporateTaxContext && !individualTaxContext && topic.domainId === 'IRAS_INDIVIDUAL_TAX') &&
@@ -220,6 +225,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:income tax|corporate tax|company tax|personal tax|individual tax|foreign[- ]sourced income|employment income|salary|wages|branch profits?|business income|company profits?|company income|tax residenc\w*|tax resident|foreign tax credit|double tax(?:ation)? relief|double tax agreement)\b/i.test(q);
 
   const hasTax = !foreignTaxOnlyContext && (
+    corporateMedicalExpenseCapContext ||
     employeeBenefitsTaxContext ||
     q.includes('tax deduct') ||
     q.includes('deductib') ||
@@ -263,6 +269,10 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:investee|associate|subsidiary)\b/i.test(q) &&
     /\b(?:control|significant influence|relevant operating decisions|policy decisions)\b/i.test(q);
 
+  // A director may simply be the counterparty to a payment or a ledger balance.
+  const directorBookkeeping = /\b(?:counterparty|paid|paying|payment|reimburs\w*|prepaid|payable|receivable|due (?:to|from)|owes?|current account|liability|credited?|debited?)\b/i.test(q) &&
+    !/\b(?:law|legal\w*|dut(?:y|ies)|disclos\w*|must|required?|prohibit\w*|appoint\w*|resign\w*|approval|conflict|statutory|section|regulation\w*)\b/i.test(q);
+
   const hasCorporate =
     q.includes('acra') ||
     q.includes('companies act') ||
@@ -272,7 +282,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     q.includes('section 201') ||
     q.includes('annual return') ||
     /\bagm\b/i.test(q) ||
-    (q.includes('director') && !hasInvesteeAccountingGovernanceContext && !employmentTaxAssessmentContext) ||
+    (/\bdirectors?\b/i.test(q) && !directorBookkeeping && !hasInvesteeAccountingGovernanceContext && !employmentTaxAssessmentContext) ||
     q.includes('share capital') ||
     topicMetadata.some(topic => topic.domainId.startsWith('ACRA_'));
 

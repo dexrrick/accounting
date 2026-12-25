@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { JournalTable } from '../../src/components/JournalTable.tsx';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';
-import { processAccountingQuery } from '../../src/services/geminiService.ts';
+import { processAccountingQuery, renderStructuredOfflineResponse } from '../../src/services/geminiService.ts';
 import { updateCommittedJournalScenario } from '../../src/services/committedJournal.ts';
 import { getExchangeRate } from '../../src/services/frankfurterService.ts';
 import { buildAnalysisConversationHistory } from '../../src/services/conversationBoundary.ts';
@@ -1101,3 +1101,47 @@ try {
 assert.equal(unexpectedExternalRequests, 0);
 globalThis.fetch = originalPlatformFetch;
 console.log('FX missing-fact integrity regression passed.');
+
+// A loss must balance even when price and currency move in opposite directions.
+for (const classification of ['FVTPL', 'FVTOCI']) {
+  for (const bifurcateFxGain of [true, false]) {
+    for (const [saleAmountForeign, saleFxRate, expected] of [
+      [900, 1.3, -130], [900, 1.5, 50], [1100, 1.1, -90], [1100, 1.3, 130]
+    ]) {
+      const {groups, financialImpact} = calculateDoubleEntries({
+        scenarioType: 'EQUITY_INVESTMENT_FX', isComplete: true, missingFields: [],
+        assetName: 'Shares', classification, bifurcateFxGain,
+        purchaseAmountForeign: 1000, purchaseFxRate: 1.3, purchaseDate: '01/02/2025',
+        saleAmountForeign, saleFxRate, saleDate: '01/03/2025'
+      }, 'SFRS_I');
+      const sale = groups[1];
+      assert.equal(sale.totalDebit, sale.totalCredit);
+      assert.equal(financialImpact.pnlImpact, classification === 'FVTPL' ? expected : 0);
+      assert.equal(financialImpact.ociImpact, classification === 'FVTOCI' ? expected : 0);
+      if (bifurcateFxGain && saleAmountForeign === 900) {
+        assert.equal(sale.lines.find(line => line.id === 'line-sell-stock-loss').debit, 100 * saleFxRate);
+      }
+    }
+  }
+}
+assert.equal(calculateDoubleEntries({directGroups: [{lines: [
+  {category: 'REVENUE', debit: 100, credit: 0},
+  {category: 'EXPENSE', debit: 0, credit: 75},
+  {category: 'ASSET', debit: 0, credit: 25}
+]}]}, 'IFRS').financialImpact.pnlImpact, -25);
+
+const lossScenario = {
+  rawQuery: 'Sold the shares at a loss.', scenarioType: 'EQUITY_INVESTMENT_FX', assetName: 'Shares',
+  functionalCurrency: 'SGD', transactionCurrency: 'USD', isComplete: true, missingFields: [],
+  purchaseAmountForeign: 1000, purchaseFxRate: 1.3, purchaseDate: '01/02/2025',
+  saleAmountForeign: 900, saleFxRate: 1.3, saleDate: '01/03/2025'
+};
+const lossText = renderStructuredOfflineResponse(lossScenario, 'SFRS_I').messageText;
+assert.match(lossText, /Debit.*Fair Value Loss.*SGD 130\.00/);
+assert.doesNotMatch(lossText, /Credit.*Gain/);
+const outage = renderStructuredOfflineResponse({
+  scenarioType: 'UNRECOGNIZED', rawQuery: 'Prepare entries', missingFields: []
+}, 'SFRS_I', 'HTTP 503 synthetic-private-provider-body');
+assert.match(outage.messageText, /Retry the request/);
+assert.doesNotMatch(outage.messageText, /Configure an AI provider|synthetic-private-provider-body/);
+assert.deepEqual(outage.scenarioState.directGroups, []);

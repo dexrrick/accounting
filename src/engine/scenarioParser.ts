@@ -17,13 +17,18 @@ import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingSc
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
+import { expenseAmountCents, resolveExpenseCredit, extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
 import { formatFxRateEquation } from '../utils/fxRatePresentation';
 import { isForeignEquityInvestmentQuery } from '../utils/foreignEquityFxRecognition';
 import { hasPartialTaxExemptionAcronym } from '../retrieval/queryTopicResolver';
+function hasStatutoryTagMatch(q: string, tag: string): boolean {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, 'i').test(q);
+}
+
 /**
  * Detects whether a query matches a Singapore statutory inquiry pattern.
  */
@@ -48,8 +53,8 @@ export function isStatutoryInquiry(query: string): boolean {
     q.includes('section 14') ||
     q.includes('section 15') ||
     q.includes('15(1)(k)') ||
-    q.includes('form c-s') ||
-    q.includes('form c') ||
+    /\bform\s+c-s\b/.test(q) ||
+    /\bform\s+c\b/.test(q) ||
     q.includes('corporate tax rate') ||
     q.includes('gst registration') ||
     q.includes('compulsory gst') ||
@@ -1089,7 +1094,21 @@ async function parseAccountingQueryCore(
   // SCENARIO -2: EXPENDITURE CAPITALISATION VS EXPENSE (SFRS(I) 1-38 / 1-16 vs IRAS S14/S15)
   // e.g. "Can this expenditure be capitalised?", "Should this expenditure be capitalised?"
   // =========================================================================
+  const isPpeTradeDiscountQuestion =
+    /\b(?:equipment|machin(?:e|ery)|vehicle|ppe|plant|furniture)\b/i.test(query) &&
+    /\b(?:trade\s+discount|list\s+price)\b/i.test(query) &&
+    !/\b(?:software|intangible|r&d|research|development)\b/i.test(query);
+  const isBorrowingCostQuestion = /\b(?:borrowing\s+costs?|ias\s*23|sfrs\(i\)\s*1-23)\b/i.test(query);
+  const isPureConceptualResearchQuestion =
+    !/(?:s\$|sgd|\$)\s*\d[\d,]*(?:\.\d+)?/i.test(query) &&
+    !/\b(?:journal|double[- ]entry|debit|credit|prepare|record|book|post)\b/i.test(query) &&
+    /\bresearch\b/i.test(query) &&
+    !/\b(?:software|development|iras|tax)\b/i.test(query);
+
   const isCapitalisationQuestion =
+    !isPpeTradeDiscountQuestion &&
+    !isBorrowingCostQuestion &&
+    !isPureConceptualResearchQuestion &&
     (q.includes('capitalis') || q.includes('capitaliz')) &&
     (q.includes('expenditure') || q.includes('expense') || q.includes('cost') || q.includes('software') || q.includes('development') || q.includes('r&d') || q.includes('asset') || q.includes('should') || q.includes('can') || q.includes('how') || q.includes('treatment') || q.includes('criteria'));
 
@@ -1484,8 +1503,11 @@ async function parseAccountingQueryCore(
     (!hasAcquisitionClause && !hasNonRemunerationOutlayClause ? priorPayrollSalary : undefined);
 
   const semanticallyNonPayroll = isSemanticallyNonPayroll(questionUnderstanding);
+  const isMedicalExpenseCapQuery =
+    /\bmedical\s+(?:expenses?|bill|costs?)\b/i.test(query) &&
+    /\b(?:1%|2%|cap|remuneration|section\s*14\(5\)|disallowed|add[- ]?back)\b/i.test(query);
   const isPayrollSalaryQuery =
-    !semanticallyNonPayroll && (
+    !semanticallyNonPayroll && !isMedicalExpenseCapQuery && (
       requestsIndependentFinalSalary ||
       (!(hasMixedFinalPayTopic || hasUnownedCurrencyFinalPayRequest) &&
         establishedRemunerationAmount !== undefined && (
@@ -2447,7 +2469,12 @@ async function parseAccountingQueryCore(
     };
   }
 
-  if (isStatutoryQuestion && !(
+  const isPureBookkeepingIgnoringGst =
+    /\b(?:give|prepare|record|show|post|book)\s+(?:the\s+)?journal\s+entr(?:y|ies)\b/i.test(query) &&
+    /\b(?:ignore|ignoring|disregard|disregarding)\s+gst\b/i.test(query) &&
+    !/\b(?:tax\s+deduct\w*|deductible|non[- ]deductible|capital\s+allowance|section\s*\d+|form\s+c(?:-s)?|\bcpf\b|\bmom\b|\bacra\b|\bmas\b|audit\s+exemption|statutory|tax\s+rate|gst\s+registration|turnover|income\s+tax|corporate\s+tax|employment\s+act|sute|pte|eis|sdl|vcc|bizfile|agm|annual\s+return|can\s+(?:i|we)\s+claim|is\s+it\s+(?:deductible|claimable))\b/i.test(query);
+
+  if (isStatutoryQuestion && !isPureBookkeepingIgnoringGst && !(
     /\b(equipment|computer server|server|computer|machinery|plant)\b/i.test(query) &&
     /\b(incurred|purchased|bought|acquired|purchase)\b/i.test(query)
   )) {
@@ -2479,11 +2506,11 @@ async function parseAccountingQueryCore(
       const relevantRules: SingaporeStatuteRule[] = [];
 
       for (const rule of [primaryRule, ...scopedMatchedRules.filter(rule => rule !== primaryRule)]) {
-        const hasDirectTagMatch = rule.tags.some(t => q.includes(t)) || q.includes(rule.sectionOrSchedule.toLowerCase());
+        const hasDirectTagMatch = rule.tags.some(t => hasStatutoryTagMatch(q, t)) || q.includes(rule.sectionOrSchedule.toLowerCase());
         if (rule !== primaryRule && !hasDirectTagMatch) continue;
 
         // Prefer section-specific rules over bundled composite rules
-        if (rule.id === 'MOM_ANNUAL_SICK_LEAVE' && matchedRules.some(other => other.id === 'MOM_SEC88A_ANNUAL_LEAVE' && other.tags.some(t => q.includes(t)))) {
+        if (rule.id === 'MOM_ANNUAL_SICK_LEAVE' && matchedRules.some(other => other.id === 'MOM_SEC88A_ANNUAL_LEAVE' && other.tags.some(t => hasStatutoryTagMatch(q, t)))) {
           continue;
         }
 
@@ -4897,16 +4924,9 @@ async function parseAccountingQueryCore(
 
   if (isGeneralExpense) {
     const taxAssessment = assessCorporateTaxTreatment(query);
-    // Extract amount: e.g. "3k", "3,000", "$3000", "sgd 3k"
-    let expenseAmount: number | undefined;
-    const amtMatch = query.match(/(?:sgd|\$)?\s*([\d,]+(?:\.\d+)?)\s*(k|m|thousand)?/i);
-    if (amtMatch && amtMatch[1]) {
-      let rawVal = parseFloat(amtMatch[1].replace(/,/g, ''));
-      const unit = amtMatch[2]?.toLowerCase();
-      if (unit === 'k' || unit === 'thousand') rawVal *= 1000;
-      if (unit === 'm') rawVal *= 1000000;
-      if (rawVal > 0) expenseAmount = rawVal;
-    }
+    // Do not infer the price from invoice numbers, dates or quantities.
+    const cents = expenseAmountCents(query);
+    const expenseAmount = cents ? Number(cents) / 100 : undefined;
 
     // Determine expense title
     let expenseTitle = 'Operating Expense';
@@ -4917,15 +4937,18 @@ async function parseAccountingQueryCore(
     else if (q.includes('market') || q.includes('advertis')) expenseTitle = 'Marketing & Advertising Expenses';
     else if (q.includes('suppl') || q.includes('stationery')) expenseTitle = 'Office Supplies & Stationery';
 
-    // Determine payment method
-    let paymentMethod = 'Cash at Bank (Current Account)';
-    if (q.includes('cash') && !q.includes('bank')) {
-      paymentMethod = 'Petty Cash';
-    } else if (q.includes('credit card')) {
-      paymentMethod = 'Credit Card Payable';
-    } else if (q.includes('on account') || q.includes('invoice') || q.includes('payable')) {
-      paymentMethod = 'Trade Payables';
-    }
+    const paymentMethod = resolveExpenseCredit(query)?.name;
+    const missingFields = [];
+    if (!expenseAmount) missingFields.push({
+      fieldKey: 'amount', fieldName: 'Expense amount',
+      prompt: 'What is the expense amount in SGD?',
+      whyNeeded: 'A single amount is needed to measure this expense.'
+    });
+    if (!paymentMethod) missingFields.push({
+      fieldKey: 'paymentMethod', fieldName: 'Payment method',
+      prompt: 'Is the expense unpaid, or was it paid by cash, bank or credit card?',
+      whyNeeded: 'The credit depends on whether a liability or a payment was recorded.'
+    });
 
     return {
       scenarioType: 'GENERAL_EXPENSE',
@@ -4933,12 +4956,12 @@ async function parseAccountingQueryCore(
       queryIntent: 'TRANSACTION',
       primaryDomain: 'MULTI_AUTHORITY',
       rawQuery: query,
-      transactionTitle: `Payment of ${expenseTitle}`,
+      transactionTitle: `Recognition of ${expenseTitle}`,
       functionalCurrency,
       transactionCurrency: functionalCurrency,
-      accountingTreatmentSummary: expenseAmount
+      accountingTreatmentSummary: expenseAmount && paymentMethod
         ? `Under SFRS(I) 1-1 §28 accrual basis, ${expenseTitle} of ${functionalCurrency} ${expenseAmount.toLocaleString()} is recognized as an operating expense in profit or loss when economic benefits are consumed, matched with a credit to ${paymentMethod}.`
-        : `The payment amount is required before a journal for ${expenseTitle} can be calculated.`,
+        : missingFields.map(field => field.prompt).join(' '),
       singaporeTaxTreatmentSummary: taxAssessment.summary,
       regulatoryMandatesSummary: 'Receipts and supporting documents must be maintained for 5 years under Section 199 of the Companies Act 1967.',
       effectiveDateOrTiming: 'Current Year of Assessment (YA).',
@@ -4946,15 +4969,8 @@ async function parseAccountingQueryCore(
       expenseAccountName: expenseTitle,
       paymentMethodAccountName: paymentMethod,
       amount: expenseAmount,
-      assetName: expenseTitle,
-      purchaseDate: new Date().toISOString().slice(0, 10),
-      isComplete: expenseAmount !== undefined,
-      missingFields: expenseAmount === undefined ? [{
-        fieldKey: 'amount',
-        fieldName: 'Expense payment amount',
-        prompt: `What amount was paid for ${expenseTitle}?`,
-        whyNeeded: 'The debit and credit amounts cannot be calculated without the actual payment amount.'
-      }] : []
+      isComplete: missingFields.length === 0,
+      missingFields
     };
   }
 
@@ -4962,17 +4978,35 @@ async function parseAccountingQueryCore(
   // SCENARIO B: LEASES (IFRS 16 / SFRS(I) 16)
   // e.g. "i have a rental agreement for 3 years, paying 1 month sgd3,000"
   // =========================================================================
-  if (/\b(?:lease|tenancy)\b|\brental\s+agreement\b/i.test(query)) {
+  const hasLeaseMonetaryOrJournalCue =
+    /(?:s\$|sgd|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|million|thousand))?/i.test(query) ||
+    /\b\d[\d,]*(?:\.\d+)?\s*(?:k|m|million|thousand)?\s*(?:\/\s*(?:month|mo)|per\s+month|monthly)\b/i.test(query) ||
+    /\b(?:journal\s+entr(?:y|ies)|double[- ]entry|debit|credit|prepare|record|book|post)\b/i.test(query);
+  const isConceptualLeaseQuestion =
+    !hasLeaseMonetaryOrJournalCue &&
+    !(currentScenario?.scenarioType === 'LEASE_IFRS16' && !startsNewAccountingScenario(query, currentScenario)) &&
+    /\b(?:ifrs\s*16|sfrs\(i\)\s*16|what\s+(?:is|are|goes)|how\s+(?:is|are|do|does|should|to)|explain|measured?|measurement|commencement\s+recognition)\b/i.test(query);
+
+  if ((/\b(?:lease|tenancy)\b|\brental\s+agreement\b/i.test(query)) && !isConceptualLeaseQuestion) {
+    const LEASE_TERM_WORDS: Record<string, number> = {
+      one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+      seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12
+    };
+    const parseLeaseTermCount = (token: string): number => {
+      const lower = token.toLowerCase();
+      return LEASE_TERM_WORDS[lower] ?? parseInt(lower, 10);
+    };
+    const LEASE_TERM_NUM_SOURCE = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
     let termYears = 0;
-    const yearMatch = query.match(/\b(\d+)\s*[-–]?\s*(?:years?|yrs?)\b/i);
+    const yearMatch = query.match(new RegExp(`\\b${LEASE_TERM_NUM_SOURCE}\\s*[-–]?\\s*(?:years?|yrs?)\\b`, 'i'));
     if (yearMatch && yearMatch[1]) {
-      termYears = parseInt(yearMatch[1], 10);
+      termYears = parseLeaseTermCount(yearMatch[1]);
     }
 
     let termMonths = termYears * 12;
-    const monthTermMatch = query.match(/\b(\d+)\s*[-–]?\s*(?:months?|mos?)\b/i);
+    const monthTermMatch = query.match(new RegExp(`\\b${LEASE_TERM_NUM_SOURCE}\\s*[-–]?\\s*(?:months?|mos?)\\b`, 'i'));
     if (monthTermMatch && monthTermMatch[1] && !yearMatch) {
-      termMonths = parseInt(monthTermMatch[1], 10);
+      termMonths = parseLeaseTermCount(monthTermMatch[1]);
       termYears = Math.round(termMonths / 12 * 10) / 10;
     }
     if ((!yearMatch && !monthTermMatch) || termMonths <= 0) {

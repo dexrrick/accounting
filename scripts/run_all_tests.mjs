@@ -209,7 +209,12 @@ const testSuites = [
   { name: 'Universal Accounting Engine & FX', file: 'test_universal.mjs', layer: 'accounting-invariants', tier: 'full' },
   { name: 'Practical Statutory Synthesis Acceptance', file: 'test_synthesis_practical_answers.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
   { name: 'Practical IRAS/GST Calculators & Option A Tiered Provenance', file: 'test_practical_iras_gst_and_option_a.mjs', layer: 'retrieval-evidence', tier: 'smoke' },
-  { name: 'Phase 6A Bookkeeping Lifecycle & Boundary Isolation', file: 'test_phase6_bookkeeping_lifecycle.mjs', layer: 'accounting-invariants', tier: 'smoke' }
+  { name: 'Offline payment drafts', file: 'test_payment_draft.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Expense lifecycle', file: 'test_expense_lifecycle.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Source-bound journal events and conversation state', file: 'test_journal_plan.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Phase 6A Bookkeeping Lifecycle & Boundary Isolation', file: 'test_phase6_bookkeeping_lifecycle.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Multi-Event Accounting Engine V2 & FS Impact', file: 'test_multi_event_accounting_engine.mjs', layer: 'accounting-invariants', tier: 'smoke' },
+  { name: 'Conversational Accounting Intelligence & Provider Resilience', file: 'test_conversational_accounting_intelligence.mjs', layer: 'provider-resilience', tier: 'smoke' }
 ];
 
 function runSuite(suite) {

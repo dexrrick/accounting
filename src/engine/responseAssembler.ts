@@ -1,3 +1,5 @@
+import { compileJournalPlan, describeJournalPlan, journalEventSource } from './journalPlan';
+import { formatFinancialStatementImpact } from './accountingEngine';
 import type {
   AccountingStandard,
   AccountingScenarioState,
@@ -13,7 +15,7 @@ import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel'
 import { defaultCitationVerifier } from '../verification/citationVerifier';
 import { appendStatutorySourceFooter, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { formatSingaporeDate } from '../utils/dateUtils';
-import { extractExplicitTransactionDate } from './basicTransactions';
+import { extractExplicitTransactionDate, monthlyPrepaymentExample } from './basicTransactions';
 import {
   extractAccountingContext,
   calculateAccountingDelta,
@@ -73,6 +75,7 @@ export interface CompactAccountingDecision {
 }
 
 export interface CompactJournalDecision {
+  journalEvents?: unknown;
   transactionNature?: string;
   treatment?: string;
   requiredAccounts?: Array<{
@@ -249,7 +252,19 @@ export function assembleDeterministicResponse(
   // settlement is permissible only when the committed state contains one
   // resolvable outstanding balance.  This check deliberately happens before
   // accepting either deterministic fallback groups or AI-supplied groups.
-  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement && !deterministicAlreadyComputedSettlement) {
+  const canTryJournalEventsOnFollowUp = Boolean(
+    !isHypotheticalQuery &&
+    !isRecognizedDeterministicFixture &&
+    compact.journalEvents !== undefined &&
+    (!Array.isArray(compact.journalEvents) || compact.journalEvents.length > 0) &&
+    queryMode === 'TRANSACTION' &&
+    !groundedContext.evidenceQuality &&
+    !compact.directGroups?.length &&
+    !compact.requiredAccounts?.length &&
+    (!currentScenario || currentScenario.functionalCurrency === 'SGD') &&
+    (!deterministicScenario || deterministicScenario.functionalCurrency === 'SGD')
+  );
+  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement && !deterministicAlreadyComputedSettlement && !canTryJournalEventsOnFollowUp) {
     if (!settlementDelta?.resultingAccountingEvent) {
       const baseState = currentScenario || deterministicScenario;
       const clarification = 'I cannot post a settlement journal because the payment does not match one outstanding balance, or it exceeds that balance. Please identify the original transaction, confirm the settlement amount, and explain any excess.';
@@ -345,6 +360,14 @@ export function assembleDeterministicResponse(
       projectedGroups = proj.projectedGroups;
       directGroups = proj.projectedGroups;
     }
+  } else if (compact.journalEvents !== undefined && (!Array.isArray(compact.journalEvents) || compact.journalEvents.length > 0) && !isRecognizedDeterministicFixture) {
+    const proposal = queryMode === 'TRANSACTION' && !groundedContext.evidenceQuality &&
+      !compact.directGroups?.length && !compact.requiredAccounts?.length &&
+      !isHypotheticalQuery && (!currentScenario || currentScenario.functionalCurrency === 'SGD') &&
+      (!deterministicScenario || deterministicScenario.functionalCurrency === 'SGD')
+      ? compileJournalPlan(compact.journalEvents, userInput, { priorContext: extractAccountingContext(currentScenario) }) : undefined;
+    if (proposal) directGroups = proposal;
+    else invalidJournalProposalReason = 'Please confirm each event separately, including its total, amount paid and outstanding balance. No journal was created.';
   } else if (compact.directGroups && compact.directGroups.length > 0) {
     // Pre-computed or raw direct groups
     directGroups = compact.directGroups.map((grp: any, idx: number) => {
@@ -478,7 +501,7 @@ export function assembleDeterministicResponse(
   }
 
   // Treat malformed provider payloads as incomplete data, never as a render-time exception.
-  directGroups = directGroups.map(grp => ({ ...grp, lines: Array.isArray(grp.lines) ? grp.lines : [] }));
+  directGroups = directGroups.map(grp => Array.isArray(grp.lines) ? grp : { ...grp, lines: [] });
 
   // Guardrail A & C Enforcement: Ensure follow-up settlements never credit Share Capital again
   if (followUp && (followUp.eventType === 'settlement' || followUp.eventType === 'partial_settlement')) {
@@ -569,22 +592,8 @@ export function assembleDeterministicResponse(
       keyParameters.push(...deterministicScenario.keyParameters);
     }
   } else {
-    keyParameters.push({
-      label: 'Evaluation Mode',
-      value: 'AI Grounded Reasoning',
-      badge: 'AI Active'
-    });
-    keyParameters.push({
-      label: 'Detected Domain',
-      value: groundedContext.classification.primaryDomain,
-      badge: 'Classification'
-    });
-    keyParameters.push({
-      label: 'AI Status',
-      value: 'Live Grounded Pipeline Connected',
-      badge: 'Online'
-    });
-
+    // Keep routing diagnostics out of the displayed accounting facts. A
+    // classifier label such as GST is not a statutory claim by the provider.
     if (groundedContext.semanticUnderstanding) {
       const sem = groundedContext.semanticUnderstanding;
       const provenanceBadge = sem.provenance?.isFallback ? 'Heuristic Rule' : 'AI Semantic';
@@ -694,7 +703,8 @@ export function assembleDeterministicResponse(
   uncertaintyDisclaimer = mealInputTaxGuard.text(uncertaintyDisclaimer);
 
   // 8. Deterministic Markdown Response Construction (Eliminates LLM markdown token bloat!)
-  let messageText = compact.messageText || '';
+  const eventProposal = directGroups.length > 0 && directGroups.every(group => journalEventSource(group));
+  let messageText = eventProposal ? '' : compact.messageText || '';
 
   if (!messageText || messageText.length < 30) {
     const isAccountingOrJournal = Boolean(
@@ -739,93 +749,55 @@ export function assembleDeterministicResponse(
         }
       }
 
-      if (directGroups.length > 0) {
-        const grp = directGroups[directGroups.length - 1];
-        const entryHeader = directGroups.length > 1
-          ? `### Double Entry Journal: ${grp.title} (${grp.eventDate}) — [Entry ${directGroups.length} of ${directGroups.length}]\n\n`
-          : `### Double Entry Journal: ${grp.title} (${grp.eventDate})\n\n`;
-        messageText += `\n---\n\n${entryHeader}`;
-
-        const isPendingValuation = !grp.isBalanced || grp.lines.every(l => l.debit === 0 && l.credit === 0);
-        if (isPendingValuation) {
-          messageText += `> ⚠️ **Uncertified Journal Proposal**: Account selections proposed by AI. Monetary amounts are uncalculated because required transaction values were not provided. Do not post to general ledger without independent valuation.\n\n`;
-        }
-
-        for (const line of grp.lines) {
-          if (line.debit > 0) {
-            messageText += `* **Debit**: **${line.accountName}** — **SGD ${line.debit.toLocaleString(undefined, { minimumFractionDigits: 2 })}** *(${line.lineExplanation})*\n`;
-          } else if (line.credit > 0) {
-            messageText += `* **Credit**: **${line.accountName}** — **SGD ${line.credit.toLocaleString(undefined, { minimumFractionDigits: 2 })}** *(${line.lineExplanation})*\n`;
-          } else {
-            const side = line.lineExplanation.toLowerCase().includes('debit') || line.category === 'ASSET' || line.category === 'EXPENSE' ? 'Debit' : 'Credit';
-            messageText += `* **${side}**: **${line.accountName}** — **[Valuation pending]** *(${line.lineExplanation})*\n`;
-          }
-        }
-
-        if (grp.isBalanced) {
-          messageText += `\n**Balance Check**: Total Debits (SGD ${grp.totalDebit.toLocaleString()}) == Total Credits (SGD ${grp.totalCredit.toLocaleString()})  ✓ Balanced\n`;
-        } else {
-          messageText += `\n**Balance Check**: ⚠️ **Pending Valuation**: Cannot verify balancing until transaction values or asset appraisals are determined.\n`;
-        }
-      }
     } else {
-      messageText = `### ${stdLabel} Accounting Assessment: ${resolvedTransactionTitle}\n\n`;
-      messageText += `**Authority Status**: **${authorityStatus === 'DETERMINISTIC' ? '✓ Deterministic Engine' : authorityStatus === 'CONDITIONAL' ? '⚠️ Conditional Proposal' : '🤖 AI Grounded Proposal'}**\n\n`;
+      const conclusion = compact.directAnswer || compact.treatment || compact.decision || resolvedTransactionTitle;
+      const sections = [conclusion];
+      if (compact.reasoning && compact.reasoning !== conclusion) sections.push(compact.reasoning);
+      if (compact.singaporeTaxImpact) sections.push('#### Singapore tax treatment\n' + compact.singaporeTaxImpact);
+      const review = authorityStatus === 'DETERMINISTIC' ? 'Calculated entries' :
+        authorityStatus === 'CONDITIONAL' ? 'Conditional proposal' : 'AI proposal for review';
+      sections.push(`**${stdLabel} · ${review}**`);
+      if (missingFacts.length) sections.push('#### Facts to confirm\n' + missingFacts.map(f => '- ' + f).join('\n'));
+      if (assumptions.length) sections.push('#### Assumptions\n' + assumptions.map(a =>
+        `- ${a.field}: ${a.assumedValue} (${a.basisOrRationale})`).join('\n'));
+      messageText = sections.join('\n\n');
+    }
 
-      if (compact.directAnswer) {
-        messageText += `#### 1. Core Principle & Treatment Directive\n${compact.directAnswer}\n\n`;
-      } else if (compact.treatment) {
-        messageText += `#### 1. Accounting Treatment Principle\n${compact.treatment}\n\n`;
+    // The journal panel and chat must show the same amounts. A follow-up
+    // shows only the new entry, while a new plan shows every linked event.
+    const last = directGroups.at(-1);
+    if (last && !journalEventSource(last)) {
+      const currency = deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency || 'SGD';
+      const money = (amount: number) => currency + ' ' + amount.toLocaleString('en-SG', { minimumFractionDigits: 2 });
+      messageText += `\n\n### Double Entry Journal: ${last.title} (${last.eventDate})\n\n`;
+      if (!last.isBalanced) messageText += '> **Uncertified Journal Proposal** — Pending Valuation. Do not post until the amounts are confirmed.\n\n';
+      for (const line of last.lines) {
+        const side = line.debit > 0 ? 'Debit' : line.credit > 0 ? 'Credit' : 'Pending';
+        const value = line.debit || line.credit;
+        messageText += `* **${side}**: **${line.accountName}** — **${value ? money(value) : '[Valuation pending]'}** *(${line.lineExplanation})*\n`;
       }
-
-      if (compact.reasoning) {
-        messageText += `#### 2. Technical Rationale & Analysis\n${compact.reasoning}\n\n`;
-      }
-
-      if (compact.singaporeTaxImpact) {
-        messageText += `#### 3. Singapore Statutory & Tax Implications\n${compact.singaporeTaxImpact}\n\n`;
-      }
-
-      if (keyParameters.length > 0) {
-        messageText += `---\n\n#### 4. Key Statutory & Computational Facts\n`;
-        for (const p of keyParameters) {
-          messageText += `* **${p.label}**: ${p.value}\n`;
-        }
-        messageText += `\n`;
-      }
-
-      if (directGroups.length > 0) {
-        const grp = directGroups[directGroups.length - 1];
-        const entryHeader = directGroups.length > 1
-          ? `### Double Entry Journal: ${grp.title} (${grp.eventDate}) — [Entry ${directGroups.length} of ${directGroups.length}]\n\n`
-          : `### Double Entry Journal: ${grp.title} (${grp.eventDate})\n\n`;
-        messageText += `---\n\n${entryHeader}`;
-
-        const isPendingValuation = !grp.isBalanced || grp.lines.every(l => l.debit === 0 && l.credit === 0);
-        if (isPendingValuation) {
-          messageText += `> ⚠️ **Uncertified Journal Proposal**: Account selections proposed by AI. Monetary amounts are uncalculated because required transaction values were not provided. Do not post to general ledger without independent valuation.\n\n`;
-        }
-
-        for (const line of grp.lines) {
-          if (line.debit > 0) {
-            messageText += `* **Debit**: **${line.accountName}** — **SGD ${line.debit.toLocaleString(undefined, { minimumFractionDigits: 2 })}** *(${line.lineExplanation})*\n`;
-          } else if (line.credit > 0) {
-            messageText += `* **Credit**: **${line.accountName}** — **SGD ${line.credit.toLocaleString(undefined, { minimumFractionDigits: 2 })}** *(${line.lineExplanation})*\n`;
-          } else {
-            const side = line.lineExplanation.toLowerCase().includes('debit') || line.category === 'ASSET' || line.category === 'EXPENSE' ? 'Debit' : 'Credit';
-            messageText += `* **${side}**: **${line.accountName}** — **[Valuation pending]** *(${line.lineExplanation})*\n`;
-          }
-        }
-
-        if (grp.isBalanced) {
-          messageText += `\n**Balance Check**: Total Debits (SGD ${grp.totalDebit.toLocaleString()}) == Total Credits (SGD ${grp.totalCredit.toLocaleString()})  ✓ Balanced\n`;
-        } else {
-          messageText += `\n**Balance Check**: ⚠️ **Pending Valuation**: Cannot verify balancing until transaction values or asset appraisals are determined.\n`;
-        }
-      }
+      if (last.isBalanced) messageText += `\n**Balance Check**: Debits ${money(last.totalDebit)} · Credits ${money(last.totalCredit)}\n`;
     }
   }
 
+  if (directGroups.length === 1 && directGroups[0].id === 'grp-ai-proposed-1') {
+    const example = monthlyPrepaymentExample(userInput, directGroups[0]);
+    if (example) messageText += '\n\n' + example;
+  }
+
+  const funcCurrency = deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency || 'SGD';
+  if (eventProposal) {
+    messageText = [messageText, '### Proposed entries for review', describeJournalPlan(directGroups, funcCurrency)].join('\n\n');
+  } else if (invalidJournalProposalReason && compact.journalEvents !== undefined) {
+    messageText = invalidJournalProposalReason;
+  } else if (
+    directGroups.length > 0 &&
+    directGroups.every(g => g.isBalanced) &&
+    !messageText.includes('### Financial statement impact')
+  ) {
+    const impact = formatFinancialStatementImpact(directGroups, funcCurrency);
+    if (impact) messageText = [messageText, impact].filter(Boolean).join('\n\n');
+  }
   const hasPendingValuation = directGroups.some(g => !g.isBalanced && g.authorityStatus === 'CONDITIONAL');
   if (hasPendingValuation) {
     if (!missingFacts.includes('Fair value or transaction price for exchange consideration')) {
@@ -950,7 +922,7 @@ export function assembleDeterministicResponse(
     regulatoryMandatesSummary: mealInputTaxGuard.optionalText(selectedRegulatoryMandatesSummary),
     effectiveDateOrTiming: isRecognizedDeterministicFixture ? deterministicScenario?.effectiveDateOrTiming : undefined,
     uncertaintyDisclaimer: uncertaintyDisclaimer || undefined,
-    amount: resolvedAmount,
+    amount: eventProposal && directGroups.length > 1 ? undefined : resolvedAmount,
     accountingEvents: finalAccountingEvents,
     actualEvents: finalActualEvents,
     isHypothetical: isHypoScenario,

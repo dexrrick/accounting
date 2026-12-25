@@ -175,10 +175,14 @@ const TRANSACTION_FOR_AMOUNT_REGEX = /\b(?:sold|sell(?:s|ing)?|bought|buy(?:s|in
 const NON_MONETARY_IMAGE_FIELD_REGEX = /\b(?:qty|quantity|count|pieces?|pcs|shares?|lots?|rate|rates|percent(?:age)?|pct|ratio|index|number|no|num|code|ref(?:erence)?|id|page|line|row|col(?:umn)?|confidence|score|age|term|tenure|months?|years?|days?|weeks?|hours?|date|year|month|day|serial|batch|floor|room|phone|tel|fax|postal|zip|uen)\b/i;
 const MONETARY_IMAGE_FIELD_REGEX = /\b(?:amount|amt|total|sub\s*total|subtotal|price|cost|payment|paid|payable|receivable|cash|bank|balance|deposit|proceeds|value|consideration|gst|tax|vat|discount|salary|salaries|wage|wages|cpf|sdl|bonus|rent|rental|fee|fees|charge|charges|expense|expenses|revenue|sales|income|loan|principal|interest|debit|credit|net|gross|capital|equity|dividend|refund|allowance|provision|carrying|nbv|depreciation|amorti[sz]ation|premium|commission|settlement|reimbursement|outlay|spend|budget|limit|contribution|levy)\b/i;
 
+const STRIPPABLE_MONETARY_AMOUNT_SOURCE =
+  '(?:(?:\\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)(?=\\s*\\d)|s(?:gd?)?\\$|us\\$|hk\\$|au\\$|nz\\$|ca\\$|\\brm(?=\\s*\\d)|£|€|¥|\\$)\\s*\\d[\\d,]*(?:\\.\\d+)?(?:\\s*(?:k|m|bn|thousand|million|billion))?|\\d[\\d,]*(?:\\.\\d+)?(?:\\s*(?:k|m|bn|thousand|million|billion))?\\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd|dollars?|cents?))';
+
 /**
  * Strips non-monetary reference IDs (e.g. "invoice SGD2026-11-27", "invoice SGD12345"),
- * currency-glued hyphenated codes/dates, and negated monetary values (e.g. "not SGD 250",
- * "instead of SGD 250") before extracting or validating monetary evidence.
+ * currency-glued hyphenated codes/dates, negated monetary values (e.g. "not SGD 250",
+ * "instead of SGD 250"), and inline correction discard/mistake clauses before extracting
+ * or validating monetary evidence.
  */
 export function stripReferenceIdsAndNegatedAmounts(text: string): string {
   return text.replace(/[‘’]/g, "'")
@@ -189,7 +193,11 @@ export function stripReferenceIdsAndNegatedAmounts(text: string): string {
     // Currency-glued dates or hyphenated reference codes (e.g. SGD2026-11-27, USD2026-01)
     .replace(/\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)\d+[-/][a-z0-9./-]+\b/gi, ' ')
     // Negated or replaced monetary values ("did not pay SGD 250", "did not make a payment of SGD 250", "no bank payment of SGD 250", "was not SGD 250", "wasn't SGD 250", "never received SGD 250", "instead of SGD 250")
-    .replace(/\b(?:(?:(?:was|were|is|are|did|do|does|has|have|had|will|would|could|should)\s+not|wasn't|weren't|isn't|aren't|didn't|doesn't|don't|hasn't|haven't|hadn't|won't|wouldn't|couldn't|shouldn't|never)\s+(?:(?!\b(?:but|however|instead|rather)\b)[\w'-]+\s+){0,5}|(?:no\s+(?:[\w'-]+\s+){0,3}(?:payment|settlement|transfer|remittance|receipt|repayment|cash|funds|expense|charge|fee|invoice|amount)|not|instead\s+of|rather\s+than)\s+)(?:(?:for|at|of|about|around|worth)\s+)?(?:(?:\b(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd)(?=\s*\d)|s(?:gd?)?\$|us\$|hk\$|au\$|nz\$|ca\$|\brm(?=\s*\d)|£|€|¥|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?|\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|bn|thousand|million|billion))?\s*(?:sgd|usd|eur|gbp|aud|myr|rmb|cny|jpy|hkd|nzd|cad|chf|thb|idr|inr|krw|php|vnd|twd|dollars?|cents?))\b/gi, ' ');
+    .replace(new RegExp(`\\b(?:(?:(?:was|were|is|are|did|do|does|has|have|had|will|would|could|should)\\s+not|wasn't|weren't|isn't|aren't|didn't|doesn't|don't|hasn't|haven't|hadn't|won't|wouldn't|couldn't|shouldn't|never)\\s+(?:(?!\\b(?:but|however|instead|rather)\\b)[\\w'-]+\\s+){0,5}|(?:no\\s+(?:[\\w'-]+\\s+){0,3}(?:payment|settlement|transfer|remittance|receipt|repayment|cash|funds|expense|charge|fee|invoice|amount)|not|instead\\s+of|rather\\s+than)\\s+)(?:(?:for|at|of|about|around|worth)\\s+)?${STRIPPABLE_MONETARY_AMOUNT_SOURCE}\\b`, 'gi'), ' ')
+    // Inline correction discard clauses attached to a monetary amount (e.g. "ignore S$2,180", "disregard $2,180", "forget SGD 2,180", "skip $2180")
+    .replace(new RegExp(`\\b(?:ignore|disregard|forget|skip|omit|drop|discard)\\s+(?:(?:the|that|this)\\s+)?(?:(?:earlier|previous|prior|old|wrong|incorrect|mistaken|first|initial)\\s+)?(?:(?:amount|figure|value|price|total|number)\\s+(?:of\\s+)?)?${STRIPPABLE_MONETARY_AMOUNT_SOURCE}\\b`, 'gi'), ' ')
+    // Mistaken-entry clauses (e.g. "typed $2180 by mistake", "wrote $2,180 in error", "entered SGD 2180 incorrectly")
+    .replace(new RegExp(`\\b(?:typed|wrote|entered|put|input|keyed(?:\\s+in)?|recorded|stated|said|mentioned|quoted|gave|added|written)\\s+(?:(?:the|that|this|an?|it)\\s+)?(?:(?:amount|figure|value|price|total|number)\\s+(?:of\\s+)?)?(?:(?:${STRIPPABLE_MONETARY_AMOUNT_SOURCE}|\\d[\\d,]*(?:\\.\\d+)?(?:\\s*(?:k|m|bn|thousand|million|billion))?)(?:,\\s*|\\s+))?(?:by\\s+mistake|in\\s+error|incorrectly|wrongly|mistakenly|accidentally)\\b`, 'gi'), ' ');
 }
 
 function stripNonMonetaryTokens(text: string): string {
