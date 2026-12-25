@@ -170,3 +170,54 @@ The previous offline checkpoint scored 20/100. The revised runner also records t
 After clarifying how to link a payment to a prior event within the same message, Gemini produced the expected four journal lines for both credit-cycle phrasings. One request needed a retry after HTTP 503. Groq authenticated but encountered HTTP 429 during the initial checks. On the revised second phrasing Groq returned an unresolved statutory evidence message. Both providers left the GST-inclusive split unresolved in the initial checks. These synthetic spot checks are separate from the offline scores.
 
 After introducing numbered spans, Gemini again posted both variants correctly. Groq requested clarification for the first variant and hit HTTP 429 on the second. The revised GST and partial tax exemption results above are offline checks only.
+
+## Phase 2 overhaul — multi-event engine, conversational controls, and provider hardening
+
+### Architectural changes
+1. **Multi-event accounting engine V2** ([`journalPlan.ts`](../src/engine/journalPlan.ts), [`accountingEngine.ts`](../src/engine/accountingEngine.ts), [`responseAssembler.ts`](../src/engine/responseAssembler.ts)):
+   - Preserved `pricedEventSources` unchanged and added `eventClauseSources` to keep unpriced subsequent economic-action clauses separate while attaching exclusions/output instructions to the preceding clause.
+   - Added exact `BigInt` half-up arithmetic, dual `balances` (`RECEIVABLE`/`PAYABLE`/`DEPOSIT`) vs `assetBases` (`PREPAYMENT`/`DEPRECIABLE_ASSET`/`INVENTORY` — excluding recoverable Input GST and preserving full asset cost on partial `paidVia` purchases), `clearsPrior` against unambiguous open balances in `ConversationAccountingContext`, derived settlements (`FULL_REMAINING`/`FRACTION`), compound `debits`/`credits` with single `derivedRemainder`, straight-line period allocations, GST-exclusive/inclusive legs (with deposits between net and gross allowed and mismatched FX+GST/polarity rejected), corroborated FX booking/settlement with realized gain/loss, explicit `reverses` guarding both maps, and unforgeable `WeakMap` `journalEventProvenance` checked by `validateJournalResponse`.
+   - Fixed `calculateDoubleEntries` to include direct `EQUITY` deltas using integer cents and exported `formatFinancialStatementImpact` (Balance Sheet, P&L/OCI, accounting equation check, and per-account net movements).
+   - Passed `{ priorContext }` to `compileJournalPlan` on non-hypothetical follow-ups while keeping `AI_PROPOSED` entries isolated from `committedDirectGroups`.
+2. **Parser hygiene & template gaps** ([`singaporeStatutesKnowledge.ts`](../src/standards/singaporeStatutesKnowledge.ts), [`scenarioParser.ts`](../src/engine/scenarioParser.ts), [`basicTransactions.ts`](../src/engine/basicTransactions.ts)):
+   - Switched statutory tag matching to boundary-safe regex (fixing substring hijacks such as `"uniform cover"` matching `"form c"`), excluded pure bookkeeping ignoring GST from `SINGAPORE_STATUTORY_ADVISORY`, excluded corporate medical caps from payroll, prevented conceptual IFRS 16 leases / PPE trade discounts / IAS 23 / pure conceptual IAS 38 research / IFRS 9 ECL questions from entering incomplete templates, and supported spelled-out lease terms.
+   - Added negated-depreciation and negated-accrual guards, broadened loan principal/interest extraction with exact `BigInt` derivation and 3-amount sum verification, added single-event director-paid expense (`LIABILITY 2155 Amount Due to Director`), expanded period-allocation wording, and hardened labelled tax/asset extractors against `>2`-decimal truncation and negated amounts.
+3. **Conversational multi-turn state controls** ([`journalIntegrity.ts`](../src/verification/journalIntegrity.ts), [`factAmendmentService.ts`](../src/services/factAmendmentService.ts), [`conversationAccountingState.ts`](../src/services/conversationAccountingState.ts), [`conversationBoundary.ts`](../src/services/conversationBoundary.ts)):
+   - Stripped inline correction discard/mistake clauses (`ignore S$2,180`, `typed $2180 by mistake`) while preserving ambiguity and non-monetary reset phrases.
+   - Broadened `resolveFactAmendment` and in-place `buildAmendedQuery` replacement for `$3.5k`, `"Actually it was $3,500, not $3,000."`, `"Make that SGD 3500 instead."`, and `"Sorry, I meant $3,500."`.
+   - Replaced the hardcoded `'RECEIVABLE'` settlement default with 4-step inference, fixed Guardrail C for open payables, added `BigInt` half-up fractional/full settlements and integer-cent event replay, corrected FVOCI/FVTPL disposal loss polarity and residual FX allocation with dynamic `${txCurr}/${funcCurr}` labels, kept `isHypothetical` counterfactuals isolated, and added `isFinancialStatementImpactRequest` (zero LLM calls, committed vs proposed separation).
+4. **Statutory calculators, coverage synonyms & offline standards grounding** ([`singaporeTaxCalculator.ts`](../src/services/singaporeTaxCalculator.ts), [`irasEvidencePolicy.ts`](../src/services/irasEvidencePolicy.ts), [`questionClassifier.ts`](../src/classification/questionClassifier.ts), [`coverageRegistry.ts`](../src/standards/coverageRegistry.ts), [`geminiService.ts`](../src/services/geminiService.ts)):
+   - Reused `stripReferenceIdsAndNegatedAmounts` with index-safe `getSanitizedSgdMentions`, added GST deposit handling (rejecting `deposit > gross`), temporal binding to `GST_RATE_8_PERCENT_2023` / `GST_RATE_7_PERCENT`, numeric `> $1m` checks in compulsory GST registration, broadened SUTE / Section 14N / Section 14(5) phrasing, added `split` to `usesIrasEvidencePolicy`, expanded `corporateMedicalExpenseCapContext`, and added natural-phrasing synonyms in `coverageRegistry.ts` without touching `IRAS_FORM_CS_LITE_CRITERIA.validFrom` (`2026-01-01`).
+   - Added `Offline Standards Reference` for conceptual `ACCOUNTING` queries using only retrieved local records (zero fabricated URLs/paragraphs; IRAS Option A policy intact), and hardened offline `own_equity` issuance with FX rejection, integer-cent checks, `validateJournalGroups`, and `isComplete: true`.
+5. **API usage & provider resilience** ([`groundingContextBuilder.ts`](../src/services/groundingContextBuilder.ts), [`aiTransport.ts`](../src/services/aiTransport.ts), [`azureOpenAiService.ts`](../src/services/azureOpenAiService.ts)):
+   - Skipped the redundant sequential `understandTransaction` LLM call for fresh multi-event sequences (`eventClauseSources`, including unpriced follow-on settlements/allocations, plus `pricedEventSources`) and `singlePayment` flows, while preserving live fact extraction for complex single-turn instruments.
+   - Added opt-in `retryTransientFailures` in `aiTransport.ts` (preserving the Gemini-only `retryGeminiTransientFailures` contract) and `fetchWithTransientRetry` in `azureOpenAiService.ts`: max 2 attempts with bounded jittered retry on HTTP `502`/`503`/`504` and non-external timeouts, `429`/`401`/`403`/`404`/`400` fast-stop, redacted errors, and `INVALID_RESPONSE` malformed-JSON guarding.
+
+### Before-and-after benchmark comparison
+
+`tests/evaluation/journalCases.mjs` and `tests/evaluation/adviceCases.mjs` were left **100% unmodified**.
+
+| Metric | Baseline `c0b8c5a` | PR #74 `008f40e` | Phase 2 (current) |
+| --- | ---: | ---: | ---: |
+| Journal entries | 0/50 | 11/50 | **16/50** |
+| Accounting & statutory advisory | 6/50 | 13/50 | **36/50** |
+| **Overall** | **6/100** | **24/100** | **52/100** |
+| Both phrasings passed | — | 5/50 | **21/50** |
+| One phrasing passed | — | 14 | 10 |
+| Failed check: no journal | — | 31 | 33 |
+| Failed check: clarification | — | 11 | **1** |
+| Failed check: insufficient evidence | — | 8 | **2** |
+| Failed check: missing answer markers | — | 26 | **12** |
+
+### Expanded evaluation (`tests/evaluation/expandedEvaluation.mjs`)
+- **`offlineBenchmark100`**: `52/100` (`16/50` journal, `36/50` advice, `0` errors).
+- **`unseenAndAdversarial`**: **`23/23` passed** (`criticalViolations: 0`) covering V2 multi-event scenarios, multi-turn conversational turns, Option A citation provenance, and hallucination/false-posting rejections.
+- **`simulatedLiveProviders`** (mocked `fetch` for Gemini & Groq): **`10/10` passed** (`0` grounding LLM calls on fresh journal, `<= 2` end-to-end, `503` recovery, `429` fast-stop preserving `PAYMENT_DRAFT`, malformed JSON safety, `AI_PROPOSED` non-overwrite of committed history).
+- **`liveProviderProbes`**: **`NOT_CONFIGURED`** for both Gemini and Groq in this remote VM (no API keys present in the environment; no live scores were fabricated).
+
+### Remaining weaknesses
+- **33 offline missing journals**: Unrecognised free-form and multi-event journal phrasings still require a configured live AI provider (the offline engine intentionally does not guess accounts or fabricate multi-event plans).
+- **2 offline insufficient-evidence cases (`advice-form-1`, `advice-form-2`)**: YA 2025 Form C-S queries remain blocked offline because `IRAS_FORM_CS_LITE_CRITERIA.validFrom` is `'2026-01-01'` (intentionally preserved so YA 2026 composite rules are not applied retroactively).
+- **Pre-existing adjacent issues noted during review** (not modified in this phase): `src/engine/projectionBuilder.ts` shares the old FVOCI/FVTPL disposal polarity/float-rounding pattern fixed in `conversationAccountingState.ts`, legacy non-compact `postProcessAIResponse` in `src/services/groundingContextBuilder.ts` can copy stale `currentScenario.directGroups` without preserving `committedDirectGroups`/`projectedGroups`, and `buildForeignEquityJournal` in `src/engine/scenarioParser.ts` hardcodes `'SFRS_I'`.
+- **No live provider benchmark yet**: Full live Gemini and Groq evaluations remain pending in an environment with `GEMINI_API_KEY` and `GROQ_API_KEY` configured.
+

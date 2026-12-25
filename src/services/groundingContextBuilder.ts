@@ -1,5 +1,5 @@
 import { paymentFacts } from '../engine/paymentDraft';
-import { pricedEventSources } from '../engine/journalPlan';
+import { eventClauseSources, pricedEventSources } from '../engine/journalPlan';
 import { getDefaultOfficialSourceFetch } from '../retrieval/officialSourceTransport';
 import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
@@ -3277,7 +3277,7 @@ export async function buildGroundedReasoningContext(
   const freshJournal = !imageOnly && !retrievalOptions.hasImages && !relevantScenario && !irasPolicy &&
     retrievalOptions.journalRequested && accountingOnly &&
     !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired;
-  const eventSources = freshJournal ? pricedEventSources(userInput) : undefined;
+  const eventSources = freshJournal ? (eventClauseSources(userInput) ?? pricedEventSources(userInput)) : undefined;
   const movement = freshJournal && !eventSources ? paymentFacts(userInput) : undefined;
   // The provider chooses the counter-account. Only the direction and
   // payment method are supplied, never the offline account suggestion.
@@ -3691,7 +3691,7 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
   }
 
   if (!context.singlePayment && (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION')) {
-    prompt += `\nFor journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. Every later payment against an earlier event MUST include "clears" on the payment object (one-based prior event index). Example: if event 2 collects part of event 1, event 2 includes "clears":1 and credits the identical receivable name. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
+    prompt += `\nFor journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event (or explicit fx:{currency,spotRate,fxGainAccount?,fxLossAccount?} when foreign currency and rate are stated). Optional paidVia (asset account) for a gross/payment split; or compound debits/credits arrays (at most one derivedRemainder:true or amountIndex). Later settlements MUST link via "clears" (1-based event index) or "clearsPrior" (prior open balance key/name), with optional settlementBasis:"EXPLICIT"|"FULL_REMAINING"|"FRACTION" and fraction:{numerator,denominator}. Optional gst:{ratePercent,basis:"EXCLUSIVE"|"INCLUSIVE",taxAccount}, allocation:{basis:"STRAIGHT_LINE",totalPeriods,elapsedPeriods,periodUnit:"MONTH"|"YEAR"|"DAY",basisEvent?,residualAmountIndex?}, or reverses (1-based event index). Use allowed account categories; do not invent dates, rates, periods, or amounts; omit unused arrays.\n`;
     if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources.map((text, i) => ({ sourceId: i + 1, text }))) + '\n';
   }
 

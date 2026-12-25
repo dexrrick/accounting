@@ -1,4 +1,5 @@
 import { compileJournalPlan, describeJournalPlan, journalEventSource } from './journalPlan';
+import { formatFinancialStatementImpact } from './accountingEngine';
 import type {
   AccountingStandard,
   AccountingScenarioState,
@@ -251,7 +252,19 @@ export function assembleDeterministicResponse(
   // settlement is permissible only when the committed state contains one
   // resolvable outstanding balance.  This check deliberately happens before
   // accepting either deterministic fallback groups or AI-supplied groups.
-  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement && !deterministicAlreadyComputedSettlement) {
+  const canTryJournalEventsOnFollowUp = Boolean(
+    !isHypotheticalQuery &&
+    !isRecognizedDeterministicFixture &&
+    compact.journalEvents !== undefined &&
+    (!Array.isArray(compact.journalEvents) || compact.journalEvents.length > 0) &&
+    queryMode === 'TRANSACTION' &&
+    !groundedContext.evidenceQuality &&
+    !compact.directGroups?.length &&
+    !compact.requiredAccounts?.length &&
+    (!currentScenario || currentScenario.functionalCurrency === 'SGD') &&
+    (!deterministicScenario || deterministicScenario.functionalCurrency === 'SGD')
+  );
+  if (isSettlementFollowUp && !hasPrecomputedDeterministicSettlement && !deterministicAlreadyComputedSettlement && !canTryJournalEventsOnFollowUp) {
     if (!settlementDelta?.resultingAccountingEvent) {
       const baseState = currentScenario || deterministicScenario;
       const clarification = 'I cannot post a settlement journal because the payment does not match one outstanding balance, or it exceeds that balance. Please identify the original transaction, confirm the settlement amount, and explain any excess.';
@@ -352,7 +365,7 @@ export function assembleDeterministicResponse(
       !compact.directGroups?.length && !compact.requiredAccounts?.length &&
       !isHypotheticalQuery && (!currentScenario || currentScenario.functionalCurrency === 'SGD') &&
       (!deterministicScenario || deterministicScenario.functionalCurrency === 'SGD')
-      ? compileJournalPlan(compact.journalEvents, userInput) : undefined;
+      ? compileJournalPlan(compact.journalEvents, userInput, { priorContext: extractAccountingContext(currentScenario) }) : undefined;
     if (proposal) directGroups = proposal;
     else invalidJournalProposalReason = 'Please confirm each event separately, including its total, amount paid and outstanding balance. No journal was created.';
   } else if (compact.directGroups && compact.directGroups.length > 0) {
@@ -772,10 +785,18 @@ export function assembleDeterministicResponse(
     if (example) messageText += '\n\n' + example;
   }
 
+  const funcCurrency = deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency || 'SGD';
   if (eventProposal) {
-    messageText = [messageText, '### Proposed entries for review', describeJournalPlan(directGroups)].join('\n\n');
+    messageText = [messageText, '### Proposed entries for review', describeJournalPlan(directGroups, funcCurrency)].join('\n\n');
   } else if (invalidJournalProposalReason && compact.journalEvents !== undefined) {
     messageText = invalidJournalProposalReason;
+  } else if (
+    directGroups.length > 0 &&
+    directGroups.every(g => g.isBalanced) &&
+    !messageText.includes('### Financial statement impact')
+  ) {
+    const impact = formatFinancialStatementImpact(directGroups, funcCurrency);
+    if (impact) messageText = [messageText, impact].filter(Boolean).join('\n\n');
   }
   const hasPendingValuation = directGroups.some(g => !g.isBalanced && g.authorityStatus === 'CONDITIONAL');
   if (hasPendingValuation) {

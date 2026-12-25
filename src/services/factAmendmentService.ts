@@ -20,7 +20,7 @@ export interface FollowUpResolution {
   clarificationNeeded?: string;
 }
 
-const CORRECTION_MARKER = /\b(i mean|actually|correction|correct(?:ion|ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but)\b/i;
+const CORRECTION_MARKER = /\b(i meant?|actually|correction|correct(?:ion|ed)?|rather|instead|not\s+(?:\S+\s+){1,5}but)\b/i;
 const SINGLE_MONTHLY_SALARY_DECLARATION = /^\s*(?:(?:actually|i mean|correction|correct(?:ion|ed)?|rather|instead)\s*,?\s*)?(?:(?:the|my|our|his|her|their|employee['’]s|worker['’]s|staff['’]s)\s+)?(?:(?:monthly|basic|gross)\s+)?(?:salary|wages?|pay)(?:\s+for\s+cpf)?\s+(?:is|was|should\s+be)\s+(?:(?:sgd|s\$|usd|eur|gbp|\$)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|thousand|million))?(?:\s*(?:per\s+month|a\s+month|\/month|monthly))?[.!?]?\s*$/i;
 const MONTHLY_RATE_CORRECTION_DECLARATION = /^\s*(?:actually|i mean|correction|correct(?:ion|ed)?|rather|instead)\s*,?\s*(?:(?:it|that|the\s+amount)\s+(?:is|was|should\s+be)\s+)?(?:(?:sgd|s\$|usd|eur|gbp|\$)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|million|thousand))?\s*(?:per\s+month|a\s+month|\/month|monthly)[.!?]?\s*$/i;
 
@@ -73,10 +73,14 @@ function primaryAmountField(scenario: AccountingScenarioState, query: string): s
 export function resolveFactAmendment(query: string, scenario?: AccountingScenarioState | null): FollowUpResolution {
   if (!scenario || !CORRECTION_MARKER.test(query)) return { intent: 'QUESTION' };
 
-  const generic = scenario.scenarioType === 'UNIVERSAL' || scenario.scenarioType === 'UNRECOGNIZED';
-  const corrections = generic ? transactions.extractExplicitMonetaryMentionsSync(query) : [];
-  if (generic && (corrections.length > 1 || hasUnresolvedMonetaryAmount(query) ||
-      corrections.some(m => m.currency !== scenario.functionalCurrency))) {
+  const field = primaryAmountField(scenario, query);
+  const isFxRateField = field === 'acquisitionFxRate' || field === 'disposalFxRate';
+  const expectedCurrency = scenario.scenarioType === 'EQUITY_INVESTMENT_FX'
+    ? (scenario.transactionCurrency || scenario.functionalCurrency)
+    : scenario.functionalCurrency;
+  const corrections = isFxRateField ? [] : transactions.extractExplicitMonetaryMentionsSync(query);
+  if (!isFxRateField && (corrections.length > 1 || hasUnresolvedMonetaryAmount(query) ||
+      (expectedCurrency && corrections.some(m => m.currency !== expectedCurrency)))) {
     return { intent: 'FACT_AMENDMENT', clarificationNeeded: 'Which single amount and currency should replace the previous value?' };
   }
   const amount = corrections[0]?.amount ?? parseAmount(query);
@@ -87,7 +91,6 @@ export function resolveFactAmendment(query: string, scenario?: AccountingScenari
     };
   }
 
-  const field = primaryAmountField(scenario, query);
   if (!field) {
     return {
       intent: 'FACT_AMENDMENT',
@@ -138,10 +141,22 @@ export function buildAmendedQuery(
   // Replace the one identified source fact before re-running recognition.
   // Appending two competing prices can turn a correction into a split payment.
   const [change] = amendments;
-  if ((scenario.scenarioType === 'UNIVERSAL' || scenario.scenarioType === 'UNRECOGNIZED') &&
-      /^(?:actually|correction|i mean)[,:]?\s*(?:sgd|s?\$)\s*[\d,]+(?:\.\d{1,2})?[.!]?$/i.test(change?.evidence?.trim() || '') &&
-      amendments.length === 1 && change.field === 'amount' && typeof change.value === 'number' &&
-      change.value > 0 && scenario.functionalCurrency === 'SGD' &&
+  const evidence = change?.evidence?.trim() || '';
+  const evidenceMentions = evidence ? transactions.extractExplicitMonetaryMentionsSync(evidence) : [];
+  const hasHypotheticalOrFutureCue = /\b(?:would|could|might|if|suppose|what\s+if|assuming|hypothetic\w*|next\s+(?:month|year|week|quarter)|will\s+be|going\s+to\s+be)\b/i.test(evidence);
+  const hasSingleValidEvidenceAmount = Boolean(
+    evidence &&
+    CORRECTION_MARKER.test(evidence) &&
+    !hasHypotheticalOrFutureCue &&
+    !hasUnresolvedMonetaryAmount(evidence) &&
+    (
+      (evidenceMentions.length === 1 && evidenceMentions[0].currency === 'SGD' && evidenceMentions[0].amount === change?.value) ||
+      (evidenceMentions.length === 0 && parseAmount(evidence) === change?.value)
+    )
+  );
+  if (amendments.length === 1 && change.field === 'amount' && typeof change.value === 'number' &&
+      Number.isFinite(change.value) && change.value > 0 && scenario.functionalCurrency === 'SGD' &&
+      hasSingleValidEvidenceAmount &&
       stripReferenceIdsAndNegatedAmounts(scenario.rawQuery) === scenario.rawQuery) {
     const prior = transactions.extractExplicitMonetaryMentionsSync(scenario.rawQuery);
     if (prior.length === 1 && prior[0].start >= 0 && prior[0].currency === 'SGD' &&

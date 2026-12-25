@@ -1,6 +1,7 @@
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { hasUnresolvedSection14NBasisPeriod } from '../retrieval/statutoryDateScope';
+import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
 export interface SingaporeTaxPracticalResult {
   id: string;
@@ -63,10 +64,18 @@ function centsToNumber(cents: bigint): number {
   return Number(cents) / 100;
 }
 
-function extractSgdMentions(query: string): MoneyMention[] {
+function sanitizeMonetaryQuery(query: string): string {
+  return stripReferenceIdsAndNegatedAmounts(query)
+    // Discarded / mistaken amounts in self-corrections not already stripped by stripReferenceIdsAndNegatedAmounts
+    .replace(/\b(?:scratch|cancel|typo(?:\s+of)?)\s+(?:the\s+)?(?:(?:previous|prior|earlier|wrong|incorrect|mistaken)\s+)?(?:(?:amount|figure|total|price|bill)\s+(?:of\s+)?)?(?:\bSGD\s*|S\$\s*|\$\s*)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:million|thousand|m|k)\b)?(?!(?:\d|[.,]\d|%))/gi, ' ')
+    .replace(/\b(?:typed|entered|wrote|stated|put|quoted|said)\s+(?:\bSGD\s*|S\$\s*|\$\s*)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:million|thousand|m|k)\b)?(?!(?:\d|[.,]\d|%))\s+instead\b/gi, ' ');
+}
+
+function getSanitizedSgdMentions(query: string): { mentions: MoneyMention[]; text: string } {
+  const text = sanitizeMonetaryQuery(query);
   const mentions: MoneyMention[] = [];
   const regex = /(?:\bSGD\s*|S\$\s*|\$\s*)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*(million|thousand|m|k)\b)?(?!(?:\d|[.,]\d|%))/gi;
-  for (const match of query.matchAll(regex)) {
+  for (const match of text.matchAll(regex)) {
     if (match.index === undefined) continue;
     const cents = parseSgdAmountCents(match[1], match[2]);
     if (cents === undefined) continue;
@@ -77,7 +86,7 @@ function extractSgdMentions(query: string): MoneyMention[] {
       rawText: match[0]
     });
   }
-  return mentions;
+  return { mentions, text };
 }
 
 function hasForeignCurrency(query: string): boolean {
@@ -125,11 +134,11 @@ function evaluateFormCsEligibility(query: string): SingaporeTaxPracticalResult |
     };
   }
 
-  const mentions = extractSgdMentions(query);
+  const { mentions, text: sanitizedText } = getSanitizedSgdMentions(query);
   let revenueCents: bigint | undefined;
   for (const mention of mentions) {
-    const before = query.slice(Math.max(0, mention.index - 45), mention.index);
-    const after = query.slice(mention.end, Math.min(query.length, mention.end + 35));
+    const before = sanitizedText.slice(Math.max(0, mention.index - 45), mention.index);
+    const after = sanitizedText.slice(mention.end, Math.min(sanitizedText.length, mention.end + 35));
     if (/\b(?:revenue|turnover|sales)\b/i.test(before) || /\b(?:in\s+)?(?:annual\s+)?(?:revenue|turnover|sales)\b/i.test(after)) {
       revenueCents = mention.cents;
       break;
@@ -230,12 +239,29 @@ function evaluateFormCsEligibility(query: string): SingaporeTaxPracticalResult |
 
 function evaluateGstRegistrationTimeline(query: string): SingaporeTaxPracticalResult | undefined {
   if (!/\bgst\b|\bgoods\s+and\s+services\s+tax\b/i.test(query)) return undefined;
-  if (!/\bregist\w*\b/i.test(query)) return undefined;
+  if (!/\b(?:regist\w*|apply\s+for\s+gst|start\s+charging\s+(?:it|gst)|charge\s+gst)\b/i.test(query)) return undefined;
   if (/\bvoluntary\b/i.test(query) && !/\bcompulsory\b/i.test(query)) return undefined;
-  if (!/\b(?:1\s*million|1m|1,000,000|turnover|threshold|exceed\w*|cross\w*|retrospective|compulsory)\b/i.test(query)) return undefined;
-  if (!/\b(?:deadline|effective\s+date|when|by\s+what\s+date|apply|date\s+of\s+registration|calendar\s+year)\b/i.test(query)) return undefined;
-  if (/\b(?:prospective|next\s+12\s+months|coming\s+12\s+months|forecast\w*|expect\w*\s+(?:to\s+)?(?:exceed|cross)|reasonable\s+grounds)\b/i.test(query) &&
-      !/\b(?:retrospective|calendar\s+year|crossed|exceeded)\b/i.test(query)) {
+  if (!/\b(?:1\s*million|1m|1,000,000|turnover|taxable\s+sales|threshold|exceed\w*|cross\w*|retrospective|compulsory)\b/i.test(query)) return undefined;
+  if (!/\b(?:deadline|effective\s+date|when|by\s+what\s+date|apply|date\s+of\s+registration|calendar\s+year|start\s+charging)\b/i.test(query)) return undefined;
+
+  const prospectiveMatches = [...query.matchAll(/\b(?:prospective|next\s+12\s+months|coming\s+12\s+months|forecast\w*|expect\w*\s+(?:to\s+)?(?:exceed|cross)|reasonable\s+grounds)\b/gi)];
+  const hasPositiveProspectiveCue = prospectiveMatches.some(
+    match => match.index !== undefined && !isNegatedImmediatelyBefore(query, match.index, 30)
+  );
+  if (hasPositiveProspectiveCue && !/\b(?:retrospective|calendar\s+year|crossed|exceeded)\b/i.test(query)) {
+    return undefined;
+  }
+
+  const { mentions, text } = getSanitizedSgdMentions(query);
+  const oneMillionCents = 100_000_000n;
+  const hasExplicitExceedingAmount = mentions.some(m => m.cents > oneMillionCents);
+  const hasSubThresholdOnly = mentions.length > 0 && mentions.every(m => m.cents < oneMillionCents);
+  if (hasSubThresholdOnly) return undefined;
+
+  const hasThresholdExceedancePhrase =
+    /\b(?:exceed(?:ed|s|ing)?|cross(?:ed|es|ing)?|over|above|more\s+than)\b[^.!?;]{0,35}\b(?:1\s*million|1m|1,000,000|threshold)\b/i.test(text) ||
+    /\b(?:1\s*million|1m|1,000,000)\b[^.!?;]{0,35}\b(?:exceed(?:ed|s|ing)?|cross(?:ed|es|ing)?)\b/i.test(text);
+  if (!hasExplicitExceedingAmount && !hasThresholdExceedancePhrase) {
     return undefined;
   }
 
@@ -271,6 +297,45 @@ function evaluateGstRegistrationTimeline(query: string): SingaporeTaxPracticalRe
   };
 }
 
+const GST_MONTH_NUMBERS: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12'
+};
+
+function inferGstSupplyEffectiveDate(query: string): string | undefined {
+  const distinctYears = new Set(Array.from(query.matchAll(/\b(20\d{2})\b/g), m => m[1]));
+  if (distinctYears.size > 1) return undefined;
+
+  const monthYearSupplyMatch =
+    /\b(?:supplied|invoiced|delivered|paid|sale|accounts|reconstructing|occurred|made)?[^.!?;]{0,45}?\b(?:in|for|during|of|reconstructing)\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d{2})\b/i.exec(query) ||
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d{2})\s+(?:accounts?|sale|supply|invoice)\b/i.exec(query);
+  if (monthYearSupplyMatch) {
+    const month = GST_MONTH_NUMBERS[monthYearSupplyMatch[1].toLowerCase()];
+    const year = monthYearSupplyMatch[2];
+    const before = query.slice(Math.max(0, monthYearSupplyMatch.index - 35), monthYearSupplyMatch.index);
+    if (month && !/\b(?:deadline|due|filing|file\s+by|apply\s+by)\b/i.test(before)) {
+      return `${year}-${month}-01`;
+    }
+  }
+
+  const yearSupplyMatch = /\b(?:supplied|invoiced|delivered|paid|sale|accounts)\b[^.!?;]{0,45}?\b(?:in|during|for)\s+(20(?:0[7-9]|1\d|2\d))\b/i.exec(query);
+  if (yearSupplyMatch) {
+    return `${yearSupplyMatch[1]}-01-01`;
+  }
+
+  return undefined;
+}
+
 function evaluateStandardRatedOutputGst(
   query: string,
   eligibleRecords?: AuthoritativeSourceRecord[],
@@ -281,7 +346,7 @@ function evaluateStandardRatedOutputGst(
   if (/\b(?:input\s+tax|input\s+gst|claim\s+input|recover\s+gst|motor\s+car|s-plate|meal|dining|entertainment|medical|reverse\s+charge|bad\s+debt|zero[\s-]*rated|exempt\s+suppl|export|out[\s-]*of[\s-]*scope)\b/i.test(query)) {
     return undefined;
   }
-  if (!/\b(?:output\s+(?:gst|tax)|gst\s+payable|gst\s+amount|calculate\s+(?:the\s+)?(?:output\s+)?gst|standard[\s-]*rated|gst[\s-]*inclusive|gst[\s-]*exclusive)\b/i.test(query)) {
+  if (!/\b(?:output\s+(?:gst|tax)|gst\s+payable|gst\s+amount|calculate\s+(?:the\s+)?(?:output\s+)?gst|standard[\s-]*rated|gst[\s-]*inclusive|gst[\s-]*exclusive|what\s+tax|final\s+bill|split\s+net\s+and\s+tax|revenue\s+and\s+gst|net\s+and\s+tax)\b/i.test(query)) {
     return undefined;
   }
   if (/\b(?:bought|purchas\w*|incur\w*|expense\w*|paid\s+(?:for|to)|supplier\s+invoice|vendor|claim\w*|deduct\w*|recover\w*)\b/i.test(query) &&
@@ -293,37 +358,121 @@ function evaluateStandardRatedOutputGst(
     return undefined;
   }
 
-  const mentions = extractSgdMentions(query);
-  if (mentions.length !== 1) return undefined;
-  const amountCents = mentions[0].cents;
+  const { mentions, text } = getSanitizedSgdMentions(query);
+  if (mentions.length === 0 || mentions.length > 2) return undefined;
 
-  const isInclusive = /\b(?:gst[\s-]*inclusive|tax[\s-]*inclusive|inclusive\s+of\s+gst|including\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst)\b/i.test(query);
-  const isExclusive = /\b(?:gst[\s-]*exclusive|tax[\s-]*exclusive|exclusive\s+of\s+gst|excluding\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst|before\s+gst)\b/i.test(query);
+  const isInclusive = /\b(?:gst[\s-]*inclusive|tax[\s-]*inclusive|inclusive\s+of\s+gst|including\s+(?:standard\s+)?(?:\d+(?:\.\d+)?\s*%\s*)?gst)\b/i.test(query);
+  const isExclusive = /\b(?:gst[\s-]*exclusive|tax[\s-]*exclusive|exclusive\s+of\s+gst|excluding\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst|(?:before|plus|excl\.?)\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst)\b/i.test(query);
   if (isInclusive === isExclusive) return undefined;
+
+  let amountCents: bigint;
+  let depositCents: bigint | undefined;
+
+  if (mentions.length === 1) {
+    amountCents = mentions[0].cents;
+  } else {
+    if (/\b(?:gst|tax)\s+(?:on|for)\s+(?:the\s+)?deposit\b/i.test(text)) return undefined;
+    const depositCuePattern = /\b(?:already\s+collected|collected\s+towards|paid\b[^.!?;]{0,35}\btowards|received\b[^.!?;]{0,35}\btowards|towards\s+(?:the\s+)?(?:gross|final\s+bill|total|invoice|sale)|deposit|partial\s+payment)\b/i;
+    const supplyCuePattern = /\b(?:excluding|before|plus|excl\.?|including|inclusive|exclusive|sale|supply|full\s+price|invoice|gross)\b/i;
+
+    const tagged = mentions.map((mention, i) => {
+      const prevEnd = i > 0 ? mentions[i - 1].end : 0;
+      const nextStart = i + 1 < mentions.length ? mentions[i + 1].index : text.length;
+      const rawBefore = text.slice(Math.max(prevEnd, mention.index - 70), mention.index);
+      const rawAfter = text.slice(mention.end, Math.min(nextStart, mention.end + 70));
+      const beforeClause = rawBefore.replace(/^[\s\S]*?[.;]\s*/, '');
+      const afterClause = rawAfter.replace(/[.;][\s\S]*$/, '');
+      const clauseText = `${beforeClause} ${afterClause}`;
+      return {
+        cents: mention.cents,
+        isDeposit: depositCuePattern.test(clauseText),
+        isSupply: supplyCuePattern.test(clauseText)
+      };
+    });
+
+    const depositMatches = tagged.filter(item => item.isDeposit);
+    const supplyMatches = tagged.filter(item => !item.isDeposit && item.isSupply);
+    if (depositMatches.length !== 1 || supplyMatches.length !== 1) return undefined;
+    depositCents = depositMatches[0].cents;
+    amountCents = supplyMatches[0].cents;
+  }
 
   // Bind percentages to GST, never to an unrelated discount or margin.
   const statedRates = new Set(Array.from(query.matchAll(
-    /\bgst(?:[ -](?:inclusive|exclusive))?(?:\s+rate)?(?:\s+(?:at|of|is))?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%|(?<![\d.])(\d+(?:\.\d+)?)\s*%\s*gst\b/gi
-  ), match => Number(match[1] ?? match[2])));
+    /\bgst(?:[ -](?:inclusive|exclusive))?(?:\s+rate)?(?:\s+(?:at|of|is))?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%|(?<![\d.])(\d+(?:\.\d+)?)\s*%\s*gst\b|(?:\bbefore\s+gst|\bexcluding\s+gst|\bincluding\s+gst|\bgst[\s-]*(?:inclusive|exclusive)|full\s+price|\bsale|\bsupply)[^.!?;]{0,45}?\bat\s+(\d+(?:\.\d+)?)\s*%(?!\s*(?:discount|off|margin|commission|deposit|interest))/gi
+  ), match => Number(match[1] ?? match[2] ?? match[3])));
   if (statedRates.size > 1 || (!statedRates.size && query.includes('%'))) return undefined;
   const [statedRate] = statedRates;
   if (statedRate !== undefined && ![7, 8, 9].includes(statedRate)) return undefined;
-  const datedRate = targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
-    ? (targetDate < '2023-01-01' ? 7 : targetDate < '2024-01-01' ? 8 : 9)
+
+  const effectiveDate = targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+    ? targetDate
+    : inferGstSupplyEffectiveDate(query);
+  const datedRate = effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)
+    ? (effectiveDate < '2007-07-01' ? undefined : effectiveDate < '2023-01-01' ? 7 : effectiveDate < '2024-01-01' ? 8 : 9)
     : undefined;
   if (datedRate !== undefined && statedRate !== undefined && statedRate !== datedRate) return undefined;
+  const distinctDates = new Set<string>();
+  for (const m of query.matchAll(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d{2})\b/gi)) {
+    const month = GST_MONTH_NUMBERS[m[2].toLowerCase()];
+    if (month) distinctDates.add(`${m[3]}-${month}-${m[1].padStart(2, '0')}`);
+  }
+  for (const m of query.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) {
+    distinctDates.add(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  for (const m of query.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(20\d{2})\b/g)) {
+    distinctDates.add(`${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
+  }
+  if (distinctDates.size > 1) return undefined;
+
   const rate = BigInt(datedRate ?? statedRate ?? 9);
+  if (rate < 9n && isExclusive && statedRate === undefined && !/\bgst[- ]?registered\b/i.test(query)) {
+    return undefined;
+  }
   const assumption = `Assumes a local standard-rated supply made by a GST-registered business at ${rate}% GST.`;
+  const boundRecordId = rate === 8n
+    ? 'GST_RATE_8_PERCENT_2023'
+    : rate === 7n
+      ? 'GST_RATE_7_PERCENT'
+      : 'IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE';
 
   const rateNum = Number(rate);
   if (isInclusive) {
     const denominator = 100n + rate;
     const outputTaxCents = roundHalfUpDiv(amountCents * rate, denominator);
     const netCents = amountCents - outputTaxCents;
+    if (depositCents !== undefined) {
+      if (depositCents > amountCents) return undefined;
+      const remainingCents = amountCents - depositCents;
+      const directAnswer = `For a ${formatSgdFromCents(amountCents)} GST-inclusive local standard-rated supply at ${rateNum}%, the output GST payable to IRAS on the full supply is ${formatSgdFromCents(outputTaxCents)} (tax fraction ${rateNum}/${Number(denominator)}) and the net GST-exclusive value is ${formatSgdFromCents(netCents)}. With ${formatSgdFromCents(depositCents)} deposit collected towards gross, the remaining balance payable is ${formatSgdFromCents(remainingCents)}.`;
+      return {
+        id: 'PRACTICAL_GST_STANDARD_INCLUSIVE',
+        sourceRecordId: boundRecordId,
+        certainty: 'DETERMINISTIC',
+        directAnswer,
+        calculationBreakdown: [
+          `Gross GST-inclusive amount: ${formatSgdFromCents(amountCents)}.`,
+          `Output GST (${rateNum}/${Number(denominator)} × ${formatSgdFromCents(amountCents)}): ${formatSgdFromCents(outputTaxCents)}.`,
+          `Net GST-exclusive value (${formatSgdFromCents(amountCents)} - ${formatSgdFromCents(outputTaxCents)}): ${formatSgdFromCents(netCents)}.`,
+          `Deposit collected towards gross: ${formatSgdFromCents(depositCents)}.`,
+          `Remaining balance payable (${formatSgdFromCents(amountCents)} - ${formatSgdFromCents(depositCents)}): ${formatSgdFromCents(remainingCents)}.`
+        ],
+        conditionsAndAssumptions: [assumption],
+        summaryText: directAnswer,
+        derivedNumericValues: [
+          centsToNumber(amountCents),
+          rateNum,
+          centsToNumber(outputTaxCents),
+          centsToNumber(netCents),
+          centsToNumber(depositCents),
+          centsToNumber(remainingCents)
+        ]
+      };
+    }
     const directAnswer = `For a ${formatSgdFromCents(amountCents)} GST-inclusive local standard-rated supply at ${rateNum}%, the output GST payable to IRAS is ${formatSgdFromCents(outputTaxCents)} (tax fraction ${rateNum}/${Number(denominator)}), and the net GST-exclusive value of supply is ${formatSgdFromCents(netCents)}.`;
     return {
       id: 'PRACTICAL_GST_STANDARD_INCLUSIVE',
-      sourceRecordId: 'IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE',
+      sourceRecordId: boundRecordId,
       certainty: 'DETERMINISTIC',
       directAnswer,
       calculationBreakdown: [
@@ -341,10 +490,39 @@ function evaluateStandardRatedOutputGst(
 
   const outputTaxCents = roundHalfUpDiv(amountCents * rate, 100n);
   const grossCents = amountCents + outputTaxCents;
+  if (depositCents !== undefined) {
+    if (depositCents > grossCents) return undefined;
+    const remainingCents = grossCents - depositCents;
+    const directAnswer = `For a ${formatSgdFromCents(amountCents)} GST-exclusive local standard-rated supply at ${rateNum}%, the output GST payable to IRAS on the full supply is ${formatSgdFromCents(outputTaxCents)} and the gross GST-inclusive invoice total is ${formatSgdFromCents(grossCents)} (net ${formatSgdFromCents(amountCents)}). With ${formatSgdFromCents(depositCents)} deposit collected towards gross, the remaining balance payable is ${formatSgdFromCents(remainingCents)}.`;
+    return {
+      id: 'PRACTICAL_GST_STANDARD_EXCLUSIVE',
+      sourceRecordId: boundRecordId,
+      certainty: 'DETERMINISTIC',
+      directAnswer,
+      calculationBreakdown: [
+        `Net GST-exclusive value: ${formatSgdFromCents(amountCents)}.`,
+        `Output GST (${rateNum}% × ${formatSgdFromCents(amountCents)}): ${formatSgdFromCents(outputTaxCents)}.`,
+        `Gross GST-inclusive invoice total: ${formatSgdFromCents(grossCents)}.`,
+        `Deposit collected towards gross: ${formatSgdFromCents(depositCents)}.`,
+        `Remaining balance payable (${formatSgdFromCents(grossCents)} - ${formatSgdFromCents(depositCents)}): ${formatSgdFromCents(remainingCents)}.`
+      ],
+      conditionsAndAssumptions: [assumption],
+      summaryText: directAnswer,
+      derivedNumericValues: [
+        centsToNumber(amountCents),
+        rateNum,
+        centsToNumber(outputTaxCents),
+        centsToNumber(grossCents),
+        centsToNumber(depositCents),
+        centsToNumber(remainingCents)
+      ]
+    };
+  }
+
   const directAnswer = `For a ${formatSgdFromCents(amountCents)} GST-exclusive local standard-rated supply at ${rateNum}%, the output GST payable to IRAS is ${formatSgdFromCents(outputTaxCents)} and the gross GST-inclusive invoice total is ${formatSgdFromCents(grossCents)}.`;
   return {
     id: 'PRACTICAL_GST_STANDARD_EXCLUSIVE',
-    sourceRecordId: 'IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE',
+    sourceRecordId: boundRecordId,
     certainty: 'DETERMINISTIC',
     directAnswer,
     calculationBreakdown: [
@@ -362,14 +540,15 @@ function evaluateStandardRatedOutputGst(
 
 function evaluateSection14NRenovation(query: string, targetDate?: string): SingaporeTaxPracticalResult | undefined {
   if (!/\b(?:section\s*14n|14n|renovat\w*|refurbish\w*|r&r)\b/i.test(query)) return undefined;
-  if (!/\b(?:tax|deduct\w*|write[\s-]*off|ya\b|year\s+of\s+assessment|corporate)\b/i.test(query)) return undefined;
+  if (!/\b(?:tax|deduct\w*|write[\s-]*off|ya\b|year\s+of\s+assessment|corporate|claim\s+each\s+year|3\s+years|three\s+years|normal\s+3\s+years|three[\s-]year\s+write[\s-]off|annual\s+deduction)\b/i.test(query)) return undefined;
   if (hasUnresolvedSection14NBasisPeriod(query)) return undefined;
   if ((targetDate && targetDate < '2025-01-01') || /\b(?:ya|year\s+of\s+assessment)\s*20(?:1\d|2[0-4])\b/i.test(query)) {
     return undefined;
   }
 
-  const mentions = extractSgdMentions(query).filter(mention => {
-    const around = query.slice(Math.max(0, mention.index - 25), Math.min(query.length, mention.end + 35));
+  const { mentions: rawMentions, text } = getSanitizedSgdMentions(query);
+  const mentions = rawMentions.filter(mention => {
+    const around = text.slice(Math.max(0, mention.index - 25), Math.min(text.length, mention.end + 35));
     return !(mention.cents === 30_000_000n && /\b(?:cap|limit|threshold|maximum|3-year)\b/i.test(around));
   });
   if (mentions.length !== 1) return undefined;
@@ -413,10 +592,10 @@ function evaluateSection14NRenovation(query: string, targetDate?: string): Singa
 function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult | undefined {
   if (!/\bmedical\b/i.test(query)) return undefined;
   if (!/\b(?:remuneration|payroll|salaries|salary)\b/i.test(query)) return undefined;
-  if (!/\b(?:tax|deduct\w*|corporate|company|add[\s-]*back|cap|section\s*14\(5\))\b/i.test(query)) return undefined;
+  if (!/(?:\b(?:tax|deduct\w*|corporate|company|add[\s-]*back|cap|section\s*14\(5\)|allowed\s+and\s+disallowed|disallowed|deduction)\b|\b[12]%)/i.test(query)) return undefined;
   if (/\b(?:input\s+tax|input\s+gst|gst\s+claim|claim\s+gst)\b/i.test(query)) return undefined;
 
-  const mentions = extractSgdMentions(query);
+  const { mentions, text } = getSanitizedSgdMentions(query);
   if (mentions.length < 2) return undefined;
 
   let medicalCents: bigint | undefined;
@@ -425,9 +604,9 @@ function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult |
   for (let i = 0; i < mentions.length; i++) {
     const mention = mentions[i];
     const prevEnd = i > 0 ? mentions[i - 1].end : 0;
-    const nextStart = i + 1 < mentions.length ? mentions[i + 1].index : query.length;
-    const rawBefore = query.slice(Math.max(prevEnd, mention.index - 60), mention.index);
-    const rawAfter = query.slice(mention.end, Math.min(nextStart, mention.end + 60));
+    const nextStart = i + 1 < mentions.length ? mentions[i + 1].index : text.length;
+    const rawBefore = text.slice(Math.max(prevEnd, mention.index - 60), mention.index);
+    const rawAfter = text.slice(mention.end, Math.min(nextStart, mention.end + 60));
     const beforeClause = rawBefore.replace(/^[\s\S]*?(?:[.;,]|\b(?:and|while|with|whereas|given)\b)\s*/i, '');
     const afterClause = rawAfter.replace(/\s*(?:[.;,]|\b(?:and|while|with|whereas|given)\b)[\s\S]*$/i, '');
     const clauseText = `${beforeClause} ${afterClause}`;
@@ -490,7 +669,7 @@ function evaluatePrivateCarExpenses(query: string): SingaporeTaxPracticalResult 
     return undefined;
   }
 
-  const mentions = extractSgdMentions(query);
+  const { mentions } = getSanitizedSgdMentions(query);
   const expenseCents = mentions.length === 1 ? mentions[0].cents : undefined;
 
   const directAnswer = expenseCents !== undefined
@@ -517,19 +696,19 @@ function evaluatePrivateCarExpenses(query: string): SingaporeTaxPracticalResult 
 }
 
 function evaluateSuteOrPte(query: string, targetDate?: string): SingaporeTaxPracticalResult | undefined {
-  const isSute = /\b(?:sute|start[\s-]?up\s+tax\s+exemption|startup\s+tax\s+exemption)\b/i.test(query);
+  const isSute = /\b(?:sute|start[\s-]?up\s+(?:tax\s+)?exemption|startup\s+(?:tax\s+)?exemption)\b/i.test(query);
   const isPte = /\b(?:partial\s+tax\s+exemption|pte(?!\.?\s*ltd\b))\b/i.test(query);
   if (!isSute && !isPte) return undefined;
-  if (!/\b(?:chargeable\s+income|tax[\s-]*exempt\w*|how\s+much\b[\s\S]{0,80}\bexempt\w*|exemption\s+amount)\b/i.test(query)) return undefined;
+  if (!/\b(?:chargeable(?:\s+income)?|tax[\s-]*exempt\w*|how\s+much\b[\s\S]{0,80}\bexempt\w*|exemption\s+amount|still\s+taxable|remaining\s+amounts?)\b/i.test(query)) return undefined;
   if (/\b(?:ya|year\s+of\s+assessment)\s*(?:19\d{2}|200\d|201\d)\b/i.test(query) ||
       (targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate) && targetDate < '2020-01-01')) {
     return undefined;
   }
 
-  const mentions = extractSgdMentions(query);
+  const { mentions, text } = getSanitizedSgdMentions(query);
   let ciCents: bigint | undefined;
   for (const mention of mentions) {
-    const around = query.slice(Math.max(0, mention.index - 55), Math.min(query.length, mention.end + 45));
+    const around = text.slice(Math.max(0, mention.index - 55), Math.min(text.length, mention.end + 45));
     if (/\b(?:chargeable\s+income|taxable\s+profit|normal\s+income)\b/i.test(around)) {
       ciCents = mention.cents;
       break;

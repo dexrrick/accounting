@@ -19,15 +19,15 @@ import {
   resolveBasicOwnerDrawingsFollowUp,
   resolveConfirmedRentExpense
 } from '../engine/basicTransactions';
-import { journalEventSource } from '../engine/journalPlan';
-import { calculateDoubleEntries } from '../engine/accountingEngine';
+import { journalEventProvenance, journalEventSource } from '../engine/journalPlan';
+import { calculateDoubleEntries, formatFinancialStatementImpact } from '../engine/accountingEngine';
 import {
   buildGuardrailValidationMessage,
   enforceAccountingResponseGuardrails,
   getGuardrailErrorViolations,
   missingJournalAmountClarification
 } from './accountingResponseGuardrails';
-import { stripReferenceIdsAndNegatedAmounts, validateJournalGroups } from '../verification/journalIntegrity';
+import { hasMonetaryEvidence, stripReferenceIdsAndNegatedAmounts, validateJournalGroups } from '../verification/journalIntegrity';
 import { appendStatutorySourceFooter } from '../utils/statutoryLinkResolver';
 import { repairAndParseAIJson } from '../utils/jsonRepair';
 import { condenseAccountingHistory } from './accountingPromptHistory';
@@ -52,6 +52,7 @@ import {
   hasConflictingPriorSubject,
   hasExplicitPriorFactReference,
   hasExplicitSeparateTopicLead,
+  isFinancialStatementImpactRequest,
   isJournalDisplayRequest,
   startsNewAccountingScenario
 } from './conversationBoundary';
@@ -66,7 +67,7 @@ import { extractAccountingContext } from './conversationAccountingState';
 import { createRequestDeadline, getRequestTimeoutMs, raceRequestWithAbort, throwIfRequestAborted } from './requestDeadline';
 import { mentionsCommercialGoods, normaliseAiEventSequence, resolveEventSequence } from '../engine/eventSequence';
 import { getCitation } from '../standards/standardsKnowledge';
-import { UNIFIED_SOURCE_REGISTRY } from '../standards/unifiedSourceModel';
+import { UNIFIED_SOURCE_REGISTRY, type AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
 import { answerConsolidationKnowledgeQuery } from './consolidationKnowledgeService';
 import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEvidencePolicy';
@@ -1652,6 +1653,89 @@ async function processAccountingQueryCore(
     });
   }
 
+  if (isFinancialStatementImpactRequest(userInput)) {
+    profiler.recordFirstVisibleResponse();
+    const func = (currentScenario?.functionalCurrency || journalRecallProposal?.functionalCurrency || 'SGD').toUpperCase();
+
+    const committedCandidateGroups = currentScenario?.committedDirectGroups?.length
+      ? currentScenario.committedDirectGroups
+      : currentScenario && !currentScenario.isHypothetical && currentScenario.isComplete
+        ? (currentScenario.directGroups || [])
+        : [];
+    const committedGroups = currentScenario &&
+      committedCandidateGroups.length > 0 &&
+      committedCandidateGroups.every(group => group.authorityStatus === 'DETERMINISTIC' && !group.isHypothetical) &&
+      validateJournalGroups(committedCandidateGroups).isValid
+      ? committedCandidateGroups
+      : [];
+
+    const committedIds = new Set(committedGroups.map(group => group.id));
+    const uncommittedScenario = journalRecallProposal || currentScenario;
+    const recallEvidenceTexts = relevantChatHistory
+      .filter(message => message.sender === 'user' && !isJournalDisplayRequest(message.text) && !isFinancialStatementImpactRequest(message.text))
+      .map(message => message.text);
+    const displayableUncommitted = getDisplayableUncommittedJournalGroups(
+      uncommittedScenario,
+      standard,
+      uncommittedScenario
+        ? { rawQuery: uncommittedScenario.rawQuery, evidenceTexts: recallEvidenceTexts }
+        : undefined,
+      null
+    );
+    const fallbackUncommittedCandidates = [
+      ...(journalRecallProposal?.directGroups || []),
+      ...(currentScenario?.projectedGroups || []),
+      ...((currentScenario?.directGroups || []).filter(group =>
+        group.authorityStatus === 'AI_PROPOSED' ||
+        group.authorityStatus === 'CONDITIONAL' ||
+        group.isHypothetical ||
+        Boolean(currentScenario?.isHypothetical)
+      ))
+    ].filter(group =>
+      !committedIds.has(group.id) &&
+      (Boolean(journalRecallProposal?.directGroups?.includes(group)) ||
+        group.authorityStatus === 'AI_PROPOSED' ||
+        group.authorityStatus === 'CONDITIONAL' ||
+        group.isHypothetical ||
+        Boolean(currentScenario?.isHypothetical))
+    );
+    const rawProposedGroups = displayableUncommitted.length > 0
+      ? displayableUncommitted.filter(group => !committedIds.has(group.id))
+      : fallbackUncommittedCandidates;
+    const seenProposedIds = new Set<string>();
+    const dedupedProposedGroups = rawProposedGroups.filter(group => {
+      if (group.id && seenProposedIds.has(group.id)) return false;
+      if (group.id) seenProposedIds.add(group.id);
+      return true;
+    });
+    const proposedGroups = dedupedProposedGroups.length > 0 && validateJournalGroups(dedupedProposedGroups).isValid
+      ? dedupedProposedGroups
+      : [];
+
+    const messageText = committedGroups.length > 0 && proposedGroups.length > 0
+      ? `### Committed Balance Impact\n\n${formatFinancialStatementImpact(committedGroups, func)}\n\n### Proposed / Uncommitted Entries (not posted to committed balances)\n\n${formatFinancialStatementImpact(proposedGroups, func)}`
+      : committedGroups.length > 0
+        ? `### Committed Balance Impact\n\n${formatFinancialStatementImpact(committedGroups, func)}`
+        : proposedGroups.length > 0
+          ? `### Proposed / Uncommitted Entries (not posted to committed balances)\n\n${formatFinancialStatementImpact(proposedGroups, func)}`
+          : '### Financial Statement Impact\n\nThere are no posted or proposed journal entries in the active conversation yet. Please describe the transaction so I can calculate the entries and their financial statement impact.';
+
+    return attachAmendmentProvenance({
+      messageText,
+      displayFullAnswer: true,
+      scenarioState: currentScenario || {
+        scenarioType: 'UNRECOGNIZED',
+        rawQuery: userInput,
+        transactionTitle: 'Journal Not Yet Calculated',
+        functionalCurrency: func,
+        transactionCurrency: func,
+        directGroups: [],
+        isComplete: false,
+        missingFields: []
+      }
+    });
+  }
+
   // 1. Check if query matches an explicit deterministic test fixture
   let deterministicScenario: AccountingScenarioState | null = null;
   const isFixture = isDeterministicFixture(userInput);
@@ -2147,13 +2231,25 @@ async function processAccountingQueryCore(
     } else {
       explicitAmountEvidence = false;
     }
-    if (groups.every(group => journalEventSource(group))) {
+    if (groups.every(group => journalEventProvenance(group) || journalEventSource(group))) {
       // A sequence cannot be validated against one aggregate payment. Bind
       // each rail and allocation to its own source, never to another turn.
       explicitAmountEvidence = groups.every(group => {
+        const provenance = journalEventProvenance(group);
+        const total = Math.round(group.totalDebit * 100);
+        const creditTotal = Math.round(group.totalCredit * 100);
+        if (provenance) {
+          if (total !== provenance.totalCents || creditTotal !== provenance.totalCents || group.isBalanced !== true) {
+            return false;
+          }
+          if (provenance.kind !== 'EXPLICIT') return true;
+          const mentions = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(provenance.source, true);
+          if (mentions[0]?.valueCents !== total) return false;
+          const side = (field: 'credit' | 'debit') => group.lines.map(l => Math.round(l[field] * 100)).filter(Boolean);
+          return areLineAllocationsSupported(group.lines, side('debit'), side('credit'), total, provenance.explicitRailParts, inferExpectedCashSide(provenance.source));
+        }
         const source = journalEventSource(group)!;
         const mentions = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(source, true);
-        const total = Math.round(group.totalDebit * 100);
         if (mentions[0]?.valueCents !== total) return false;
         const parts = mentions.length === 1 ? mentions.filter(m => m.rail) : mentions.slice(1);
         const side = (field: 'credit' | 'debit') => group.lines.map(l => Math.round(l[field] * 100)).filter(Boolean);
@@ -3133,10 +3229,89 @@ async function processAccountingQueryCore(
       });
     }
   }
-  const fallbackResponse = attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard, apiErrorMessage, groundedContext));
+  const fallbackResponse = attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard, apiErrorMessage, groundedContext, journalRequested));
   if (apiErrorMessage) fallbackResponse.providerStatus = 'FAILED';
   fallbackResponse.imageAnalysisFailed = hasImages && Boolean(apiErrorMessage);
   return fallbackResponse;
+}
+
+const OFFLINE_STANDARD_STOPWORDS = new Set([
+  'about', 'accounting', 'accounted', 'after', 'against', 'among', 'amount', 'amounts',
+  'apply', 'applies', 'asset', 'assets', 'based', 'before', 'below', 'between', 'board',
+  'cannot', 'company', 'conceptual', 'could', 'criteria', 'current', 'determine',
+  'determined', 'difference', 'entity', 'expense', 'expensed', 'financial', 'first',
+  'general', 'guidance', 'having', 'income', 'initial', 'instead', 'journal', 'liabilities',
+  'liability', 'local', 'measured', 'measurement', 'method', 'model', 'neither', 'other',
+  'period', 'periods', 'policy', 'present', 'profit', 'question', 'recognise', 'recognised',
+  'recognize', 'recognized', 'recognition', 'record', 'recorded', 'reporting', 'require',
+  'required', 'requires', 'rules', 'sfrs', 'ifrs', 'should', 'singapore', 'standard',
+  'standards', 'statement', 'statements', 'subsequent', 'their', 'there', 'these', 'those',
+  'treatment', 'under', 'value', 'what', 'when', 'where', 'whether', 'which', 'while',
+  'without', 'would', 'written'
+]);
+
+function extractStandardNumbersFromText(text: string): Set<string> {
+  const numbers = new Set<string>();
+  for (const match of text.matchAll(/\b(?:SFRS\s*\(\s*I\s*\)\s*(?:1\s*-\s*)?|IFRS\s+|IAS\s+)(\d+)\b/gi)) {
+    numbers.add(match[1]);
+  }
+  return numbers;
+}
+
+function selectRelevantOfflineAccountingStandards(
+  query: string,
+  groundedContext: GroundedReasoningContext
+): AuthoritativeSourceRecord[] {
+  const candidates = [
+    ...(groundedContext.primaryEvidence || []),
+    ...(groundedContext.officialGuidance || []),
+    ...(groundedContext.curatedSummaries || [])
+  ].filter(record =>
+    record.recordRole !== 'SOURCE_MAP_POINTER' &&
+    record.groundingEligible !== false &&
+    record.lifecycleState !== 'REJECTED' &&
+    (record.sourceStatus as string) !== 'REJECTED' &&
+    record.authority !== 'IRAS' &&
+    (record.domain === 'ACCOUNTING_SFRS' || /^(?:SFRS|IFRS|IAS|ASC)/i.test(record.standardOrActCode || '')) &&
+    Boolean(record.sourceText?.trim())
+  );
+  if (candidates.length === 0) return [];
+
+  const deduped = [...new Map(candidates.map(record => [record.id, record])).values()];
+  const queryNumbers = extractStandardNumbersFromText(query);
+  const queryTokens = new Set(
+    (query.toLowerCase().match(/[a-z0-9]{3,}/g) || [])
+      .filter(token => !OFFLINE_STANDARD_STOPWORDS.has(token) && !/^\d+$/.test(token))
+  );
+
+  const scored = deduped.map((record, idx) => {
+    const codeText = `${record.standardOrActCode || ''} ${record.legalOrStandardInstrument || ''}`;
+    const recordNumbers = extractStandardNumbersFromText(codeText);
+    const standardNumberMatched = queryNumbers.size > 0 &&
+      [...queryNumbers].some(num => recordNumbers.has(num));
+    const searchable = `${record.documentTitle || ''} ${record.sourceText || ''} ${record.principleSummary || ''}`.toLowerCase();
+    const recordTokens = new Set(searchable.match(/[a-z0-9]{3,}/g) || []);
+    let overlap = 0;
+    for (const token of queryTokens) {
+      if (recordTokens.has(token)) overlap++;
+    }
+    return { record, idx, standardNumberMatched, overlap };
+  });
+
+  if (queryNumbers.size > 0) {
+    const numberMatches = scored
+      .filter(item => item.standardNumberMatched)
+      .sort((a, b) => (b.overlap - a.overlap) || (a.idx - b.idx));
+    if (numberMatches.length > 0) {
+      return numberMatches.slice(0, 2).map(item => item.record);
+    }
+  }
+
+  return scored
+    .filter(item => item.overlap >= 2 || (item.overlap >= 1 && queryTokens.size <= 2))
+    .sort((a, b) => (b.overlap - a.overlap) || (a.idx - b.idx))
+    .slice(0, 2)
+    .map(item => item.record);
 }
 
 /**
@@ -3147,7 +3322,8 @@ export function renderStructuredOfflineResponse(
   parsed: AccountingScenarioState,
   standard: AccountingStandard,
   apiErrorMessage: string | null = null,
-  groundedContext?: GroundedReasoningContext
+  groundedContext?: GroundedReasoningContext,
+  journalRequested = false
 ): GeminiResponse {
   const renderResponse = (): GeminiResponse => {
   const std1 = standard === 'SFRS_I' ? 'SFRS(I) 1-1' : 'IAS 1';
@@ -3220,6 +3396,46 @@ export function renderStructuredOfflineResponse(
 
   // 1. UNRECOGNIZED / FREE-FORM QUERY (OFFLINE MODE)
   if (parsed.scenarioType === 'UNRECOGNIZED' && !groundedContext?.semanticUnderstanding?.ownershipContext?.includes('equity')) {
+    const isOfflineAccountingAdvisory = !apiErrorMessage &&
+      !journalRequested &&
+      !hasMonetaryEvidence(parsed.rawQuery || '') &&
+      groundedContext &&
+      groundedContext.classification &&
+      !groundedContext.evidenceQuality &&
+      !usesIrasEvidencePolicy(groundedContext.classification, parsed.rawQuery || '') &&
+      groundedContext.classification.primaryDomain === 'ACCOUNTING' &&
+      !groundedContext.classification.journalEntryRequired &&
+      !groundedContext.classification.taxAnalysisRequired &&
+      !groundedContext.classification.regulatoryAnalysisRequired;
+
+    if (isOfflineAccountingAdvisory && groundedContext) {
+      const matchedStandards = selectRelevantOfflineAccountingStandards(parsed.rawQuery || '', groundedContext);
+      if (matchedStandards.length > 0) {
+        const referenceLines = matchedStandards.map(record => {
+          const citationParts = [record.standardOrActCode, record.paragraphOrSection]
+            .map(part => (part || '').trim())
+            .filter(Boolean);
+          const citationLabel = citationParts.join(' ');
+          const heading = record.documentTitle
+            ? `**${citationLabel || record.documentTitle}** — ${record.documentTitle}`
+            : `**${citationLabel}**`;
+          const sourceLine = record.officialSourceUrl
+            ? `\n  * Source: [${record.authorityName || record.sourcePublisher || citationLabel}](${record.officialSourceUrl})`
+            : '';
+          return `* ${heading}\n  * ${record.sourceText.trim()}${sourceLine}`;
+        });
+        const replyText =
+          `### Offline Standards Reference (General Reference Guidance)\n\n` +
+          `No AI provider is configured. Below is the retrieved local accounting-standard reference matching your query. Configure an AI provider for tailored transaction analysis.\n\n` +
+          `${referenceLines.join('\n\n')}`;
+        return {
+          messageText: replyText,
+          displayFullAnswer: true,
+          scenarioState: { ...parsed, directGroups: [], isComplete: false, authorityStatus: 'CONDITIONAL' }
+        };
+      }
+    }
+
     return {
       messageText: apiErrorMessage
         ? '### Journal unavailable\n\nThe AI provider could not complete the request and the offline engine cannot verify this transaction. No entry was generated. Retry the request when the provider is available.'
@@ -3245,10 +3461,32 @@ export function renderStructuredOfflineResponse(
         `* **Currency Fact**: ${sem.currency.value || 'Unspecified'} (Source: ${sem.currency.source}, Confidence: ${sem.currency.confidence})\n\n`;
 
       if (sem.ownershipContext === 'own_equity') {
+        const funcCurr = (parsed.functionalCurrency || 'SGD').toUpperCase();
+        const semCurr = sem.currency.value ? sem.currency.value.toUpperCase() : undefined;
+        if (semCurr && semCurr !== funcCurr) {
+          const prompt = `This share subscription is stated in ${semCurr}, whereas the company's functional currency is ${funcCurr}. What is the transaction-date ${semCurr}/${funcCurr} spot exchange rate (or exact ${funcCurr} equivalent amount)?`;
+          return {
+            messageText: `${replyText}### Clarification Required\n\n${prompt}`,
+            scenarioState: {
+              ...parsed,
+              directGroups: [],
+              isComplete: false,
+              missingFields: [{
+                fieldKey: 'fxRate',
+                fieldName: 'Transaction-date spot FX rate or functional currency amount',
+                prompt,
+                whyNeeded: `SFRS(I) 1-21 requires foreign-currency transactions to be translated into ${funcCurr} at the transaction-date spot exchange rate.`
+              }]
+            }
+          };
+        }
+
         const amt = sem.amount;
-        if (!amt || amt <= 0 || (sem.paymentStatus !== 'paid' && sem.paymentStatus !== 'unpaid')) {
-          const prompt = !amt || amt <= 0
-            ? 'What is the share subscription amount?'
+        const cents = typeof amt === 'number' && Number.isFinite(amt) ? Math.round(amt * 100) : NaN;
+        const invalidAmt = !amt || !Number.isSafeInteger(cents) || cents <= 0 || cents / 100 !== amt;
+        if (invalidAmt || (sem.paymentStatus !== 'paid' && sem.paymentStatus !== 'unpaid')) {
+          const prompt = invalidAmt
+            ? `What is the exact share subscription amount in ${funcCurr} (up to 2 decimal places)?`
             : 'Was the share subscription paid, unpaid, or partly paid? If partly paid, please provide the amount received.';
           return {
             messageText: `${replyText}### Clarification Required\n\n${prompt}`,
@@ -3257,27 +3495,21 @@ export function renderStructuredOfflineResponse(
               directGroups: [],
               isComplete: false,
               missingFields: [{
-                fieldKey: !amt || amt <= 0 ? 'amount' : 'paymentStatus',
-                fieldName: !amt || amt <= 0 ? 'Share subscription amount' : 'Share subscription payment status',
+                fieldKey: invalidAmt ? 'amount' : 'paymentStatus',
+                fieldName: invalidAmt ? 'Share subscription amount' : 'Share subscription payment status',
                 prompt,
                 whyNeeded: 'Share Capital and the corresponding debit require established consideration facts.'
               }]
             }
           };
         }
-        const curr = sem.currency.value || parsed.functionalCurrency || 'SGD';
+
+        const cleanAmt = cents / 100;
+        const curr = funcCurr;
         const isUnpaid = sem.paymentStatus === 'unpaid';
         const debitAccountName = isUnpaid ? 'Amount Due from Shareholder (Receivable)' : 'Cash at Bank (Current Account)';
         const debitAccountCode = isUnpaid ? '1150' : '1010';
         const debitLineExplanation = isUnpaid ? 'Allotment receivable under Companies Act §63(1)' : 'Receipt of share capital';
-
-        replyText += `**Statutory & Standard Directives**:\n` +
-          `* **Singapore Companies Act 1967 §68**: Shares of a Singapore company have no nominal or par value. Share premium is abolished; 100% of consideration is credited to Share Capital under Equity.\n` +
-          `* **Singapore Companies Act 1967 §63(1)**: Allotment of shares can be fully paid, partly paid, or unpaid. When shares are unpaid, an enforceable allotment receivable is recognized against the subscriber.\n` +
-          `* **SFRS(I) 1-32 §33**: An entity's own equity instruments can NEVER be recognized as a financial asset (no FVTPL/FVTOCI).\n\n` +
-          `**Double Entry Journal**:\n` +
-          `* **Debit**: **${debitAccountName}** — **${curr} ${amt.toFixed(2)}** *(${debitLineExplanation})*\n` +
-          `* **Credit**: **Share Capital (Ordinary Shares)** — **${curr} ${amt.toFixed(2)}** *(Credited 100% to share capital under Companies Act §68)*\n\n`;
 
         const allotmentTxId = `tx-allot-${Date.now()}`;
         const initialGroup: JournalEntryGroup = {
@@ -3292,7 +3524,7 @@ export function renderStructuredOfflineResponse(
               accountCode: debitAccountCode,
               accountName: debitAccountName,
               category: 'ASSET',
-              debit: amt,
+              debit: cleanAmt,
               credit: 0,
               lineExplanation: debitLineExplanation
             },
@@ -3302,12 +3534,12 @@ export function renderStructuredOfflineResponse(
               accountName: 'Share Capital (Ordinary Shares)',
               category: 'EQUITY',
               debit: 0,
-              credit: amt,
+              credit: cleanAmt,
               lineExplanation: 'Credited 100% to share capital under Companies Act §68 (par value abolished)'
             }
           ],
-          totalDebit: amt,
-          totalCredit: amt,
+          totalDebit: cleanAmt,
+          totalCredit: cleanAmt,
           isBalanced: true,
           citations: [],
           rationalePoints: [
@@ -3318,12 +3550,39 @@ export function renderStructuredOfflineResponse(
           authorityStatus: 'DETERMINISTIC'
         };
 
+        const validation = validateJournalGroups([initialGroup], { rawQuery: parsed.rawQuery });
+        if (!validation.isValid) {
+          const prompt = validation.issues[0]?.message || 'Unable to validate share subscription journal entry against stated facts.';
+          return {
+            messageText: `${replyText}### Clarification Required\n\n${prompt}`,
+            scenarioState: {
+              ...parsed,
+              directGroups: [],
+              isComplete: false,
+              missingFields: [{
+                fieldKey: 'amount',
+                fieldName: 'Share subscription details',
+                prompt,
+                whyNeeded: 'Journal entries must pass integrity and amount-evidence validation before posting.'
+              }]
+            }
+          };
+        }
+
+        replyText += `**Statutory & Standard Directives**:\n` +
+          `* **Singapore Companies Act 1967 §68**: Shares of a Singapore company have no nominal or par value. Share premium is abolished; 100% of consideration is credited to Share Capital under Equity.\n` +
+          `* **Singapore Companies Act 1967 §63(1)**: Allotment of shares can be fully paid, partly paid, or unpaid. When shares are unpaid, an enforceable allotment receivable is recognized against the subscriber.\n` +
+          `* **SFRS(I) 1-32 §33**: An entity's own equity instruments can NEVER be recognized as a financial asset (no FVTPL/FVTOCI).\n\n` +
+          `**Double Entry Journal**:\n` +
+          `* **Debit**: **${debitAccountName}** — **${curr} ${cleanAmt.toFixed(2)}** *(${debitLineExplanation})*\n` +
+          `* **Credit**: **Share Capital (Ordinary Shares)** — **${curr} ${cleanAmt.toFixed(2)}** *(Credited 100% to share capital under Companies Act §68)*\n\n`;
+
         const initialEvent: AccountingEvent = {
           id: 'evt-allot-1',
           transactionId: allotmentTxId,
           type: 'initial_transaction',
           description: initialGroup.title,
-          amount: amt,
+          amount: cleanAmt,
           currency: curr,
           affectedAccounts: initialGroup.lines.map(l => l.accountName),
           journalLines: initialGroup.lines,
@@ -3335,7 +3594,9 @@ export function renderStructuredOfflineResponse(
           ...parsed,
           scenarioType: 'UNIVERSAL',
           transactionId: allotmentTxId,
-          amount: amt,
+          amount: cleanAmt,
+          isComplete: true,
+          missingFields: [],
           transactionTitle: isUnpaid ? 'Issuance of Unpaid Share Capital' : 'Issuance of Share Capital',
           directGroups: [initialGroup],
           committedDirectGroups: [initialGroup],

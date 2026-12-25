@@ -12,6 +12,94 @@ import { formatSingaporeDate } from '../utils/dateUtils';
 import { extractStatedPaymentInstrument, isPhysicalCashAccount } from './basicTransactions';
 import { formatFxRateEquation } from '../utils/fxRatePresentation';
 
+function accumulateFinancialImpactCents(groups: JournalEntryGroup[]) {
+  let assetsCents = 0;
+  let liabCents = 0;
+  let directEquityCents = 0;
+  let pnlCents = 0;
+  let ociCents = 0;
+
+  for (const grp of groups) {
+    for (const line of grp.lines) {
+      const debitCents = Math.round((line.debit || 0) * 100);
+      const creditCents = Math.round((line.credit || 0) * 100);
+      if (line.category === 'ASSET') {
+        assetsCents += debitCents - creditCents;
+      } else if (line.category === 'LIABILITY') {
+        liabCents += creditCents - debitCents;
+      } else if (line.category === 'EQUITY') {
+        directEquityCents += creditCents - debitCents;
+      } else if (line.category === 'REVENUE' || line.category === 'EXPENSE') {
+        pnlCents += creditCents - debitCents;
+      } else if (line.category === 'OTHER_COMPREHENSIVE_INCOME') {
+        ociCents += creditCents - debitCents;
+      }
+    }
+  }
+
+  return { assetsCents, liabCents, directEquityCents, pnlCents, ociCents };
+}
+
+function computeFinancialImpact(groups: JournalEntryGroup[], functionalCurrency: string): FinancialImpactSummary {
+  const { assetsCents, liabCents, directEquityCents, pnlCents, ociCents } = accumulateFinancialImpactCents(groups);
+  const toMoney = (cents: number) => (cents === 0 ? 0 : cents / 100);
+  return {
+    totalAssetsDelta: toMoney(assetsCents),
+    totalLiabilitiesDelta: toMoney(liabCents),
+    totalEquityDelta: toMoney(directEquityCents + pnlCents + ociCents),
+    pnlImpact: toMoney(pnlCents),
+    ociImpact: toMoney(ociCents),
+    functionalCurrency
+  };
+}
+
+export function formatFinancialStatementImpact(groups: JournalEntryGroup[], functionalCurrency = 'SGD'): string {
+  if (!groups.length) return '';
+  const func = functionalCurrency.toUpperCase();
+  const { assetsCents, liabCents, directEquityCents, pnlCents, ociCents } = accumulateFinancialImpactCents(groups);
+  const totalEquityCents = directEquityCents + pnlCents + ociCents;
+  const equationBalanced = assetsCents === liabCents + totalEquityCents;
+
+  const fmtAbs = (cents: number) =>
+    `${func} ${(Math.abs(cents) / 100).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtSigned = (cents: number) =>
+    cents === 0 ? `${func} 0.00` : `${cents > 0 ? '+' : '-'}${fmtAbs(cents)}`;
+
+  const movements = new Map<string, { accountName: string; category: JournalLine['category']; netDebitCents: number }>();
+  for (const grp of groups) {
+    for (const line of grp.lines) {
+      const accountName = line.accountName.trim();
+      const mapKey = `${line.category}::${accountName.toLowerCase()}`;
+      const netDelta = Math.round((line.debit || 0) * 100) - Math.round((line.credit || 0) * 100);
+      const existing = movements.get(mapKey);
+      if (existing) {
+        existing.netDebitCents += netDelta;
+      } else {
+        movements.set(mapKey, { accountName, category: line.category, netDebitCents: netDelta });
+      }
+    }
+  }
+
+  const lines = [
+    '### Financial statement impact',
+    `* **Balance Sheet**: Assets ${fmtSigned(assetsCents)} · Liabilities ${fmtSigned(liabCents)} · Equity ${fmtSigned(totalEquityCents)}${directEquityCents !== 0 ? ` (Direct equity: ${fmtSigned(directEquityCents)})` : ''}`,
+    `* **Income Statement & OCI**: Profit or Loss ${fmtSigned(pnlCents)} · OCI ${fmtSigned(ociCents)}`,
+    `* **Accounting Equation (ΔAssets = ΔLiabilities + ΔEquity)**: ${fmtSigned(assetsCents)} = ${fmtSigned(liabCents)} + ${fmtSigned(totalEquityCents)} (${equationBalanced ? 'Balanced' : 'Unbalanced'})`,
+    '* **Net Account Movements**:'
+  ];
+
+  for (const item of movements.values()) {
+    const netLabel = item.netDebitCents > 0
+      ? `Dr ${fmtAbs(item.netDebitCents)}`
+      : item.netDebitCents < 0
+        ? `Cr ${fmtAbs(item.netDebitCents)}`
+        : `${func} 0.00`;
+    lines.push(`  * ${item.accountName} (${item.category}): ${netLabel}`);
+  }
+
+  return lines.join('\n');
+}
+
 export function calculateDoubleEntries(
   scenario: AccountingScenarioState,
   standard: AccountingStandard
@@ -72,40 +160,14 @@ export function calculateDoubleEntries(
   // SCENARIO 0: UNIVERSAL DIRECT GROUPS (From Gemini API or Smart Engine)
   // =========================================================================
   if (scenario.directGroups && scenario.directGroups.length > 0) {
-    let assetsDelta = 0;
-    let liabDelta = 0;
-    let pnlImpact = 0;
-    let ociImpact = 0;
-
     const normalizedGroups = scenario.directGroups.map((grp) => ({
       ...grp,
       authorityStatus: grp.authorityStatus || defaultStatus
     }));
 
-    for (const grp of normalizedGroups) {
-      for (const line of grp.lines) {
-        if (line.category === 'ASSET') {
-          assetsDelta += (line.debit - line.credit);
-        } else if (line.category === 'LIABILITY') {
-          liabDelta += (line.credit - line.debit);
-        } else if (line.category === 'REVENUE' || line.category === 'EXPENSE') {
-          pnlImpact += line.credit - line.debit;
-        } else if (line.category === 'OTHER_COMPREHENSIVE_INCOME') {
-          ociImpact += (line.credit - line.debit);
-        }
-      }
-    }
-
     return {
       groups: normalizedGroups,
-      financialImpact: {
-        totalAssetsDelta: Math.round(assetsDelta * 100) / 100,
-        totalLiabilitiesDelta: Math.round(liabDelta * 100) / 100,
-        totalEquityDelta: Math.round((pnlImpact + ociImpact) * 100) / 100,
-        pnlImpact: Math.round(pnlImpact * 100) / 100,
-        ociImpact: Math.round(ociImpact * 100) / 100,
-        functionalCurrency: func
-      }
+      financialImpact: computeFinancialImpact(normalizedGroups, func)
     };
   }
 
@@ -578,33 +640,7 @@ export function calculateDoubleEntries(
   // =========================================================================
   // FINANCIAL IMPACT SUMMARY
   // =========================================================================
-  let assetsDelta = 0;
-  let liabDelta = 0;
-  let pnlImpact = 0;
-  let ociImpact = 0;
-
-  for (const grp of groups) {
-    for (const line of grp.lines) {
-      if (line.category === 'ASSET') {
-        assetsDelta += (line.debit - line.credit);
-      } else if (line.category === 'LIABILITY') {
-        liabDelta += (line.credit - line.debit);
-      } else if (line.category === 'REVENUE' || line.category === 'EXPENSE') {
-        pnlImpact += line.credit - line.debit;
-      } else if (line.category === 'OTHER_COMPREHENSIVE_INCOME') {
-        ociImpact += (line.credit - line.debit);
-      }
-    }
-  }
-
-  const financialImpact: FinancialImpactSummary = {
-    totalAssetsDelta: Math.round(assetsDelta * 100) / 100,
-    totalLiabilitiesDelta: Math.round(liabDelta * 100) / 100,
-    totalEquityDelta: Math.round((pnlImpact + ociImpact) * 100) / 100,
-    pnlImpact: Math.round(pnlImpact * 100) / 100,
-    ociImpact: Math.round(ociImpact * 100) / 100,
-    functionalCurrency: func
-  };
+  const financialImpact = computeFinancialImpact(groups, func);
 
   const normalizedGroups = groups.map((grp) => ({
     ...grp,

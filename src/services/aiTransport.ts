@@ -132,9 +132,12 @@ export interface TransportAttemptDiagnostic {
 export type TransportAttemptDiagnosticCallback = (diagnostic: Readonly<TransportAttemptDiagnostic>) => void | Promise<void>;
 
 const GEMINI_RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const NON_GEMINI_RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
 const GEMINI_RETRY_MAX_ATTEMPTS = 2;
 const GEMINI_RETRY_TOTAL_BUDGET_MS = 18_000;
 const GEMINI_RETRY_MAX_ATTEMPT_TIMEOUT_MS = 8_000;
+const NON_GEMINI_RETRY_TOTAL_BUDGET_MS = 45_000;
+const NON_GEMINI_RETRY_MAX_ATTEMPT_TIMEOUT_MS = 20_000;
 export const GEMINI_EXTENDED_RETRY_POLICY = Object.freeze({
   name: 'EXTENDED',
   maxAttempts: GEMINI_RETRY_MAX_ATTEMPTS,
@@ -160,6 +163,8 @@ export interface StructuredLlmOptions {
   temperature?: number;
   /** Opts Gemini calls into at most two total attempts for transient HTTP failures and attempt timeouts. */
   retryGeminiTransientFailures?: boolean;
+  /** Opts any provider into at most two total attempts for transient HTTP failures (502/503/504 for non-Gemini) and attempt timeouts. */
+  retryTransientFailures?: boolean;
   /** Selects the fixed 20s/45s diagnostic budget; ignored unless Gemini transient retries are enabled. */
   geminiRetryBudget?: 'EXTENDED';
   /** Optional cancellation signal. External cancellation is never retried. */
@@ -198,14 +203,23 @@ export async function executeStructuredLlmCall(
   providerOrApiKey?: ProviderSettings | string,
   options: StructuredLlmOptions = {}
 ): Promise<string> {
-  if (!options.retryGeminiTransientFailures || !isGeminiRequest(providerOrApiKey)) {
+  const isGemini = isGeminiRequest(providerOrApiKey);
+  const retryEnabled = isGemini
+    ? Boolean(options.retryGeminiTransientFailures || options.retryTransientFailures)
+    : Boolean(options.retryTransientFailures);
+  if (!retryEnabled) {
     return executeStructuredLlmCallOnce(prompt, systemInstruction, providerOrApiKey, options);
   }
 
   const startedAt = Date.now();
-  const retryPolicy = options.geminiRetryBudget === 'EXTENDED' ? GEMINI_EXTENDED_RETRY_POLICY : undefined;
-  const totalBudgetMs = retryPolicy?.totalBudgetMs ?? GEMINI_RETRY_TOTAL_BUDGET_MS;
-  const maxAttemptTimeoutMs = retryPolicy?.perAttemptTimeoutMs ?? GEMINI_RETRY_MAX_ATTEMPT_TIMEOUT_MS;
+  const providerLabel = isGemini ? 'Gemini' : getNonGeminiProviderLabel(providerOrApiKey);
+  const retryPolicy = isGemini && options.geminiRetryBudget === 'EXTENDED' ? GEMINI_EXTENDED_RETRY_POLICY : undefined;
+  const totalBudgetMs = isGemini
+    ? (retryPolicy?.totalBudgetMs ?? GEMINI_RETRY_TOTAL_BUDGET_MS)
+    : (options.timeoutMs ?? NON_GEMINI_RETRY_TOTAL_BUDGET_MS);
+  const maxAttemptTimeoutMs = isGemini
+    ? (retryPolicy?.perAttemptTimeoutMs ?? GEMINI_RETRY_MAX_ATTEMPT_TIMEOUT_MS)
+    : NON_GEMINI_RETRY_MAX_ATTEMPT_TIMEOUT_MS;
   const deadline = startedAt + totalBudgetMs;
   const externalSignal = options.signal;
   const observerDiagnostics: TransportAttemptDiagnostic[] = [];
@@ -222,12 +236,12 @@ export async function executeStructuredLlmCall(
   for (let attempt = 1; attempt <= GEMINI_RETRY_MAX_ATTEMPTS; attempt += 1) {
     if (externalSignal?.aborted) {
       flushObserverDiagnostics();
-      throw createCancellationError();
+      throw createCancellationError(providerLabel);
     }
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       flushObserverDiagnostics();
-      throw new Error('Gemini request exceeded its retry time budget.');
+      throw new Error(`${providerLabel} request exceeded its retry time budget.`);
     }
 
     const attemptStartedAt = Date.now();
@@ -250,9 +264,10 @@ export async function executeStructuredLlmCall(
         ...options,
         timeoutMs: attemptTimeoutMs,
         signal: attemptController.signal,
-        retryGeminiTransientFailures: false
+        retryGeminiTransientFailures: false,
+        retryTransientFailures: false
       });
-      const result = await raceWithAttemptAbort(pending, attemptController.signal, () => attemptTimedOut);
+      const result = await raceWithAttemptAbort(pending, attemptController.signal, () => attemptTimedOut, providerLabel);
       recordAttempt({
         attempt,
         status: 200,
@@ -262,12 +277,13 @@ export async function executeStructuredLlmCall(
       flushObserverDiagnostics();
       return result;
     } catch (error) {
-      const status = getGeminiHttpStatus(error);
+      const status = getProviderHttpStatus(error);
       const cancelled = Boolean(externalSignal?.aborted);
       const timedOut = attemptTimedOut && !cancelled;
-      const retryable = !cancelled && (timedOut || (status !== undefined && GEMINI_RETRYABLE_HTTP_STATUSES.has(status)));
-      const retryDelayMs = 500 + Math.floor(Math.random() * 501);
-      const enoughBudgetForRetry = deadline - Date.now() > retryDelayMs + 1;
+      const retryableStatuses = isGemini ? GEMINI_RETRYABLE_HTTP_STATUSES : NON_GEMINI_RETRYABLE_HTTP_STATUSES;
+      const retryable = !cancelled && (timedOut || (status !== undefined && retryableStatuses.has(status)));
+      const retryDelayMs = isGemini ? 500 + Math.floor(Math.random() * 501) : 250 + Math.floor(Math.random() * 251);
+      const enoughBudgetForRetry = deadline - Date.now() > retryDelayMs + (isGemini ? 1 : 1_000);
       const retryScheduled = retryable && attempt < GEMINI_RETRY_MAX_ATTEMPTS && enoughBudgetForRetry;
       recordAttempt({
         attempt,
@@ -281,7 +297,7 @@ export async function executeStructuredLlmCall(
         throw error;
       }
       try {
-        await waitForRetryDelay(retryDelayMs, externalSignal);
+        await waitForRetryDelay(retryDelayMs, externalSignal, providerLabel);
       } catch (delayError) {
         flushObserverDiagnostics();
         throw delayError;
@@ -293,7 +309,7 @@ export async function executeStructuredLlmCall(
   }
 
   flushObserverDiagnostics();
-  throw new Error('Gemini request exceeded its retry time budget.');
+  throw new Error(`${providerLabel} request exceeded its retry time budget.`);
 }
 
 async function executeStructuredLlmCallOnce(
@@ -362,9 +378,15 @@ async function executeStructuredLlmCallOnce(
         });
 
         if (!res.ok) {
+          await res.body?.cancel?.().catch(() => undefined);
           throw toSafeProviderError('Azure OpenAI', res.status);
         }
-        const data = await res.json();
+        let data: any;
+        try {
+          data = await res.json();
+        } catch {
+          throw new Error('Azure OpenAI returned malformed JSON (INVALID_RESPONSE).');
+        }
         if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage('azure', data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
         if (!text) throw new Error('Empty response from Azure OpenAI');
@@ -419,8 +441,17 @@ async function executeStructuredLlmCallOnce(
             retried = true;
           }
         }
-        if (!res.ok) throw toSafeProviderError(compatible.label, res.status);
-        const data = retried ? await res.json().catch(() => undefined) : await res.json();
+        if (!res.ok) {
+          await res.body?.cancel?.().catch(() => undefined);
+          throw toSafeProviderError(compatible.label, res.status);
+        }
+        let data: any;
+        try {
+          data = await res.json();
+        } catch {
+          if (retried) throw toSafeProviderError(compatible.label, 400);
+          throw new Error(`${compatible.label} returned malformed JSON (INVALID_RESPONSE).`);
+        }
         if (options.onUsage && !controller.signal.aborted) emitLlmUsage(readLlmUsage(compatible.id, data?.usage), options.onUsage);
         const text = data?.choices?.[0]?.message?.content;
         if (typeof text !== 'string' || !text.trim()) {
@@ -453,9 +484,18 @@ function isGeminiRequest(providerOrApiKey?: ProviderSettings | string): boolean 
     : providerOrApiKey?.activeProvider === 'gemini';
 }
 
-function getGeminiHttpStatus(error: unknown): number | undefined {
+function getNonGeminiProviderLabel(providerOrApiKey?: ProviderSettings | string): string {
+  if (providerOrApiKey && typeof providerOrApiKey === 'object') {
+    if (providerOrApiKey.activeProvider === 'azure') return 'Azure OpenAI';
+    const compatible = getOpenAICompatibleConfig(providerOrApiKey);
+    if (compatible) return compatible.label;
+  }
+  return 'AI provider';
+}
+
+function getProviderHttpStatus(error: unknown): number | undefined {
   if (!(error instanceof Error)) return undefined;
-  const match = error.message.match(/^Gemini API request failed with HTTP (\d{3})\./);
+  const match = error.message.match(/^[^\r\n]+? request failed with HTTP (\d{3})\./);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -463,25 +503,30 @@ function isNetworkFailure(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof Error && /failed to fetch|network|fetch failed/i.test(error.message));
 }
 
-function createCancellationError(): Error {
-  const error = new Error('Gemini request was cancelled.');
+function createCancellationError(providerLabel = 'Gemini'): Error {
+  const error = new Error(`${providerLabel} request was cancelled.`);
   error.name = 'AbortError';
   return error;
 }
 
-function raceWithAttemptAbort<T>(pending: Promise<T>, signal: AbortSignal, didTimeout: () => boolean): Promise<T> {
+function raceWithAttemptAbort<T>(
+  pending: Promise<T>,
+  signal: AbortSignal,
+  didTimeout: () => boolean,
+  providerLabel = 'Gemini'
+): Promise<T> {
   if (signal.aborted) {
-    return Promise.reject(didTimeout() ? new Error('Gemini request timed out.') : createCancellationError());
+    return Promise.reject(didTimeout() ? new Error(`${providerLabel} request timed out.`) : createCancellationError(providerLabel));
   }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(didTimeout() ? new Error('Gemini request timed out.') : createCancellationError());
+    const onAbort = () => reject(didTimeout() ? new Error(`${providerLabel} request timed out.`) : createCancellationError(providerLabel));
     signal.addEventListener('abort', onAbort, { once: true });
     pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
 }
 
-function waitForRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(createCancellationError());
+function waitForRetryDelay(delayMs: number, signal?: AbortSignal, providerLabel = 'Gemini'): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createCancellationError(providerLabel));
   return new Promise((resolve, reject) => {
     const timeoutId = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -490,7 +535,7 @@ function waitForRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void>
     const onAbort = () => {
       clearTimeout(timeoutId);
       signal?.removeEventListener('abort', onAbort);
-      reject(createCancellationError());
+      reject(createCancellationError(providerLabel));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });

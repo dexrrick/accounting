@@ -397,17 +397,49 @@ export function expenseAmountCents(query: string): bigint | undefined {
 
 function extractLoanRepaymentAmounts(query: string): { principalCents: bigint; interestCents: bigint } | undefined {
   const sanitized = stripReferenceIdsAndNegatedAmounts(query);
-  const pMatch = sanitized.match(new RegExp(`\\bprincipal\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
-    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+)?principal\\b`, 'i'));
-  const iMatch = sanitized.match(new RegExp(`\\binterest\\s+(?:of\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i'))
-    || sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+)?interest\\b`, 'i'));
+  const allAmounts = getAllAmounts(query);
+  if (allAmounts.length < 2 || allAmounts.length > 3) return undefined;
 
-  if (!pMatch || !iMatch) return undefined;
-  const pCents = parseMatchedSgdCents(pMatch[1], pMatch[2], pMatch[3]);
-  const iCents = parseMatchedSgdCents(iMatch[1], iMatch[2], iMatch[3]);
+  const pMatch =
+    sanitized.match(new RegExp(`\\b(?:(?:bank\\s+)?loan\\s+)?principal\\s+(?:of\\s+|is\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i')) ||
+    sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+|is\\s+|for\\s+)?(?:(?:(?:bank\\s+)?loan\\s+)?principal|reduces?\\s+(?:the\\s+|bank\\s+)?(?:loan|debt))\\b`, 'i'));
+  const iMatch =
+    sanitized.match(new RegExp(`\\b(?:(?:current|unbooked|accrued|loan|bank\\s+loan)\\s+)?interest\\s+(?:of\\s+|is\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i')) ||
+    sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:of\\s+|is\\s+|for\\s+)?(?:(?:this\\s+month['’]?s|current|unbooked|accrued|loan|bank\\s+loan)\\s+)*interest\\b`, 'i'));
+  const totalMatch =
+    sanitized.match(new RegExp(`\\b(?:repay|repaid|repayment|paid|took|debited|total(?:\\s+payment)?|instal(?:l)?ment)\\s+(?:of\\s+|is\\s+|was\\s+)?${SGD_AMOUNT_CAPTURE_SOURCE}`, 'i')) ||
+    sanitized.match(new RegExp(`${SGD_AMOUNT_CAPTURE_SOURCE}\\s+(?:total\\s+)?(?:repayment|payment|paid|instal(?:l)?ment)\\b`, 'i'));
 
-  if (!pCents || !iCents || pCents <= 0n || iCents <= 0n) return undefined;
-  return { principalCents: pCents, interestCents: iCents };
+  const pCents = pMatch ? parseMatchedSgdCents(pMatch[1], pMatch[2], pMatch[3]) : undefined;
+  const iCents = iMatch ? parseMatchedSgdCents(iMatch[1], iMatch[2], iMatch[3]) : undefined;
+  const totalCents = totalMatch ? parseMatchedSgdCents(totalMatch[1], totalMatch[2], totalMatch[3]) : undefined;
+
+  if (pCents !== undefined && iCents !== undefined) {
+    if (pCents <= 0n || iCents <= 0n) return undefined;
+    if (allAmounts.length === 3) {
+      const expectedTotal = pCents + iCents;
+      if (totalCents !== undefined && totalCents !== expectedTotal) return undefined;
+      if (!allAmounts.some(a => a.cents === expectedTotal)) return undefined;
+    }
+    return { principalCents: pCents, interestCents: iCents };
+  }
+
+  if (allAmounts.length === 2 && totalCents !== undefined) {
+    if (iCents !== undefined && pCents === undefined && totalCents !== iCents &&
+        /\b(?:reduces?\s+(?:the\s+|bank\s+)?(?:loan|debt)|principal|rest|remainder|balance)\b/i.test(sanitized)) {
+      const derivedPrincipal = totalCents - iCents;
+      if (derivedPrincipal <= 0n || iCents <= 0n) return undefined;
+      return { principalCents: derivedPrincipal, interestCents: iCents };
+    }
+    if (pCents !== undefined && iCents === undefined && totalCents !== pCents &&
+        /\binterest\b/i.test(sanitized)) {
+      const derivedInterest = totalCents - pCents;
+      if (derivedInterest <= 0n || pCents <= 0n) return undefined;
+      return { principalCents: pCents, interestCents: derivedInterest };
+    }
+  }
+
+  return undefined;
 }
 
 function extractSaleAndCostAmounts(query: string): { saleCents: bigint; costCents: bigint } | undefined {
@@ -552,8 +584,9 @@ function extractSupplierPaymentDiscountAmounts(query: string): { grossCents: big
 }
 
 function extractLabelledAmount(query: string, labelRegexA: RegExp, labelRegexB: RegExp): bigint | undefined {
-  const matchesA = [...query.matchAll(labelRegexA)];
-  const matchesB = [...query.matchAll(labelRegexB)];
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const matchesA = [...sanitized.matchAll(labelRegexA)];
+  const matchesB = [...sanitized.matchAll(labelRegexB)];
   const allMatches = [...matchesA, ...matchesB];
   if (allMatches.length === 0) return undefined;
 
@@ -1228,12 +1261,17 @@ function isDepOrAmortOnPreviouslyAcquiredAsset(query: string): boolean {
     && !/\b(?:trade[- ]?in|by\s+bank|in\s+cash|on\s+credit|bank\s+transfer|list\s+price|trade\s+discount)\b/i.test(query);
 }
 
+function stripNegatedDepreciationClauses(query: string): string {
+  return query.replace(/\b(?:ignore|ignoring|skip|skipping|without|exclude|excluding|disregard|disregarding|no)\s+depreciation\b/gi, ' ');
+}
+
 function isDepreciationCharge(query: string): boolean {
-  if (!/\bdepreciat(?:e|ed|ing|ion)\b/i.test(query)) return false;
-  const hasBookingCue = /\b(?:record|recogni[sz](?:e|ed|ing)|book|post|charge[ds]?|expense|journal|double\s+entry|debit|credit|for\s+the\s+(?:year|month|quarter|period)|annual|monthly|quarterly|half[- ]yearly|semi[- ]annual(?:ly)?|for\s+(?:the\s+)?(?:\d+|a|an|one|two|three|four|six|twelve)\s*[- ]?(?:years?|quarters?|half[- ]years?|months?))\b/i.test(query);
+  const cleaned = stripNegatedDepreciationClauses(query);
+  if (!/\bdepreciat(?:e|ed|ing|ion)\b/i.test(cleaned)) return false;
+  const hasBookingCue = /\b(?:record|recogni[sz](?:e|ed|ing)|book|post|charge[ds]?|expense|journal|double\s+entry|debit|credit|for\s+the\s+(?:year|month|quarter|period)|annual|monthly|quarterly|half[- ]yearly|semi[- ]annual(?:ly)?|for\s+(?:the\s+)?(?:\d+|a|an|one|two|three|four|six|twelve)\s*[- ]?(?:years?|quarters?|half[- ]years?|months?))\b/i.test(cleaned);
   if (!hasBookingCue) return false;
-  const hasAcquisitionVerb = /\b(?:purchas\w*|bought|acquir\w*|acquisition)\b/i.test(query) && !isDepOrAmortOnPreviouslyAcquiredAsset(query);
-  const isPpeOtherExclusions = /\b(?:trade[- ]?in|dispos\w*|derecogni\w*|sold|sale\s+of|scrapp\w*|rou\b|right[- ]of[- ]use|lease\w*|revalu\w*|impair\w*|capital\s+allowances?|section\s+19\w*|s[\s-]?plate|passenger\s+car|tax\s+depreciation|deferred\s+tax|add[- ]?back|tax\s+deduct\w*|deductible)\b/i.test(query);
+  const hasAcquisitionVerb = /\b(?:purchas\w*|bought|acquir\w*|acquisition)\b/i.test(cleaned) && !isDepOrAmortOnPreviouslyAcquiredAsset(cleaned);
+  const isPpeOtherExclusions = /\b(?:trade[- ]?in|dispos\w*|derecogni\w*|sold|sale\s+of|scrapp\w*|rou\b|right[- ]of[- ]use|lease\w*|revalu\w*|impair\w*|capital\s+allowances?|section\s+19\w*|s[\s-]?plate|passenger\s+car|tax\s+depreciation|deferred\s+tax|add[- ]?back|tax\s+deduct\w*|deductible)\b/i.test(cleaned);
   return !hasAcquisitionVerb && !isPpeOtherExclusions;
 }
 
@@ -1271,7 +1309,8 @@ function isDeferredTaxMovement(query: string): boolean {
 }
 
 function resolveCurrentTaxAmount(query: string): { cents?: bigint; missing?: MissingFieldInfo } {
-  const currentTaxOverride = query.match(/\bstated\s+current\s+tax\s+amount\s+is\s+(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const currentTaxOverride = sanitized.match(/\bstated\s+current\s+tax\s+amount\s+is\s+(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
   if (currentTaxOverride) {
     const w = currentTaxOverride[1].replace(/,/g, '');
     const f = (currentTaxOverride[2] || '').padEnd(2, '0');
@@ -1279,10 +1318,10 @@ function resolveCurrentTaxAmount(query: string): { cents?: bigint; missing?: Mis
     if (cents > 0n) return { cents };
   }
 
-  const allAmounts = getAllAmounts(query);
+  const allAmounts = getAllAmounts(sanitized);
   const taxMatchA = /(?:provision\s+for\s+(?:income|corporate|current)\s+tax|(?:current|income|corporate)\s+tax(?:\s+(?:provision|expense|charge))?|tax\s+provision)\s+(?:for\s+the\s+year\s+)?(?:of\s+|is\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/gi;
   const taxMatchB = /(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:for\s+)?(?:provision\s+for\s+(?:income|corporate|current)\s+tax|(?:current|income|corporate)\s+tax(?:\s+(?:provision|expense|charge))?|tax\s+provision)\b/gi;
-  const labelledTaxCents = extractLabelledAmount(query, taxMatchA, taxMatchB);
+  const labelledTaxCents = extractLabelledAmount(sanitized, taxMatchA, taxMatchB);
   if (labelledTaxCents) {
     return { cents: labelledTaxCents };
   }
@@ -1311,14 +1350,15 @@ function resolveCurrentTaxPaymentDetails(query: string): {
   cents?: bigint;
   missing?: MissingFieldInfo;
 } {
-  const noExistingLiability = /\b(?:no\s+(?:(?:existing|prior|current|recorded|recogni[sz]ed|accrued)\s+)?(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|payable|provision|obligation)|without\s+(?:an?\s+)?(?:existing|prior)\s+(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|payable|provision)|before\s+(?:any\s+)?(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|provision)\s+(?:is\s+|has\s+been\s+)?(?:recogni[sz]ed|recorded|accrued)|(?:current\s+|existing\s+)?tax\s+(?:liability|payable)\s+is\s+(?:nil|zero|0))\b/i.test(query);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const noExistingLiability = /\b(?:no\s+(?:(?:existing|prior|current|recorded|recogni[sz]ed|accrued)\s+)?(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|payable|provision|obligation)|without\s+(?:an?\s+)?(?:existing|prior)\s+(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|payable|provision)|before\s+(?:any\s+)?(?:(?:corporate|income|current|company)\s+)?tax\s+(?:liability|provision)\s+(?:is\s+|has\s+been\s+)?(?:recogni[sz]ed|recorded|accrued)|(?:current\s+|existing\s+)?tax\s+(?:liability|payable)\s+is\s+(?:nil|zero|0))\b/i.test(sanitized);
 
-  const existingLiabilityConfirmed = /\b(?:settl(?:e[ds]?|ing)\s+(?:the\s+|an?\s+|our\s+)?(?:existing|accrued|recogni[sz]ed|recorded|assessed)\s+(?:(?:current|income|corporate|company)\s+)?tax(?:\s+(?:payable|liability|provision|assessment|bill))?|against\s+(?:an?\s+|the\s+)?(?:existing|accrued|recorded)\s+(?:(?:current|income|corporate|company)\s+)?tax\s+(?:payable|liability|provision))\b/i.test(query);
+  const existingLiabilityConfirmed = /\b(?:settl(?:e[ds]?|ing)\s+(?:the\s+|an?\s+|our\s+)?(?:existing|accrued|recogni[sz]ed|recorded|assessed)\s+(?:(?:current|income|corporate|company)\s+)?tax(?:\s+(?:payable|liability|provision|assessment|bill))?|against\s+(?:an?\s+|the\s+)?(?:existing|accrued|recorded)\s+(?:(?:current|income|corporate|company)\s+)?tax\s+(?:payable|liability|provision))\b/i.test(sanitized);
 
-  const advanceOrInstalmentCue = /\b(?:advance\s+(?:payment|tax|(?:(?:corporate|income|current|company)\s+)+tax|instalment)|paid?\s+(?:[\w\s]{0,30}?\s+)?in\s+advance|prepaid\s+(?:(?:corporate|current|company)\s+)?(?:income\s+)?tax|prepay(?:ing|ment)?\s+(?:of\s+)?(?:(?:corporate|current|company)\s+)?(?:income\s+)?tax|estimated\s+chargeable\s+income|\beci\b(?:\s+(?:tax|instalment|payment|assessment))?|provisional\s+(?:tax|instalment))\b/i.test(query);
+  const advanceOrInstalmentCue = /\b(?:advance\s+(?:payment|tax|(?:(?:corporate|income|current|company)\s+)+tax|instalment)|paid?\s+(?:[\w\s]{0,30}?\s+)?in\s+advance|prepaid\s+(?:(?:corporate|current|company)\s+)?(?:income\s+)?tax|prepay(?:ing|ment)?\s+(?:of\s+)?(?:(?:corporate|current|company)\s+)?(?:income\s+)?tax|estimated\s+chargeable\s+income|\beci\b(?:\s+(?:tax|instalment|payment|assessment))?|provisional\s+(?:tax|instalment))\b/i.test(sanitized);
 
-  const paidMatch = query.match(/\b(?:pay|paid|paying|remit(?:ted|ting)?|transferred|settle[ds]?)\s+(?:corporate\s+|income\s+|current\s+|company\s+)?(?:income\s+)?tax(?:\s+of)?\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/i);
-  const liabMatch = query.match(/\b(?:against\s+(?:an?\s+|the\s+)?(?:existing\s+)?(?:current\s+tax\s+payable|tax\s+payable|tax\s+liability)(?:\s+balance)?(?:\s+of)?|existing\s+(?:current\s+tax\s+payable|tax\s+payable|tax\s+liability)(?:\s+balance)?\s*(?:of|is|was|:|-)?)\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/i);
+  const paidMatch = sanitized.match(/\b(?:pay|paid|paying|remit(?:ted|ting)?|transferred|settle[ds]?)\s+(?:corporate\s+|income\s+|current\s+|company\s+)?(?:income\s+)?tax(?:\s+of)?\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const liabMatch = sanitized.match(/\b(?:against\s+(?:an?\s+|the\s+)?(?:existing\s+)?(?:current\s+tax\s+payable|tax\s+payable|tax\s+liability)(?:\s+balance)?(?:\s+of)?|existing\s+(?:current\s+tax\s+payable|tax\s+payable|tax\s+liability)(?:\s+balance)?\s*(?:of|is|was|:|-)?)\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
 
   if (paidMatch && liabMatch) {
     const paidCents = BigInt(paidMatch[1].replace(/,/g, '')) * 100n + BigInt((paidMatch[2] || '').padEnd(2, '0'));
@@ -1337,7 +1377,7 @@ function resolveCurrentTaxPaymentDetails(query: string): {
     }
   }
 
-  const resAmt = resolveCurrentTaxAmount(query);
+  const resAmt = resolveCurrentTaxAmount(sanitized);
   if (resAmt.missing) {
     return { missing: resAmt.missing };
   }
@@ -1351,7 +1391,8 @@ function resolveCurrentTaxPaymentDetails(query: string): {
 }
 
 function resolveDeferredTaxAmount(query: string): { cents?: bigint; missing?: MissingFieldInfo } {
-  const dtOverride = query.match(/\bstated\s+deferred\s+tax\s+amount\s+is\s+(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const dtOverride = sanitized.match(/\bstated\s+deferred\s+tax\s+amount\s+is\s+(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
   if (dtOverride) {
     const w = dtOverride[1].replace(/,/g, '');
     const f = (dtOverride[2] || '').padEnd(2, '0');
@@ -1359,10 +1400,10 @@ function resolveDeferredTaxAmount(query: string): { cents?: bigint; missing?: Mi
     if (cents > 0n) return { cents };
   }
 
-  const allAmounts = getAllAmounts(query);
+  const allAmounts = getAllAmounts(sanitized);
   const taxMatchA = /(?:deferred\s+tax(?:\s+(?:liabilit(?:y|ies)|assets?|movement|adjustment))?|\bdtl\b|\bdta\b)\s+(?:in\s+(?:profit\s+or\s+loss|equity|oci|other\s+comprehensive\s+income)\s+)?(?:of\s+|is\s+|was\s+|by\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/gi;
   const taxMatchB = /(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:of\s+|for\s+|in\s+)?(?:deferred\s+tax(?:\s+(?:liabilit(?:y|ies)|assets?))?|\bdtl\b|\bdta\b)\b/gi;
-  const labelledDtCents = extractLabelledAmount(query, taxMatchA, taxMatchB);
+  const labelledDtCents = extractLabelledAmount(sanitized, taxMatchA, taxMatchB);
   if (labelledDtCents) {
     return { cents: labelledDtCents };
   }
@@ -1388,14 +1429,16 @@ function extractDepAmortUsefulLifeAndPeriod(query: string): { usefulLifeMonths?:
 
   const ulPat1 = new RegExp('\\b(?:useful|economic|service|expected|estimated|licen[cs]e|patent|contract)\\s+(?:life|term|period)\\s+(?:of\\s+|is\\s+|was\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
   const ulPat2 = new RegExp('(?<![\\w-])(' + NUM_WORD_OR_DIGIT + ')[- ](year|quarter|half[- ]year|month)s?\\s+(?:useful\\s+life|economic\\s+life|service\\s+life|life|term|software(?:\\s+licen[cs]e)?|licen[cs]e|patent|trademark|copyright|franchise|intangible(?:\\s+asset)?)(?!\\s+ago\\b)', 'i');
-  const ulPat3 = new RegExp('\\b(?:depreciat\\w*|amorti[sz]\\w*)(?:\\s+straight[- ]line)?\\s+over\\s+(?:a\\s+|an\\s+|its\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
+  const ulPat3 = new RegExp('\\b(?:depreciat\\w*|amorti[sz]\\w*)(?:\\s+(?:straight[- ]line|even(?:ly)?))?\\s+over\\s+(?:a\\s+|an\\s+|its\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
   const ulPat4 = new RegExp('\\bover\\s+(?:a\\s+period\\s+of\\s+|an?\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
+  const ulPat5 = new RegExp('\\blast(?:s|ing)?\\s+(?:for\\s+)?(?:a\\s+|an\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
 
   const m1 = query.match(ulPat1);
   const m2 = !m1 ? query.match(ulPat2) : null;
   const m3 = !m1 && !m2 ? query.match(ulPat3) : null;
   const m4 = !m1 && !m2 && !m3 ? query.match(ulPat4) : null;
-  const ulMatch = m1 || m2 || m3 || m4;
+  const m5 = !m1 && !m2 && !m3 && !m4 ? query.match(ulPat5) : null;
+  const ulMatch = m1 || m2 || m3 || m4 || m5;
 
   if (ulMatch) {
     const countStr = ulMatch[1];
@@ -1418,7 +1461,7 @@ function extractDepAmortUsefulLifeAndPeriod(query: string): { usefulLifeMonths?:
 
   // Step 2: period from maskedQuery
   const perPat1 = new RegExp('\\b(?:for|covering)\\s+(?:the\\s+(?:first|past|last|current|next)\\s+)?(' + NUM_WORD_OR_DIGIT + ')\\s*[- ]?\\s*(years?|quarters?|half[- ]years?|months?)(?!\\s+ago\\b)', 'i');
-  const perPat2 = new RegExp('(?<![\\w-])(' + NUM_WORD_OR_DIGIT + ')[- ](year|quarter|half[- ]year|month)s?(?:\'s|s\')?(?:\\s+of)?\\s+(?:straight[- ]line\\s+)?(?:depreciation|amorti[sz]ation|charge|expense)\\b', 'i');
+  const perPat2 = new RegExp('(?<![\\w-])(' + NUM_WORD_OR_DIGIT + ')[- ](year|quarter|half[- ]year|month)s?(?:\'s|s\')?(?:\\s+of)?\\s+(?:(?:straight[- ]line|even)\\s+)?(?:depreciation|amorti[sz]ation|charge|expense)\\b', 'i');
 
   const pm1 = maskedQuery.match(perPat1);
   const pm2 = !pm1 ? maskedQuery.match(perPat2) : null;
@@ -1455,12 +1498,14 @@ function extractPrepaidElapsedAndCoverage(query: string): {
   const elPat1 = new RegExp(`\\b(${NUM_WORD_OR_DIGIT})\\s+(months?|quarters?|half[- ]years?|years?|weeks?|days?)\\s+(?:have\\s+|has\\s+|had\\s+)?(?:elapsed|expired|been\\s+used|used|consumed|passed|completed)\\b`, 'i');
   const elPat2 = new RegExp(`\\b(?:after|following)\\s+(${NUM_WORD_OR_DIGIT})\\s+(months?|quarters?|half[- ]years?|years?|weeks?|days?)\\b`, 'i');
   const elPat3 = new RegExp(`\\b(?:recogni[sz]\\w*|record\\w*|post\\w*|book\\w*|amorti[sz]\\w*|charg\\w*|releas\\w*|adjust\\w*)(?:\\s+(?:the|an?|expired|prepaid|insurance|rent|rental|subscription|maintenance|advertising|operating|expense))*?\\s+(?:for|of)\\s+(?:the\\s+(?:first|past|last)\\s+)?(?:(${NUM_WORD_OR_DIGIT})\\s+)?(months?|quarters?|half[- ]years?|years?|weeks?|days?)\\b`, 'i');
+  const elPat3b = new RegExp(`\\b(?:releas\\w*|recogni[sz]\\w*|record\\w*|post\\w*|book\\w*|expens\\w*|amorti[sz]\\w*)\\s+(?:the\\s+)?(${NUM_WORD_OR_DIGIT})\\s+(months?|quarters?|half[- ]years?|years?|weeks?|days?)\\s+of\\b`, 'i');
   const elPat4 = /\b(monthly|one[- ]month|1[- ]month|quarterly|one[- ]quarter|1[- ]quarter|half[- ]yearly|semi[- ]annual)\s+(?:adjustment|recognition|amorti[sz]ation|charge|expense)\b/i;
   const elPat5 = /(?<!\b(?:paid|prepaid|covering|covers)\s+)for\s+the\s+(month|quarter|half[- ]year)\b/i;
 
   const m1 = query.match(elPat1);
   const m2 = query.match(elPat2);
   const m3 = query.match(elPat3);
+  const m3b = query.match(elPat3b);
   const m4 = query.match(elPat4);
   const m5 = query.match(elPat5);
 
@@ -1473,6 +1518,9 @@ function extractPrepaidElapsedAndCoverage(query: string): {
   } else if (m3) {
     const parsed = parseDurationUnit(m3[1] || '1', m3[2]);
     if (parsed) elapsed = { ...parsed, matchStr: m3[0] };
+  } else if (m3b) {
+    const parsed = parseDurationUnit(m3b[1], m3b[2]);
+    if (parsed) elapsed = { ...parsed, matchStr: m3b[0] };
   } else if (m4) {
     const mod = m4[1].toLowerCase().replace(/[- ]/g, '');
     const units = (/^monthly|1month|onemonth$/.test(mod)) ? 1 : (/^quarterly|1quarter|onequarter$/.test(mod) ? 3 : 6);
@@ -1850,14 +1898,15 @@ function resolvePeriodAdjustmentCharge(
     };
   }
 
-  const costMatchA = query.match(/\b(?:(?:original|historical|initial|asset|acquisition|capitali[sz]ed)\s+)?cost(?:ing|s)?\s*(?:is|of|was|:|=|-)?\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
-  const costMatchB = query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:cost|in\s+cost)\b/i);
-  const costMatchC = query.match(/\b(?:acquired|purchased|bought)(?:\s+[\w-]+){0,5}?\s+(?:for|at)\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const sanitized = stripReferenceIdsAndNegatedAmounts(query);
+  const costMatchA = sanitized.match(/\b(?:(?:original|historical|initial|asset|acquisition|capitali[sz]ed)\s+)?cost(?:ing|s)?\s*(?:is|of|was|:|=|-)?\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const costMatchB = sanitized.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:cost|in\s+cost)\b/i);
+  const costMatchC = sanitized.match(/\b(?:acquired|purchased|bought)(?:\s+[\w-]+){0,5}?\s+(?:for|at)\s*(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
   const costM = costMatchA || costMatchB || costMatchC;
 
-  const resMatchA = query.match(/\b(?:residual(?:\s+value)?|salvage(?:\s+value)?|scrap(?:\s+value)?)\s+(?:of\s+|is\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
-  const resMatchB = query.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:residual|salvage|scrap)(?:\s+value)?\b/i);
-  const isZeroRes = /\b(?:no\s+residual(?:\s+value)?|zero\s+residual(?:\s+value)?|nil\s+residual(?:\s+value)?|residual(?:\s+value)?\s+(?:is\s+|of\s+)?(?:nil|zero|0|sgd\s*0|\$0))\b/i.test(query);
+  const resMatchA = sanitized.match(/\b(?:residual(?:\s+value)?|salvage(?:\s+value)?|scrap(?:\s+value)?)\s+(?:of\s+|is\s+|was\s+)?(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)/i);
+  const resMatchB = sanitized.match(/(?:\bSGD\s*|S\$\s*|\$\s*)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d]|,\d|\.\d)\s+(?:residual|salvage|scrap)(?:\s+value)?\b/i);
+  const isZeroRes = /\b(?:(?:no|zero|nil)\s+(?:residual|salvage|scrap)(?:\s+value)?|(?:residual|salvage|scrap)(?:\s+value)?\s+(?:is\s+|of\s+)?(?:nil|zero|0|sgd\s*0|\$0))\b/i.test(query);
 
   const { usefulLifeMonths, periodMonths } = extractDepAmortUsefulLifeAndPeriod(query);
   const hasFormulaCues = (Boolean(costM) || Boolean(resMatchA || resMatchB || isZeroRes)) && Boolean(usefulLifeMonths);
@@ -1933,8 +1982,9 @@ function isUnearnedRecognition(query: string): boolean {
 }
 
 function isExpenseAccrualRecognition(query: string): boolean {
-  return /\b(?:accrue[ds]?|accrual|incurred\s+but\s+(?:not\s+yet\s+(?:paid|billed)|unpaid|outstanding|unbilled)|(?:unpaid|outstanding)\s+at\s+(?:month|quarter|year|period)[- ]end)\b/i.test(query) &&
-    !isAccruedExpenseSettlement(query);
+  const withoutNegatedAccrual = query.replace(/\b(?:not\s+(?:yet\s+|previously\s+)?accrued|never\s+accrued|unaccrued)\b/gi, ' ');
+  return /\b(?:accrue[ds]?|accrual|incurred\s+but\s+(?:not\s+yet\s+(?:paid|billed)|unpaid|outstanding|unbilled)|(?:unpaid|outstanding)\s+at\s+(?:month|quarter|year|period)[- ]end)\b/i.test(withoutNegatedAccrual) &&
+    !isAccruedExpenseSettlement(withoutNegatedAccrual);
 }
 
 function bankAccount(query: string, side: 'from' | 'to'): Account | undefined {
@@ -1988,6 +2038,23 @@ export function resolveExpenseCredit(query: string): Account | undefined {
   return payment.account;
 }
 
+function isMultiEventDirectorCycle(query: string): boolean {
+  return /\b(?:director|boss|shareholder)\b/i.test(query) &&
+    /\b(?:prepaid|in\s+advance|annual\s+policy|before\s+cover|starting\s+next\s+month|first\s+month|one\s+month\s+of|then\s+repaid|repaid\s+(?:him|her|them|in\s+full)|reimbursed\s+(?:him|her|them|in\s+full|by\s+bank|via\s+bank)|reimbursement\s+(?:afterwards|made|paid)|for\s+\d+\s+months?)\b/i.test(query);
+}
+
+function isSingleEventDirectorPaidExpense(query: string): boolean {
+  const hasDirectorPersonalPayment =
+    /\b(?:director|boss|shareholder)\b[^.!?;]*?\b(?:personally\s+paid|paid\s+personally|paid\s+(?:[\w\s$.,]{0,30}\s+)?personally|paid\s+out\s+of\s+pocket|used\s+(?:his|her|their)\s+own\b)\b/i.test(query) ||
+    /\bpersonally\s+paid\b[^.!?;]*?\b(?:by|from)\s+(?:a\s+|the\s+)?director\b/i.test(query);
+  if (!hasDirectorPersonalPayment) return false;
+  const hasReimbursementDue =
+    /\b(?:reimbursement\s+(?:is\s+)?(?:due|owed|payable|pending)|(?:company|we)\s+owe[ds]?\s+(?:him|her|them|the\s+director)|not\s+(?:yet\s+)?reimbursed|to\s+be\s+reimbursed|owe\s+(?:him|her|them)\s+the\s+money)\b/i.test(query);
+  if (!hasReimbursementDue) return false;
+  if (isMultiEventDirectorCycle(query) || getAllAmounts(query).length > 1) return false;
+  return true;
+}
+
 function expenseAccounts(query: string): Pair {
   let debitAccount: Account;
   if (/\b(?:refundable|security|rental)\s+deposit\b/i.test(query)) {
@@ -2012,6 +2079,9 @@ function expenseAccounts(query: string): Pair {
   const isAccrualSettlement = isAccruedExpenseSettlement(query);
 
   if (!isDeposit && !isAccrualSettlement && debitAccount.category === 'EXPENSE') {
+    if (isSingleEventDirectorPaidExpense(query)) {
+      return { debit: debitAccount, credit: liability('Amount Due to Director', '2155') };
+    }
     const credit = resolveExpenseCredit(query);
     return credit ? { debit: debitAccount, credit } : {
       debit: debitAccount,
@@ -2820,8 +2890,8 @@ const templates: Template[] = [
   {
     id: 'LOAN_REPAYMENT', title: 'Bank loan principal repayment',
     patterns: [
-      /\b(?:repay|repaid|repayment|paid)\b/i,
-      /\b(?:bank loan|loan principal|principal of (?:the |a )?loan)\b/i
+      /\b(?:repay|repaid|repayment|paid)\b|\blender\s+took\b/i,
+      /\b(?:bank loan|loan principal|principal of (?:the |a )?loan|reduces?\s+(?:the\s+|bank\s+)?(?:loan|debt))\b/i
     ],
     accounts: query => {
       if (/\binterest\b/i.test(query)) {
@@ -2992,10 +3062,17 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 
   const PAYROLL_TEMPLATE_IDS = new Set(['PAYROLL_ACCRUAL', 'PAYROLL_NET_PAY_SETTLEMENT', 'CPF_REMITTANCE', 'SALARY_ACCRUAL', 'SALARY_PAYMENT']);
 
+  const isConceptualCreditLossQuestion =
+    /\b(?:expected\s+credit\s+loss(?:es)?|\becl\b|stage\s+[123]|credit\s+deterioration|significant\s+increase\s+in\s+credit\s+risk|lifetime\s+(?:credit\s+)?losses?|12[- ]month\s+(?:expected\s+)?(?:credit\s+)?losses?|loss\s+allowance|allowance\s+horizon|general\s+(?:approach|model)|how\s+far\s+ahead)\b/i.test(query) ||
+    (getAllAmounts(query).length === 0 &&
+      /\b(?:what|which|how)\b/i.test(query) &&
+      /\b(?:measur(?:e|ed|ing|ement)|estimat(?:e|ed|ing|ion)|allowance|impairment|credit\s+loss(?:es)?)\b/i.test(query));
+
   // Customer invoice settlements take priority over a generic "bank transfer".
   // A third-party payment is not a transfer between the entity's own accounts.
   const externalParty = /\b(?:customer|client|supplier|vendor|third.party)\b/i.test(query);
   const customerReceiptAllowed = customerReceiptDirection(query) && !customerPaymentOutflow(query);
+  const queryWithoutNegatedDep = stripNegatedDepreciationClauses(query);
   const template = (personalOwnerWithdrawal(query) && !hasPayrollOrCpfTerms) ? ownerDrawingsTemplate :
     templates.find(item => (!hasPayrollOrCpfTerms || PAYROLL_TEMPLATE_IDS.has(item.id)) &&
       (!externalParty || item.id !== 'BANK_TRANSFER') &&
@@ -3019,11 +3096,14 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
       (item.id !== 'CURRENT_TAX_PROVISION' || isCurrentTaxProvision(query)) &&
       (item.id !== 'CURRENT_TAX_PAYMENT' || isCurrentTaxPayment(query)) &&
       (item.id !== 'DEFERRED_TAX_MOVEMENT' || isDeferredTaxMovement(query)) &&
+      (item.id !== 'LOAN_DRAWDOWN' || !isConceptualCreditLossQuestion) &&
+      (item.id !== 'LOAN_REPAYMENT' || !isConceptualCreditLossQuestion) &&
+      (item.id !== 'EXPENSE_PAYMENT' || !isMultiEventDirectorCycle(query)) &&
       (item.id !== 'INVENTORY_PURCHASE_ON_CREDIT' || (
         (/\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+(?:terms?|period))\b/i.test(query) || hasCompletedImmediateSettlement(query) || PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query) || Boolean(getSeparateLaterSettlementEvent(query))) &&
         !/\b(?:gst|input\s+tax|output\s+tax|tax\s+invoice|discount|rebate|trade[- ]?in|usd|eur|gbp|jpy|aud|myr|cny|foreign|fx|exchange\s+rate|return(?:ed|s)?|credit\s+note)\b/i.test(query)
       )) &&
-      item.patterns.every(pattern => pattern.test(query)));
+      item.patterns.every(pattern => pattern.test(item.id === 'DEPRECIATION_CHARGE' ? queryWithoutNegatedDep : query)));
   if (!template) return undefined;
 
   if (hasUnresolvedMonetaryAmount(query)) {
@@ -4072,7 +4152,10 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
     ? 'Debit the accrued liability and credit the original expense to reverse the accrual. No payment is recorded.'
     : template.rationale;
 
-  if (template.id === 'EXPENSE_PAYMENT' && pair.credit?.category === 'LIABILITY') {
+  if (template.id === 'EXPENSE_PAYMENT' && pair.credit?.code === '2155') {
+    dynamicTitle = 'Operating expense paid by director (reimbursement due)';
+    dynamicRationale = 'Recognise the operating expense incurred and the reimbursement liability due to the director. No company cash payment is recorded.';
+  } else if (template.id === 'EXPENSE_PAYMENT' && pair.credit?.category === 'LIABILITY') {
     dynamicTitle = 'Operating expense on credit';
     dynamicRationale = 'Recognise the expense and the amount owed. No cash payment is recorded.';
   } else if (template.id === 'DEFERRED_TAX_MOVEMENT') {

@@ -95,8 +95,8 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:tax(?:able|ability|ed)?|income\s+tax|perquisites?|benefits?\s+in\s+kind)\b/i.test(query);
   const corporateMedicalExpenseCapContext =
     /\bmedical(?:\s+expenses?|\s+costs?|\s+bills?)?\b/i.test(query) &&
-    /\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?)\b/i.test(query) &&
-    /\b(?:deduct\w*|add[- ]back|cap|1%|2%|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b/i.test(query) &&
+    /(?:\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?|qualifying\s+(?:employee\s+)?remuneration)\b|\bstaff\s+medical\b)/i.test(query) &&
+    /(?:\b(?:deduct\w*|disallowed|add[- ]back|cap|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b|\b[12]%)/i.test(query) &&
     !/\b(?:taxable\s+(?:to|for|on)\s+(?:the\s+)?employee|employee['’]s\s+taxable\s+income|benefit[- ]in[- ]kind|ir8a|ais)\b/i.test(query);
   const individualTaxContext = !corporateMedicalExpenseCapContext && (
     /\b(?:individual|personally|my (?:income|salary|tax)|i (?:earn|receive)|singapore tax resident|tax resident in singapore|employee|employment income|salary|wages|secondment|overseas posting|non[ -]resident individual|non[ -]resident employee)\b/i.test(query) ||
@@ -225,6 +225,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:income tax|corporate tax|company tax|personal tax|individual tax|foreign[- ]sourced income|employment income|salary|wages|branch profits?|business income|company profits?|company income|tax residenc\w*|tax resident|foreign tax credit|double tax(?:ation)? relief|double tax agreement)\b/i.test(q);
 
   const hasTax = !foreignTaxOnlyContext && (
+    corporateMedicalExpenseCapContext ||
     employeeBenefitsTaxContext ||
     q.includes('tax deduct') ||
     q.includes('deductib') ||
