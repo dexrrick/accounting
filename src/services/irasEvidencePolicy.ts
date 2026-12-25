@@ -61,7 +61,10 @@ export function usesIrasEvidencePolicy(classification: QuestionClassificationRes
   // a new tax-law determination. Keep ordinary accounting/event paths intact.
   return explicitTaxQuestion || !query || (classification.taxAnalysisRequired &&
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
-    /\?|\b(?:explain|advise|assess|determine|report)\b/i.test(query));
+    (/\?|\b(?:explain|advise|assess|determine|report)\b/i.test(query) ||
+      // A supported calculation can be requested as an imperative. Its
+      // candidate routes to evidence review and cannot establish the answer.
+      (classification.intent === 'STATUTORY_ADVISORY' && evaluateSingaporeTaxPractical(query).length > 0)));
 }
 
 const FALLBACK_QUOTE_STOPWORDS = new Set([

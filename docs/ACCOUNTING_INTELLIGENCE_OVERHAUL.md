@@ -9,6 +9,12 @@ The previous scalar transaction path could collapse an invoice and a later colle
 3. Grounding uses validated concepts to rank sources and suggest a tax calculator. Evidence checks still apply. Explicit IRAS requests bypass early standards shortcuts. The answer renderer shares the reconciled entries with the validation path.
 4. Gemini and Azure use a shared accounting history that separates committed balances from proposals and hypothetical changes. An unambiguous amendment can revise a source fact. Ambiguous amounts require clarification.
 
+## Shared request handling
+
+The [request plan](../src/services/accountingRequestPlan.ts) resolves fresh journal instructions before provider interpretation, retrieval and synthesis. A standalone instruction to ignore GST can be removed from the working text while preserving the original query for the scenario. Existing context, images, mixed requests and substantive tax questions retain their scope. A practical calculation can trigger IRAS evidence review even when the user gives an instruction without a question mark.
+
+For multiple priced clauses, the engine supplies numbered source spans. A provider may return those references instead of copying monetary facts. The engine rejects missing, reordered or duplicated references and validates each settlement against its earlier posting. The original verbatim format remains supported.
+
 ## Verification
 
 The [controlled regression](../tests/regression/test_journal_plan.mjs) uses synthetic provider responses. A S$1,800 invoice and S$700 receipt produce separate entries, recognise revenue once and leave S$1,100 outstanding on the draft. This tests handling of a correct interpretation. It cannot establish how often the model supplies one.
@@ -20,10 +26,10 @@ Development spot checks with Gemini covered bank fees, an invoice with collectio
 | Prompt type | Baseline c0b8c5a | Revised |
 | --- | ---: | ---: |
 | Journal | 0/50 | 4/50 |
-| Advice | 6/50 | 10/50 |
-| Total | 6/100 | 14/100 |
+| Advice | 6/50 | 13/50 |
+| Total | 6/100 | 17/100 |
 
-These are 50 cases with two phrasings each. Only the private-car case passed both phrasings after revision. All six baseline passes were retained. The 86 failures include unanswered questions. They do not all represent incorrect advice.
+These are 50 cases with two phrasings each. Three cases passed both phrasings after revision (private car, GST-inclusive price and partial tax exemption). Eleven passed one phrasing. All six baseline passes were retained. The 83 failures include unanswered questions. They do not all represent incorrect advice.
 
 The [runner](../tests/evaluation/accountingBenchmark.mjs) disables network retrieval and supplies no provider key. It measures fallback coverage. [Journal checks](../tests/evaluation/journalCases.mjs) require balanced groups and an exact multiset of categories and debit and credit amounts across groups. They do not verify account names or event ordering. [Advice checks](../tests/evaluation/adviceCases.mjs) match expected markers, which can miss valid paraphrases or accept contradictory answers. Neither score estimates production accuracy.
 
@@ -37,6 +43,10 @@ node --import tsx tests/evaluation/accountingBenchmark.mjs "$baseline" /tmp/befo
 node --import tsx tests/evaluation/accountingBenchmark.mjs . /tmp/post.json
 node --import tsx tests/regression/test_journal_plan.mjs
 ```
+
+## Remaining gaps
+
+The previous offline checkpoint scored 14/100. The revised runner also records the observed route and evidence status when available. First failed checks include 37 missing journals, 2 posting mismatches, 10 clarification responses, 8 insufficient evidence results and 26 missing answer markers. These describe outcomes. They do not establish the root cause of each failure.
 
 ## Prompt results
 
@@ -94,8 +104,8 @@ node --import tsx tests/regression/test_journal_plan.mjs
 | journal-equipment-2 | Machine delivered for $5000. We wired $1200 on receipt and the remainder a month later. Capitalise it and skip depreciation. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | advice-gst-net-1 | After an 8% discount the final GST-exclusive local standard-rated sale is S$1,000. Calculate output GST at 9% and gross total. | Fail | Pass |
 | advice-gst-net-2 | Singapore sale at 9% GST. My customer already got 8% off and owes $1000 before GST. What tax and final bill? | Fail | Fail |
-| advice-gst-gross-1 | Our Singapore standard-rated invoice totals SGD 2180 including 9% GST. Split net and tax. | Fail | Fail |
-| advice-gst-gross-2 | How much of S$2,180 is output GST and how much is revenue? Local sale, GST-inclusive at 9%. | Fail | Fail |
+| advice-gst-gross-1 | Our Singapore standard-rated invoice totals SGD 2180 including 9% GST. Split net and tax. | Fail | Pass |
+| advice-gst-gross-2 | How much of S$2,180 is output GST and how much is revenue? Local sale, GST-inclusive at 9%. | Fail | Pass |
 | advice-gst-deposit-1 | Singapore standard-rated sale S$5,000 excluding 9% GST. S$1,000 already collected towards gross. Total GST and remaining balance? | Fail | Fail |
 | advice-gst-deposit-2 | Local Singapore customer paid $1000 towards the final bill. Full price before GST is $5000 at 9%. What tax for the whole sale and what is still owed? | Fail | Fail |
 | advice-gst-correction-1 | Correction to my Singapore sale: ignore S$2,180. Actual gross is S$3,270 including 9% GST. Split net and tax. | Fail | Fail |
@@ -107,7 +117,7 @@ node --import tsx tests/regression/test_journal_plan.mjs
 | advice-gst-scope-1 | For Singapore GST registration taxable turnover do zero-rated and exempt sales both count? | Fail | Fail |
 | advice-gst-scope-2 | Which supplies do I include in Singapore GST registration turnover, zero-rated exports or exempt sales? Explain both. | Fail | Fail |
 | advice-pte-1 | Singapore YA 2025 partial tax exemption on S$100,000 normal chargeable income. What is exempt and what remains? | Pass | Pass |
-| advice-pte-2 | Our mature Singapore company uses PTE for YA 2025. Split $100k of normal chargeable income into exempt and taxable portions. | Fail | Fail |
+| advice-pte-2 | Our mature Singapore company uses PTE for YA 2025. Split $100k of normal chargeable income into exempt and taxable portions. | Fail | Pass |
 | advice-sute-1 | Singapore YA 2025 eligible start-up using SUTE with SGD 150000 normal chargeable income. Exempt and remaining amounts? | Pass | Pass |
 | advice-sute-2 | We meet all Singapore start-up exemption criteria for YA 2025. Of $150k normal chargeable income, how much is exempt and still taxable? | Fail | Fail |
 | advice-medical-1 | Singapore YA 2025 qualifying employee remuneration S$400,000, staff medical expenses S$7,000. Ordinary 1% cap applies. Deduction and add-back? | Fail | Pass |
@@ -146,3 +156,5 @@ node --import tsx tests/regression/test_journal_plan.mjs
 ## Follow-up live checks
 
 After clarifying how to link a payment to a prior event within the same message, Gemini produced the expected four journal lines for both credit-cycle phrasings. One request needed a retry after HTTP 503. Groq authenticated but encountered HTTP 429 during the initial checks. On the revised second phrasing Groq returned an unresolved statutory evidence message. Both providers left the GST-inclusive split unresolved in the initial checks. These synthetic spot checks are separate from the offline scores.
+
+After introducing numbered spans, Gemini again posted both variants correctly. Groq requested clarification for the first variant and hit HTTP 429 on the second. The revised GST and partial tax exemption results above are offline checks only.

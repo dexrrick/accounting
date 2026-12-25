@@ -1,3 +1,4 @@
+import { pricedEventSources } from '../engine/journalPlan';
 import { getDefaultOfficialSourceFetch } from '../retrieval/officialSourceTransport';
 import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
@@ -3269,13 +3270,12 @@ export async function buildGroundedReasoningContext(
   const imageOnly = retrievalOptions.hasImages && !userInput.trim();
   // In a fresh, accounting-only sequence, a scalar transaction extraction
   // loses event ownership. Let the journal decision classify each event.
-  const clauses = userInput.trim().split(/(?<=[;.!?])\s+/);
+  const accountingOnly = !interpretation || (interpretation.domain === 'ACCOUNTING' &&
+    interpretation.issues?.every(issue => issue.domain === 'ACCOUNTING'));
   const eventSources = !imageOnly && !retrievalOptions.hasImages && !relevantScenario && !irasPolicy &&
-    retrievalOptions.journalRequested && questionUnderstanding.assessmentStatus === 'PASSED' &&
-    interpretation?.domain === 'ACCOUNTING' && interpretation.requestedOperation === 'PREPARE_JOURNAL' &&
-    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired &&
-    clauses.filter(c => defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(c).length).length > 1
-    ? clauses : undefined;
+    retrievalOptions.journalRequested && accountingOnly &&
+    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired
+    ? pricedEventSources(userInput) : undefined;
   const semanticUnderstanding = await defaultTransactionUnderstandingService.understandTransaction(
     userInput,
     relevantScenario?.functionalCurrency || 'SGD',
@@ -3617,7 +3617,7 @@ Return ONLY this concise, compact JSON payload:
   "transactionNature": "Brief title/nature of the transaction",
   "treatment": "Explain the initial entry under ${stdLabel} and give debit and credit directions for any requested future recognition or reimbursement separately. Keep future events out of requiredAccounts.",
   "requiredAccounts": [{"accountName":"account","category":"ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE","debitCredit":"DEBIT|CREDIT","rationale":"why"}],
-  "journalEvents": [{"source":"exact user text","title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],
+  "journalEvents": [{${context.eventSources ? '"sourceId":1' : '"source":"exact user text"'},"title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],
   "bifurcateFx": true | false,
   "tradeDiscountHandling": "string",
   "missingFacts": ["Any missing facts required to establish final treatment"],
@@ -3682,8 +3682,8 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
   }
 
   if (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION') {
-    prompt += `\nFor journalEvents partition the entire current user query into consecutive verbatim source strings, including instructions. One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. Every later payment against an earlier event MUST include "clears" on the payment object (one-based prior event index). Example: if event 2 collects part of event 1, event 2 includes "clears":1 and credits the identical receivable name. Include all trailing instructions in the last source. Joining source strings with spaces must reproduce the full user input. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
-    if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources) + '\n';
+    prompt += `\nFor journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. Every later payment against an earlier event MUST include "clears" on the payment object (one-based prior event index). Example: if event 2 collects part of event 1, event 2 includes "clears":1 and credits the identical receivable name. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
+    if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources.map((text, i) => ({ sourceId: i + 1, text }))) + '\n';
   }
 
   // Section 1.1: Semantic Transaction Facts & Mandatory Guardrails

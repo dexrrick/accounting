@@ -2875,7 +2875,7 @@ const templates: Template[] = [
 export function withoutExcludedGst(query: string): string {
   // Excluding GST from an illustration is an output instruction. Keep the
   // original text as evidence and leave any other GST mentions in scope.
-  const accountingOnly = query.replace(/(^|[.,;!\n])\s*(?:please\s+)?(?:ignore|ignoring|disregard|disregarding)\s+gst(?=\s*(?:[.,;!]|$))/gi, '$1');
+  const accountingOnly = query.replace(/(^|[.,;!\n])\s*(?:please\s+)?(?:ignore|ignoring|disregard|disregarding)\s+gst(?=\s*(?:[.,;!]|$))/gi, (_, separator: string) => separator === ',' ? '' : separator);
   return /\bgst\b/i.test(accountingOnly) ? query : accountingOnly;
 }
 

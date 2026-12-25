@@ -71,6 +71,7 @@ import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
 import { answerConsolidationKnowledgeQuery } from './consolidationKnowledgeService';
 import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEvidencePolicy';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
+import { planAccountingRequest } from './accountingRequestPlan';
 import { classifyQuestion, type QuestionClassificationResult } from '../classification/questionClassifier';
 import {
   getSemanticQueryClauses,
@@ -543,8 +544,9 @@ export async function processAccountingQuery(
     }
     const profiler = new RequestProfiler(userInput, profiledModel);
     let capturedDeterministicScenario: AccountingScenarioState | undefined;
+    const plan = planAccountingRequest(userInput, chatHistory, Boolean(currentScenario || journalRecallProposal), outputPreference);
     const operation = () => processAccountingQueryWithinDeadline(
-      profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory,
+      profiler, plan, currentScenario, standard, providerOrApiKey, modelName, plan.history,
       outputPreference, diagnostics, journalRecallProposal, deadline.signal,
       scenario => { capturedDeterministicScenario = structuredClone(scenario); }
     );
@@ -637,6 +639,11 @@ export async function processAccountingQuery(
       }
       throw error;
     });
+    if (plan.query !== plan.original) {
+      for (const scenario of [response.scenarioState, response.deterministicJournalScenario]) {
+        if (scenario?.rawQuery === plan.query) scenario.rawQuery = plan.original;
+      }
+    }
     profiler.logSummary();
     return response;
   } finally {
@@ -646,7 +653,7 @@ export async function processAccountingQuery(
 
 async function processAccountingQueryWithinDeadline(
   profiler: RequestProfiler,
-  userInput: string,
+  plan: ReturnType<typeof planAccountingRequest>,
   currentScenario: AccountingScenarioState | null,
   standard: AccountingStandard,
   providerOrApiKey?: ProviderSettings | string,
@@ -658,6 +665,7 @@ async function processAccountingQueryWithinDeadline(
   signal?: AbortSignal,
   onDeterministicScenarioCapture?: (scenario: AccountingScenarioState) => void
 ): Promise<GeminiResponse> {
+  const userInput = plan.query;
   throwIfRequestAborted(signal);
   let groundedContext: GroundedReasoningContext | undefined;
   let authorityWorkstreams: AuthorityWorkstreamsResult | undefined;
@@ -667,7 +675,7 @@ async function processAccountingQueryWithinDeadline(
   let conversationBoundaryMessageId: string | undefined;
   let scenarioResetByCore = false;
   const response = await processAccountingQueryCore(
-    profiler, userInput, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
+    profiler, plan, currentScenario, standard, providerOrApiKey, modelName, chatHistory, outputPreference, journalRecallProposal,
     {
       onGroundedContext: context => {
         groundedContext = context;
@@ -1457,7 +1465,7 @@ function stripSuppressedAccountingScope(classification: QuestionClassificationRe
 
 async function processAccountingQueryCore(
   profiler: RequestProfiler,
-  userInput: string,
+  plan: ReturnType<typeof planAccountingRequest>,
   currentScenario: AccountingScenarioState | null,
   standard: AccountingStandard,
   providerOrApiKey?: ProviderSettings | string,
@@ -1472,6 +1480,7 @@ async function processAccountingQueryCore(
   onDeterministicScenario?: (scenario: AccountingScenarioState) => void,
   signal?: AbortSignal
 ): Promise<GeminiResponse> {
+  const userInput = plan.query;
   throwIfRequestAborted(signal);
   const requestUserTurn = findCurrentUserTurn(chatHistory, userInput);
   const scopedImages = (history: ChatMessage[]): ChatImageAttachment[] =>
@@ -1669,8 +1678,8 @@ async function processAccountingQueryCore(
     /(?:^|[.!?;]\s*)(?:please\s+)?(?:record|book|post)\s+(?:it|this|that)\s*(?:[.!?]|$)/i.test(journalIntentQuery) &&
     hasAffirmativeCompletedSettlement(userInput));
   let semanticAccountingJournalRequest = false;
-  let journalRequested = Boolean(outputJournalRequested || asksToRecordSettlement || /\b(?:double[ -]+entr(?:y|ies)|journal[ -]+entr(?:y|ies)|debits? and credits?)\b/i.test(journalIntentQuery) || /\b(?:which|what)\s+accounts?\b.{0,100}\bdebit(?:ed)?\b.{0,60}\bcredit(?:ed)?\b/i.test(journalIntentQuery) || /\b(?:debit(?:ed)?|dr)\b.{0,60}\b(?:credit(?:ed)?|cr)\b/i.test(journalIntentQuery));
-  const deterministicClassification = classifyQuestion(userInput);
+  let journalRequested = plan.journal || asksToRecordSettlement;
+  const deterministicClassification = plan.classification;
   const explicitNewQuestion = /\b(?:new (?:case|scenario|situation|question|transaction|analysis|example)|unrelated|(?:separate|different) (?:case|scenario|situation|analysis|question|transaction|example))\b/i.test(userInput) ||
     hasAffirmativeResetDirective(userInput) ||
     hasExplicitSeparateTopicLead(userInput);

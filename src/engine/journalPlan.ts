@@ -3,7 +3,7 @@ import { defaultTransactionUnderstandingService as transactions, hasForeignCurre
 import { validateJournalGroups } from '../verification/journalIntegrity';
 import { extractExplicitTransactionDate } from './basicTransactions';
 
-interface Account { name: string; category: AccountCategory }
+interface Account { name: string; category: AccountCategory; clears?: number }
 interface Event {
   source: string;
   title: string;
@@ -29,9 +29,27 @@ function key(value: Account) { return value.name.trim().toLowerCase(); }
 const sources = new WeakMap<JournalEntryGroup, string>();
 export function journalEventSource(group: JournalEntryGroup) { return sources.get(group); }
 
+// Stable one-based references let providers propose accounts without
+// transcribing amounts. Unpriced text stays attached to the source span.
+export function pricedEventSources(query: string): string[] | undefined {
+  const starts: number[] = [];
+  for (const part of query.matchAll(/\S[\s\S]*?(?:[;.!?](?=\s)|$)/g)) {
+    if (transactions.extractExplicitMonetaryMentionsSync(part[0]).length) starts.push(part.index);
+  }
+  if (starts.length < 2 || starts.length > 20) return;
+  starts[0] = 0;
+  return starts.map((start, i) => query.slice(start, starts[i + 1]).trim());
+}
+
 export function compileJournalPlan(input: unknown, query: string): JournalEntryGroup[] | undefined {
   if (!Array.isArray(input) || input.length < 1 || input.length > 20 ||
       hasForeignCurrencyMention(query) || hasUnresolvedMonetaryAmount(query)) return;
+  const references = input.some(event => event?.sourceId !== undefined) ? pricedEventSources(query) : undefined;
+  if (input.some(event => event?.sourceId !== undefined) &&
+      (!references || references.length !== input.length ||
+       input.some((event, i) => event?.sourceId !== i + 1 || event.source !== undefined))) return;
+  const events: Event[] = references
+    ? input.map((event, i) => ({ ...event, source: references[i] })) : input;
   const amounts = (text: string) => transactions.extractExplicitMonetaryMentionsSync(text);
   const all = amounts(query);
   if (!all.length || all.some(m => m.currency !== 'SGD' || !Number.isSafeInteger(m.valueCents) || m.valueCents <= 0)) return;
@@ -40,7 +58,7 @@ export function compileJournalPlan(input: unknown, query: string): JournalEntryG
   const chart = new Map<string, AccountCategory>();
   let offset = 0;
   let used = 0;
-  for (const event of input as Event[]) {
+  for (const event of events) {
     if (!event || !label(event.title) || typeof event.source !== 'string' || !event.source.trim() ||
         !account(event.debit) || !account(event.credit) || key(event.debit) === key(event.credit)) return;
     const start = query.indexOf(event.source, offset);
@@ -55,11 +73,17 @@ export function compileJournalPlan(input: unknown, query: string): JournalEntryG
       used++;
     }
     const id = groups.length + 1;
-    const { debit, credit, paidVia, clears } = event;
+    const { debit, credit, paidVia } = event;
+    // Providers can attach the settlement reference to the reversing line.
+    // Accept a single unambiguous link and check its side against the ledger.
+    const links = [event.clears, debit.clears, credit.clears].filter(id => id !== undefined);
+    if (links.length > 1 || paidVia?.clears !== undefined) return;
+    const clears = links[0];
     const total = facts[0]?.valueCents;
     if (clears !== undefined) {
       const prior = balances.get(clears);
       if (!prior || paidVia || facts.length > 1) return;
+      if (prior.payable ? credit.clears !== undefined : debit.clears !== undefined) return;
       const target = prior.payable ? debit : credit;
       if (key(target) !== key(prior.account) || target.category !== prior.account.category) return;
       // An unstated amount cannot be assumed to clear an entire balance.

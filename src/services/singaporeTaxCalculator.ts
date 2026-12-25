@@ -297,13 +297,13 @@ function evaluateStandardRatedOutputGst(
   if (mentions.length !== 1) return undefined;
   const amountCents = mentions[0].cents;
 
-  const isInclusive = /\b(?:gst[\s-]*inclusive|tax[\s-]*inclusive|inclusive\s+of\s+gst|including\s+gst)\b/i.test(query);
-  const isExclusive = /\b(?:gst[\s-]*exclusive|tax[\s-]*exclusive|exclusive\s+of\s+gst|excluding\s+gst|before\s+gst)\b/i.test(query);
+  const isInclusive = /\b(?:gst[\s-]*inclusive|tax[\s-]*inclusive|inclusive\s+of\s+gst|including\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst)\b/i.test(query);
+  const isExclusive = /\b(?:gst[\s-]*exclusive|tax[\s-]*exclusive|exclusive\s+of\s+gst|excluding\s+(?:\d+(?:\.\d+)?\s*%\s*)?gst|before\s+gst)\b/i.test(query);
   if (isInclusive === isExclusive) return undefined;
 
   // Bind percentages to GST, never to an unrelated discount or margin.
   const statedRates = new Set(Array.from(query.matchAll(
-    /\bgst(?:\s+rate)?(?:\s+(?:at|of|is))?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%|(?<![\d.])(\d+(?:\.\d+)?)\s*%\s*gst\b/gi
+    /\bgst(?:[ -](?:inclusive|exclusive))?(?:\s+rate)?(?:\s+(?:at|of|is))?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%|(?<![\d.])(\d+(?:\.\d+)?)\s*%\s*gst\b/gi
   ), match => Number(match[1] ?? match[2])));
   if (statedRates.size > 1 || (!statedRates.size && query.includes('%'))) return undefined;
   const [statedRate] = statedRates;

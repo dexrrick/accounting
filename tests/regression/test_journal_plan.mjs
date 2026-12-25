@@ -92,3 +92,40 @@ for (const q of ['Do not ignore GST.', 'GST applies. Ignore GST.', 'Can we ignor
 const tax = await processAccountingQuery('Does 100% business use let a Singapore consulting firm deduct running costs for its own S-plate private car for income tax?',null,'SFRS_I');
 assert.doesNotMatch(tax.messageText,/control of an investee|Consolidated Financial Statements/i);
 assert.match(tax.messageText,/non.deductible|not deductible|disallow|add.back|cannot deduct/i);
+
+const { pricedEventSources } = await import('../../src/engine/journalPlan.ts');
+const indexed = plan.map(({source, ...event}, i) => ({...event, sourceId:i+1}));
+assert.deepEqual(pricedEventSources(query), plan.map(e=>e.source));
+assert.deepEqual(compileJournalPlan(indexed, query), groups);
+for (const change of [{sourceId:1},{sourceId:3},{sourceId:'2'},{source:plan[1].source},{clears:2}]) {
+  assert.equal(compileJournalPlan([indexed[0], {...indexed[1], ...change}],query),undefined);
+}
+assert.equal(compileJournalPlan(indexed.slice(0,1),query),undefined);
+const { planAccountingRequest } = await import('../../src/services/accountingRequestPlan.ts');
+const { default: journalCases } = await import('../evaluation/journalCases.mjs');
+for (const c of journalCases) {
+  const history = [{sender:'user',text:c.query}];
+  const request = planAccountingRequest(c.query,history,false);
+  assert.equal(request.original, c.query);
+  assert.equal(history[0].text,c.query);
+  assert.equal(request.history[0].text,request.query);
+  assert.ok(request.journal);
+  if (!request.classification.regulatoryAnalysisRequired && !request.classification.taxAnalysisRequired)
+    assert.doesNotMatch(request.query,/ignoring GST/);
+}
+const scoped = query + ' Ignore GST.';
+assert.doesNotMatch(planAccountingRequest(scoped,[],false).query,/GST/);
+assert.equal(planAccountingRequest(scoped,[],true).query,scoped);
+assert.equal(planAccountingRequest(scoped,[],false,{journal:true,statutory:true}).query,scoped);
+for (const q of [scoped+' Is the expense deductible?',scoped+' Can we claim input GST?',query+' Do not ignore GST.']) {
+  assert.equal(planAccountingRequest(q,[],false).query,q);
+}
+const {default: adviceCases} = await import('../evaluation/adviceCases.mjs');
+for (const c of adviceCases.filter(c => /^advice-(gst-gross|pte)-/.test(c.id))) {
+  const answer = await processAccountingQuery(c.query,null,'SFRS_I');
+  for (const marker of c.expect) assert.match(answer.messageText,marker);
+}
+const receipt = {...indexed[1], clears:undefined, credit:{...ar,clears:1}};
+assert.deepEqual(compileJournalPlan([indexed[0],receipt],query),groups);
+assert.equal(compileJournalPlan([indexed[0],{...receipt,clears:1}],query),undefined);
+assert.equal(compileJournalPlan([indexed[0],{...receipt,credit:ar,debit:{...bank,clears:1}}],query),undefined);
