@@ -1,3 +1,4 @@
+import { paymentFacts } from '../engine/paymentDraft';
 import { pricedEventSources } from '../engine/journalPlan';
 import { getDefaultOfficialSourceFetch } from '../retrieval/officialSourceTransport';
 import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
@@ -255,6 +256,7 @@ function currentOwnedPracticalCoverageRequest(authority: string, topicId: string
  */
 export interface GroundedReasoningContext {
   eventSources?: string[];
+  singlePayment?: { instrument: string; flow: 'in' | 'out' };
   evidenceQuality?: EvidenceQualityAssessment;
   classification: QuestionClassificationResult;
   userFacts: string[];
@@ -3272,15 +3274,19 @@ export async function buildGroundedReasoningContext(
   // loses event ownership. Let the journal decision classify each event.
   const accountingOnly = !interpretation || (interpretation.domain === 'ACCOUNTING' &&
     interpretation.issues?.every(issue => issue.domain === 'ACCOUNTING'));
-  const eventSources = !imageOnly && !retrievalOptions.hasImages && !relevantScenario && !irasPolicy &&
+  const freshJournal = !imageOnly && !retrievalOptions.hasImages && !relevantScenario && !irasPolicy &&
     retrievalOptions.journalRequested && accountingOnly &&
-    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired
-    ? pricedEventSources(userInput) : undefined;
+    !classification.taxAnalysisRequired && !classification.regulatoryAnalysisRequired;
+  const eventSources = freshJournal ? pricedEventSources(userInput) : undefined;
+  const movement = freshJournal && !eventSources ? paymentFacts(userInput) : undefined;
+  // The provider chooses the counter-account. Only the direction and
+  // payment method are supplied, never the offline account suggestion.
+  const singlePayment = movement ? { instrument: movement.instrument, flow: movement.flow } : undefined;
   const semanticUnderstanding = await defaultTransactionUnderstandingService.understandTransaction(
     userInput,
     relevantScenario?.functionalCurrency || 'SGD',
     'SG',
-    irasPolicy || pureStatutoryAdvisory || imageOnly || eventSources ? undefined : providerOrApiKey,
+    irasPolicy || pureStatutoryAdvisory || imageOnly || eventSources || singlePayment ? undefined : providerOrApiKey,
     conversationContext,
     retrievalOptions.signal,
     onLlmUsage && (usage => onLlmUsage('transaction_understanding', usage))
@@ -3509,6 +3515,7 @@ export async function buildGroundedReasoningContext(
   return {
     classification,
     eventSources,
+    singlePayment,
     userFacts,
     missingFacts,
     assumptions,
@@ -3611,13 +3618,15 @@ CRITICAL FOR LATENCY & ACCURACY:
 Do NOT write verbose markdown essays, redundant nested structures, or monetary amounts in JSON.
 The deterministic accounting engine automatically computes debit/credit balancing, monetary amounts, foreign exchange rates, and UI parameters.
 Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,000, $50,000, etc.). Focus strictly on accounting classification, applicable standard, required account names, categories, debit/credit orientation, and missing valuation facts.
-For a single entry use requiredAccounts. For separate completed events or an immediate part payment use journalEvents instead. Never repeat the full transaction amount on every line.
+${context.singlePayment
+  ? `One completed payment. Return requiredAccounts only. ${context.singlePayment.flow === 'in' ? 'DEBIT' : 'CREDIT'} the ASSET "${context.singlePayment.instrument}". Choose the opposite account from the economic facts. If the purpose is unclear, request the missing facts and leave requiredAccounts empty.`
+  : 'For a single entry use requiredAccounts. For separate completed events or an immediate part payment use journalEvents instead. Never repeat the full transaction amount on every line.'}
 Return ONLY this concise, compact JSON payload:
 {
   "transactionNature": "Brief title/nature of the transaction",
   "treatment": "Explain the initial entry under ${stdLabel} and give debit and credit directions for any requested future recognition or reimbursement separately. Keep future events out of requiredAccounts.",
   "requiredAccounts": [{"accountName":"account","category":"ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE","debitCredit":"DEBIT|CREDIT","rationale":"why"}],
-  "journalEvents": [{${context.eventSources ? '"sourceId":1' : '"source":"exact user text"'},"title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],
+${context.singlePayment ? '' : `  "journalEvents": [{${context.eventSources ? '"sourceId":1' : '"source":"exact user text"'},"title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],`}
   "bifurcateFx": true | false,
   "tradeDiscountHandling": "string",
   "missingFacts": ["Any missing facts required to establish final treatment"],
@@ -3681,7 +3690,7 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
     prompt += `• None explicitly extracted from query.\n`;
   }
 
-  if (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION') {
+  if (!context.singlePayment && (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION')) {
     prompt += `\nFor journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event. Optional paidVia (asset account object) for a split with gross first and payment second, using the receivable/payable as the counterpart. Every later payment against an earlier event MUST include "clears" on the payment object (one-based prior event index). Example: if event 2 collects part of event 1, event 2 includes "clears":1 and credits the identical receivable name. Use the allowed account categories. Do not manufacture dates or amounts. If the amounts cannot be assigned ask for clarification. Omit the unused array.\n`;
     if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources.map((text, i) => ({ sourceId: i + 1, text }))) + '\n';
   }

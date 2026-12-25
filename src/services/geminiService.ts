@@ -1,3 +1,5 @@
+import { bankStatementSide, inferExpectedCashSide, paymentAction } from '../engine/paymentDirection';
+import { buildPaymentDraft, paymentFacts, paymentAccounts } from '../engine/paymentDraft';
 import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
@@ -1781,8 +1783,6 @@ async function processAccountingQueryCore(
     singleRail?: 'BANK' | 'CASH';
   };
 
-  const paymentAction = '(?:paid|remitted|transferred|settled|deposited|disbursed|spent)';
-  const paymentAspect = '(?:(?:has|have|had|just|already|in\\s+fact|[a-z]+ly)\\s+){0,3}';
   const coordinatedPayment = new RegExp(`\\b(?:and|plus)(?:\\s+(?:also\\s+)?(${paymentAction}|received|collected))?(?:\\s+another)?$`, 'i');
 
   const analyzeTurnMentions = (text: string, mentions: ExplicitMonetaryMention[]): TurnAmountAnalysis | undefined => {
@@ -1867,35 +1867,6 @@ async function processAccountingQueryCore(
     const a = [...actual].sort((x, y) => x - y);
     const e = [...expected].sort((x, y) => x - y);
     return a.every((val, idx) => val === e[idx]);
-  };
-
-  const inferExpectedCashSide = (text: string): 'CREDIT' | 'DEBIT' | undefined => {
-    // Bind direction to the payer's verb phrase or an affirmative monetary
-    // receipt before considering the generic vocabulary of the transaction.
-    const customerRole = /\b(?:customer|client|debtor|buyer|tenant|shareholder|subscriber)s?\b/gi;
-    const payerVerbPhrase = `${paymentAspect}${paymentAction}\\b`;
-    const afterCustomerRole = new RegExp(`^\\s+${payerVerbPhrase}|^\\s+([^\\n,;:!?]{1,60}?)\\s+${payerVerbPhrase}`, 'i');
-    const customerRoles = [...text.matchAll(customerRole)];
-    const customerPayment = customerRoles.some(role => {
-      const phrase = afterCustomerRole.exec(text.slice(role.index + role[0].length));
-      if (!phrase) return false;
-      // A legal name may follow the counterparty's role. Conjunctions,
-      // pronouns and other intervening clauses do not identify that payer.
-      return !phrase[1] || phrase[1].split(/\s+/).every(word =>
-        /^(?:[\p{Lu}\p{Lt}\p{Nd}][\p{L}\p{M}\p{Nd}'’.-]*|&)$/u.test(word) ||
-        /^(?:pte\.?|ltd\.?|llp\.?|llc\.?|inc\.?)$/i.test(word));
-    });
-    const entityPayment = new RegExp(`\\b(?:we|i|(?:the|our)\\s+(?:company|business))\\s+${payerVerbPhrase}`, 'i').test(text);
-    // Document or goods receipts are not evidence of a cash inflow.
-    const monetaryReceipt = /\b(?:received|collected)\s+(?:sgd(?=\s*\d)|s?\$|\d|(?:(?:a|the|our)\s+)?(?:(?:membership|subscription|service)\s+fees?|payment|cash|funds|money|monies|transfer|deposit|proceeds|refund|settlement|remittance)\b)/i.test(text);
-    if (customerPayment || monetaryReceipt) return entityPayment ? undefined : 'DEBIT';
-    if (entityPayment) return 'CREDIT';
-    const hasOutflow = /\b(?:paid|pay|paying|remitted|remit|spent|spend|disbursed|bought|purchased|purchase|expense|membership|fee|fees|rent|utilities|supplier|vendor|settled\s+(?:the\s+)?(?:supplier|payable|bill|expense))\b/i.test(text);
-    const hasInflow = /\b(?:sold|sell|proceeds|revenue|sales\s+income|refund\s+received)\b/i.test(text);
-    if (customerRoles.length > 0 && hasOutflow && !/^\s*(?:paid|remitted|spent|disbursed)\b/i.test(text)) return undefined;
-    if (hasOutflow && !hasInflow) return 'CREDIT';
-    if (hasInflow && !hasOutflow) return 'DEBIT';
-    return undefined;
   };
 
   const lineMatchesPaymentRail = (
@@ -2087,7 +2058,7 @@ async function processAccountingQueryCore(
         debitCents === creditCents
       ) {
         const proposalLines = groups[0].lines;
-        const expectedCashSide = singleOutgoingPaymentStatement && currentMentions.length === 1
+        const expectedCashSide = singleOutgoingPaymentStatement && currentMentions.length === 1 && !bankStatementSide(userInput)
           ? 'CREDIT'
           : inferExpectedCashSide(currentMentions.length > 0 ? userInput : [userInput, ...(evidenceTexts || [])].join(' '));
         if (currentMentions.length >= 2) {
@@ -3129,6 +3100,38 @@ async function processAccountingQueryCore(
     );
     if (apiErrorMessage) response.providerStatus = 'FAILED';
     return attachAmendmentProvenance(response);
+  }
+  // Only offer a local draft after the normal engine has declined the
+  // transaction. Keep supported journals, mixed advice and retries intact.
+  const quotaExhausted = advisoryFailureStatus === 'RATE_LIMIT' ||
+    (apiErrorMessage && classifyAdvisoryFailure(new Error(apiErrorMessage)) === 'RATE_LIMIT');
+  const offline = !apiErrorMessage && !advisoryFailureStatus && !hasConfiguredProvider(providerOrApiKey);
+  if ((offline || quotaExhausted) &&
+      journalRequested && outputPreference?.journal !== false && !outputPreference?.statutory &&
+      !hasImages && !activeScenario && !retainConversationContext && isPureBookkeepingClarification &&
+      deterministicScenario.scenarioType === 'UNRECOGNIZED' && !deterministicScenario.directGroups?.length &&
+      classification.intent === 'TRANSACTION' && !classification.taxAnalysisRequired &&
+      !transaction?.isHypothetical && !transaction?.followUpAnalysis?.isFollowUp) {
+    const movement = paymentFacts(userInput);
+    if (movement && (offline || movement.suggested)) {
+      const draft = buildPaymentDraft(userInput);
+      if (draft) {
+        if (quotaExhausted) advisoryFailureStatus = 'RATE_LIMIT';
+        return validateJournalResponse(attachAmendmentProvenance(draft));
+      }
+      const field: MissingFieldInfo = {
+        fieldKey: 'paymentCounterAccount', fieldName: 'Counter-account',
+        prompt: 'Which account explains this movement? Choose only if the entire amount belongs to one account.',
+        whyNeeded: 'The selection creates a draft for review. For a split or a different transaction, describe it in chat.',
+        suggestions: paymentAccounts.filter(a => a.flow === movement.flow).map(a => ({label:a.name,value:a.name}))
+      };
+      return attachAmendmentProvenance({
+        scenarioState: { ...deterministicScenario, scenarioType: 'PAYMENT_REVIEW', rawQuery: userInput,
+          isComplete: false, missingFields: [field], directGroups: [] },
+        messageText: `I found **SGD ${movement.amount.toLocaleString('en-SG', {minimumFractionDigits: 2})}** ${movement.flow === 'in' ? 'into' : 'out of'} **${movement.instrument}**. No entry has been posted.`,
+        displayFullAnswer: true, clarifications: [field]
+      });
+    }
   }
   const fallbackResponse = attachAmendmentProvenance(renderStructuredOfflineResponse(deterministicScenario, standard, apiErrorMessage, groundedContext));
   if (apiErrorMessage) fallbackResponse.providerStatus = 'FAILED';

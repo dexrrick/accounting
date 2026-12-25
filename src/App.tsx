@@ -1,3 +1,4 @@
+import { resolvePaymentChoice } from './engine/paymentDraft';
 import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import type {
   AccountingStandard,
@@ -389,7 +390,22 @@ export const App: React.FC = () => {
 
   const handleSelectSuggestion = (fieldKey: string, value: number | string) => {
     if (!scenario || requestControllerRef.current || pendingRelation || isLoading) return;
-    void fieldKey;
+    if (fieldKey === 'paymentCounterAccount') {
+      const last = messages.at(-1);
+      if (last?.scenarioSnapshot !== scenario || typeof value !== 'string') return;
+      const draft = resolvePaymentChoice(scenario, value);
+      if (!draft) return;
+      setScenario(draft.scenarioState);
+      setActiveTab('entries');
+      const timestamp = getSingaporeTimestamp();
+      const id = Date.now();
+      setMessages(prev => [...prev,
+        { id: `choice-${id}`, sender: 'user', timestamp, text: `Use ${value} for this draft.` },
+        { id: `draft-${id}`, sender: 'assistant', timestamp, text: draft.messageText, displayFullAnswer: true,
+          scenarioSnapshot: draft.scenarioState }
+      ]);
+      return;
+    }
     void handleSendMessage(String(value));
   };
 

@@ -1,3 +1,4 @@
+import { bankStatementSide } from '../engine/paymentDirection';
 /**
  * Semantic Transaction Understanding Service
  *
@@ -912,7 +913,7 @@ export class DeterministicSemanticExtractor {
       const paymentText = includeStatementPaymentMethod && rawMatches.length === 1
         ? sanitized
         : `${localBefore} ${localAfter}`;
-      const hasBank = bankSpanRegex.test(paymentText);
+      const hasBank = bankSpanRegex.test(paymentText) || (rawMatches.length === 1 && Boolean(bankStatementSide(sanitized)));
       const hasCash = cashSpanRegex.test(paymentText);
       const rail: 'BANK' | 'CASH' | undefined = hasBank && !hasCash ? 'BANK' : hasCash && !hasBank ? 'CASH' : undefined;
       const isTotalLabel = totalLabelRegex.test(localBefore) || totalAfterRegex.test(localAfter);

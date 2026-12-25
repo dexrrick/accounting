@@ -19,6 +19,14 @@ For multiple priced clauses, the engine supplies numbered source spans. A provid
 
 The shared expense resolver distinguishes credit purchases, credit card liabilities and cash or bank payments. The engine supplies the account categories used by the general expense explanation. An explicit reversal of a single expense accrual unwinds the original posting without a payment. The [expense regression](../tests/regression/test_expense_lifecycle.mjs) covers liabilities, cash movements, missing evidence and reversals. A balanced journal alone does not verify the direction of a posting.
 
+## Payment drafts
+
+[Payment direction](../src/engine/paymentDirection.ts) is shared by the provider validation and [offline draft](../src/engine/paymentDraft.ts) paths. Eligible isolated SGD payments use a single account decision format and skip redundant scalar extraction. An unrecognised payment without a configured provider can show a conditional draft when direction, payment method and counter-account are supported. An ambiguous purpose can instead prompt for an account. Selecting it rebuilds the draft from the original amount. Neither action commits an entry.
+
+The four new offline journal passes are conditional drafts. The overall score includes drafts and does not measure posting readiness. One additional case moved from an unsupported journal to an account question and still fails the one-turn check. The [regression](../tests/regression/test_payment_draft.mjs) verifies account selection, reversed direction rejection and quota failures.
+
+In a four-prompt live Gemini check, all four initial requests returned no journal. After narrowing the format, the first bank charge and trade receivable collection returned correct entries. The second bank charge and repairs hit rate limits. The later quota fallback was verified with simulated failures only.
+
 ## Verification
 
 The [controlled regression](../tests/regression/test_journal_plan.mjs) uses synthetic provider responses. A S$1,800 invoice and S$700 receipt produce separate entries, recognise revenue once and leave S$1,100 outstanding on the draft. This tests handling of a correct interpretation. It cannot establish how often the model supplies one.
@@ -29,11 +37,11 @@ Development spot checks with Gemini covered bank fees, an invoice with collectio
 
 | Prompt type | Baseline c0b8c5a | Revised |
 | --- | ---: | ---: |
-| Journal | 0/50 | 7/50 |
+| Journal | 0/50 | 11/50 |
 | Advice | 6/50 | 13/50 |
-| Total | 6/100 | 20/100 |
+| Total | 6/100 | 24/100 |
 
-These are 50 cases with two phrasings each. Four cases passed both phrasings after revision (accrual reversal, private car, GST-inclusive price and partial tax exemption). Twelve passed one phrasing. All six baseline passes were retained. The 80 failures include unanswered questions. They do not all represent incorrect advice.
+These are 50 cases with two phrasings each. Five cases passed both phrasings after revision (bank charges, accrual reversal, private car, GST-inclusive price and partial tax exemption). Fourteen passed one phrasing. All six baseline passes were retained. The 76 failures include unanswered questions. They do not all represent incorrect advice.
 
 The [runner](../tests/evaluation/accountingBenchmark.mjs) disables network retrieval and supplies no provider key. It measures fallback coverage. [Journal checks](../tests/evaluation/journalCases.mjs) require balanced groups and an exact multiset of categories and debit and credit amounts across groups. They do not verify account names or event ordering. [Advice checks](../tests/evaluation/adviceCases.mjs) match expected markers, which can miss valid paraphrases or accept contradictory answers. Neither score estimates production accuracy.
 
@@ -50,15 +58,15 @@ node --import tsx tests/regression/test_journal_plan.mjs
 
 ## Remaining gaps
 
-The previous offline checkpoint scored 17/100. The revised runner also records the observed route and evidence status when available. First failed checks include 36 missing journals, 0 posting mismatches, 10 clarification responses, 8 insufficient evidence results and 26 missing answer markers. These describe outcomes. They do not establish the root cause of each failure.
+The previous offline checkpoint scored 20/100. The revised runner also records the observed route and evidence status when available. First failed checks include 31 missing journals, 0 posting mismatches, 11 clarification responses, 8 insufficient evidence results and 26 missing answer markers. These describe outcomes. They do not establish the root cause of each failure.
 
 ## Prompt results
 
 | ID | Prompt | Before | After |
 | --- | --- | --- | --- |
-| journal-bank-fee-1 | Bank debited a $12.50 monthly service fee. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-bank-fee-2 | My business account is down $12.50 because of a bank charge. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-repairs-1 | Paid $380 by bank for routine machine repairs. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
+| journal-bank-fee-1 | Bank debited a $12.50 monthly service fee. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
+| journal-bank-fee-2 | My business account is down $12.50 because of a bank charge. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
+| journal-repairs-1 | Paid $380 by bank for routine machine repairs. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-repairs-2 | Transferred $380 to fix the printer. It just works as before. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-utilities-1 | Received an unpaid $245 electricity bill for this month. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-utilities-2 | Power cost us $245 this month. The invoice is still outstanding. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
@@ -66,7 +74,7 @@ The previous offline checkpoint scored 17/100. The revised runner also records t
 | journal-payable-2 | Sent our supplier $1700 from the bank against a bill already in our books. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-invoice-1 | Invoiced $2,900 for completed consulting services on credit. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-invoice-2 | Finished a consulting job and billed the client $2900, due next month. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-collection-1 | Collected $850 by bank against an existing trade receivable. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
+| journal-collection-1 | Collected $850 by bank against an existing trade receivable. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-collection-2 | Customer wired $850 for an invoice booked last week. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-cash-sale-1 | Received $65 cash for a haircut delivered today. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-cash-sale-2 | Client handed over $65 in notes after we cut their hair. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
