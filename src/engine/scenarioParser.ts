@@ -17,7 +17,7 @@ import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingSc
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { amountCents, resolveExpenseCredit, extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
+import { expenseAmountCents, resolveExpenseCredit, extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
@@ -4898,8 +4898,7 @@ async function parseAccountingQueryCore(
   if (isGeneralExpense) {
     const taxAssessment = assessCorporateTaxTreatment(query);
     // Do not infer the price from invoice numbers, dates or quantities.
-    const cents = hasForeignCurrencyMention(query) || hasUnresolvedMonetaryAmount(query)
-      ? undefined : amountCents(query);
+    const cents = expenseAmountCents(query);
     const expenseAmount = cents ? Number(cents) / 100 : undefined;
 
     // Determine expense title

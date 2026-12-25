@@ -271,7 +271,7 @@ export function resolveCashOrBankAccount(
   const physicalCustody = PHYSICAL_CASH_CUSTODY_REGEX.test(query);
   const directCashPayment = /\b(?:in\s+cash|with\s+cash|by\s+cash|cash\s+payment|cash\s+paid)\b/i.test(query);
   const hasPhysicalCash = physicalCustody || directCashPayment;
-  const hasBank = /\b(?:by\s+bank|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|(?:using|via|through)\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|through\s+paynow|\bpaynow\b|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query);
+  const hasBank = /\b(?:by\s+bank|with\s+bank\b|via\s+bank|through\s+bank|from\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|into\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|(?:using|via|through)\s+(?:the\s+|its\s+|our\s+)?(?:business\s+)?bank|bank\s+transfer|bank\s+payment|bank\s+account|by\s+cheque|by\s+check|via\s+giro|by\s+giro|via\s+paynow|by\s+paynow|through\s+paynow|\bpaynow\b|wire\s+transfer|paid\s+(?:online|electronically))\b/i.test(query);
 
   if (hasPhysicalCash && hasBank) return { conflict: true };
   if (hasPhysicalCash) return { account: cash() };
@@ -378,10 +378,21 @@ function getAllAmounts(query: string) {
 }
 
 /** A single explicit SGD value only. Reject multiple, invalid and unsafe amounts. */
-export function amountCents(query: string): bigint | undefined {
+function amountCents(query: string): bigint | undefined {
   const amounts = getAllAmounts(query);
   if (amounts.length !== 1) return undefined;
   return amounts[0].cents;
+}
+
+// A scaled amount directly after a cost or payment label can omit SGD.
+// Never promote arbitrary bare numbers (such as invoice IDs) to money.
+export function expenseAmountCents(query: string): bigint | undefined {
+  if (hasForeignCurrencyMention(query) || hasUnresolvedMonetaryAmount(query)) return;
+  const normalized = query.replace(
+    /\b(expenses?|costs?|paid|pay|spent)(\s+(?:of\s+)?)(?=\d+(?:\.\d+)?\s*(?:k|m|thousand|million)\b)/gi,
+    '$1$2SGD '
+  );
+  return amountCents(normalized);
 }
 
 function extractLoanRepaymentAmounts(query: string): { principalCents: bigint; interestCents: bigint } | undefined {

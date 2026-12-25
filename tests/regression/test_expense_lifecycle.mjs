@@ -54,3 +54,8 @@ for (const query of [
   assert.deepEqual(groups.flatMap(g => g.lines.map(l => [l.category,l.debit,l.credit])),
     [['LIABILITY',450,0],['EXPENSE',0,450]],query);
 }
+
+const shorthand = await processAccountingQuery('I pay for entertainment expenses 3.25k with bank',null,'SFRS_I');
+const payment = calculateDoubleEntries(shorthand.scenarioState,'SFRS_I').groups[0];
+assert.equal(payment.lines[1].credit,3250);
+assert.equal(payment.lines[1].accountName,'Cash at Bank');
