@@ -129,3 +129,15 @@ const receipt = {...indexed[1], clears:undefined, credit:{...ar,clears:1}};
 assert.deepEqual(compileJournalPlan([indexed[0],receipt],query),groups);
 assert.equal(compileJournalPlan([indexed[0],{...receipt,clears:1}],query),undefined);
 assert.equal(compileJournalPlan([indexed[0],{...receipt,credit:ar,debit:{...bank,clears:1}}],query),undefined);
+
+const { describeJournalPlan } = await import('../../src/engine/journalPlan.ts');
+const compile = events => compileJournalPlan(events,events.map(e=>e.source).join(' '));
+const finalPayment = {...plan[1], source:'Received SGD 1,100 by bank.'};
+const paidOff = compile([...plan,finalPayment]);
+assert.match(describeJournalPlan(paidOff), /Remaining on entry 1 after this payment: SGD 1,100\.00[\s\S]*Remaining on entry 1 after this payment: SGD 0\.00/);
+assert.equal(compile([...plan,finalPayment,finalPayment]),undefined);
+assert.match(describeJournalPlan(compile(split)),/SGD 3,800\.00$/);
+const cashSale = {...plan[0],source:'Sold services for SGD 250 paid into bank.',debit:bank};
+const fee = {title:'Fee',source:'Bank charged SGD 8.',debit:{name:'Bank fees',category:'EXPENSE'},credit:bank};
+assert.equal(compile([cashSale,fee]).length,2);
+assert.equal(compile([cashSale,{...fee,clears:1}]),undefined);

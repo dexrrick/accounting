@@ -1,3 +1,4 @@
+import { isReceivableAccount } from '../engine/accountRoles';
 import type { AccountingScenarioState, JournalEntryGroup, JournalLine } from '../types/accounting';
 import type {
   AccountingEvent,
@@ -66,10 +67,7 @@ export function deriveAccountingStateFromEvents(
       if (
         line.category === 'ASSET' &&
         line.debit > 0 &&
-        (nameLower.includes('due from') ||
-         nameLower.includes('receivable') ||
-         nameLower.includes('debtor') ||
-         nameLower.includes('unpaid'))
+        isReceivableAccount(line.accountName)
       ) {
         const role = nameLower.includes('shareholder') ? 'shareholder' :
                      nameLower.includes('director') ? 'director' :

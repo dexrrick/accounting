@@ -1,3 +1,4 @@
+import { isReceivableAccount } from './accountRoles';
 import type { AccountCategory, JournalEntryGroup, JournalLine } from '../types/accounting';
 import { defaultTransactionUnderstandingService as transactions, hasForeignCurrencyMention, hasUnresolvedMonetaryAmount } from '../services/transactionUnderstandingService';
 import { validateJournalGroups } from '../verification/journalIntegrity';
@@ -26,6 +27,7 @@ function key(value: Account) { return value.name.trim().toLowerCase(); }
 
 // Kept outside serialised model input. Only engine-built groups can have a
 // source binding. The final gate checks each payment against its own text.
+const settlementBalances = new WeakMap<JournalEntryGroup, { event: number; cents: number }>();
 const sources = new WeakMap<JournalEntryGroup, string>();
 export function journalEventSource(group: JournalEntryGroup) { return sources.get(group); }
 
@@ -99,11 +101,12 @@ export function compileJournalPlan(input: unknown, query: string): JournalEntryG
       }
     }
     const paid = paidVia ? facts[1]?.valueCents : 0;
+    const receivable = debit.category === 'ASSET' && isReceivableAccount(debit.name);
     const payable = credit.category === 'LIABILITY';
     if (paidVia && (!account(paidVia) || paidVia.category !== 'ASSET' ||
         [key(debit), key(credit)].includes(key(paidVia)) || !paid || paid >= total ||
-        (!payable && debit.category !== 'ASSET'))) return;
-    if (clears === undefined && (payable || (debit.category === 'ASSET' && credit.category === 'REVENUE'))) {
+        (!payable && !receivable))) return;
+    if (clears === undefined && (payable || receivable)) {
       balances.set(id, { account: payable ? credit : debit, remaining: total - paid, payable });
     }
     const lines: JournalLine[] = [];
@@ -126,6 +129,11 @@ export function compileJournalPlan(input: unknown, query: string): JournalEntryG
       isBalanced: true, citations: [], summary: event.title, rationalePoints: [],
       relatedEventIds: clears ? [`proposal-${clears}`] : undefined
     };
+    if (clears !== undefined) {
+      settlementBalances.set(group, { event: clears, cents: balances.get(clears)!.remaining });
+    } else if (paidVia) {
+      settlementBalances.set(group, { event: id, cents: total - paid });
+    }
     sources.set(group, event.source);
     groups.push(group);
   }
@@ -139,6 +147,11 @@ export function describeJournalPlan(groups: JournalEntryGroup[]) {
       const value = (l.debit || l.credit).toLocaleString('en-SG', {minimumFractionDigits: 2});
       return `* **${l.debit ? 'Debit' : 'Credit'}** ${l.accountName} — SGD ${value}`;
     });
+    const balance = settlementBalances.get(g);
+    if (balance) {
+      const amount = (balance.cents / 100).toLocaleString('en-SG', { minimumFractionDigits: 2 });
+      entries.push(`Remaining on entry ${balance.event} after this payment: SGD ${amount}`);
+    }
     return [`#### ${i + 1}. ${g.title} (${g.eventDate})`, ...entries].join('\n');
   }).join('\n\n');
 }
