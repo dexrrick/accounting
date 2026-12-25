@@ -17,7 +17,7 @@ import { assessConversationRelation, isDeferredTaxInquiry, startsNewAccountingSc
 import { buildAccountingMeasurementProjection } from './projectionBuilder';
 import { applyFactAmendments, buildAmendedQuery, isSingleMonthlySalaryAmendment, resolveFactAmendment } from '../services/factAmendmentService';
 import { assessCorporateTaxTreatment } from '../services/corporateTaxTreatment';
-import { extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
+import { amountCents, resolveExpenseCredit, extractExplicitTransactionDate, extractStatedPaymentInstrument, hasNamedIndividualPayrollRecipient, matchBasicTransaction, resolveBasicOwnerDrawingsFollowUp, resolveCashOrBankAccount } from './basicTransactions';
 import { isFinalSalaryAmountRequest } from '../utils/momFinalPayIntent';
 import type { SemanticQuestionUnderstanding } from '../services/semanticQuestionUnderstanding';
 import { isSemanticallyNonPayroll } from '../services/semanticScenarioResolver';
@@ -4897,16 +4897,10 @@ async function parseAccountingQueryCore(
 
   if (isGeneralExpense) {
     const taxAssessment = assessCorporateTaxTreatment(query);
-    // Extract amount: e.g. "3k", "3,000", "$3000", "sgd 3k"
-    let expenseAmount: number | undefined;
-    const amtMatch = query.match(/(?:sgd|\$)?\s*([\d,]+(?:\.\d+)?)\s*(k|m|thousand)?/i);
-    if (amtMatch && amtMatch[1]) {
-      let rawVal = parseFloat(amtMatch[1].replace(/,/g, ''));
-      const unit = amtMatch[2]?.toLowerCase();
-      if (unit === 'k' || unit === 'thousand') rawVal *= 1000;
-      if (unit === 'm') rawVal *= 1000000;
-      if (rawVal > 0) expenseAmount = rawVal;
-    }
+    // Do not infer the price from invoice numbers, dates or quantities.
+    const cents = hasForeignCurrencyMention(query) || hasUnresolvedMonetaryAmount(query)
+      ? undefined : amountCents(query);
+    const expenseAmount = cents ? Number(cents) / 100 : undefined;
 
     // Determine expense title
     let expenseTitle = 'Operating Expense';
@@ -4917,15 +4911,18 @@ async function parseAccountingQueryCore(
     else if (q.includes('market') || q.includes('advertis')) expenseTitle = 'Marketing & Advertising Expenses';
     else if (q.includes('suppl') || q.includes('stationery')) expenseTitle = 'Office Supplies & Stationery';
 
-    // Determine payment method
-    let paymentMethod = 'Cash at Bank (Current Account)';
-    if (q.includes('cash') && !q.includes('bank')) {
-      paymentMethod = 'Petty Cash';
-    } else if (q.includes('credit card')) {
-      paymentMethod = 'Credit Card Payable';
-    } else if (q.includes('on account') || q.includes('invoice') || q.includes('payable')) {
-      paymentMethod = 'Trade Payables';
-    }
+    const paymentMethod = resolveExpenseCredit(query)?.name;
+    const missingFields = [];
+    if (!expenseAmount) missingFields.push({
+      fieldKey: 'amount', fieldName: 'Expense amount',
+      prompt: 'What is the expense amount in SGD?',
+      whyNeeded: 'A single amount is needed to measure this expense.'
+    });
+    if (!paymentMethod) missingFields.push({
+      fieldKey: 'paymentMethod', fieldName: 'Payment method',
+      prompt: 'Is the expense unpaid, or was it paid by cash, bank or credit card?',
+      whyNeeded: 'The credit depends on whether a liability or a payment was recorded.'
+    });
 
     return {
       scenarioType: 'GENERAL_EXPENSE',
@@ -4933,12 +4930,12 @@ async function parseAccountingQueryCore(
       queryIntent: 'TRANSACTION',
       primaryDomain: 'MULTI_AUTHORITY',
       rawQuery: query,
-      transactionTitle: `Payment of ${expenseTitle}`,
+      transactionTitle: `Recognition of ${expenseTitle}`,
       functionalCurrency,
       transactionCurrency: functionalCurrency,
-      accountingTreatmentSummary: expenseAmount
+      accountingTreatmentSummary: expenseAmount && paymentMethod
         ? `Under SFRS(I) 1-1 §28 accrual basis, ${expenseTitle} of ${functionalCurrency} ${expenseAmount.toLocaleString()} is recognized as an operating expense in profit or loss when economic benefits are consumed, matched with a credit to ${paymentMethod}.`
-        : `The payment amount is required before a journal for ${expenseTitle} can be calculated.`,
+        : missingFields.map(field => field.prompt).join(' '),
       singaporeTaxTreatmentSummary: taxAssessment.summary,
       regulatoryMandatesSummary: 'Receipts and supporting documents must be maintained for 5 years under Section 199 of the Companies Act 1967.',
       effectiveDateOrTiming: 'Current Year of Assessment (YA).',
@@ -4946,15 +4943,8 @@ async function parseAccountingQueryCore(
       expenseAccountName: expenseTitle,
       paymentMethodAccountName: paymentMethod,
       amount: expenseAmount,
-      assetName: expenseTitle,
-      purchaseDate: new Date().toISOString().slice(0, 10),
-      isComplete: expenseAmount !== undefined,
-      missingFields: expenseAmount === undefined ? [{
-        fieldKey: 'amount',
-        fieldName: 'Expense payment amount',
-        prompt: `What amount was paid for ${expenseTitle}?`,
-        whyNeeded: 'The debit and credit amounts cannot be calculated without the actual payment amount.'
-      }] : []
+      isComplete: missingFields.length === 0,
+      missingFields
     };
   }
 

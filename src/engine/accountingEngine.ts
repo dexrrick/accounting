@@ -1,3 +1,4 @@
+import { expenseCreditAccount } from './accountRoles';
 import type {
   AccountingStandard,
   AccountingScenarioState,
@@ -111,10 +112,12 @@ export function calculateDoubleEntries(
   // =========================================================================
   // SCENARIO 1: GENERAL OPERATING EXPENSES (Entertainment, Travel, Utilities, etc.)
   // =========================================================================
-  if (scenario.scenarioType === 'GENERAL_EXPENSE' && scenario.isComplete && scenario.amount !== undefined && scenario.amount > 0 && scenario.expenseAccountName) {
+  if (scenario.scenarioType === 'GENERAL_EXPENSE' && scenario.isComplete && scenario.amount !== undefined && scenario.amount > 0 && scenario.expenseAccountName && scenario.paymentMethodAccountName) {
     const amt = scenario.amount;
     const expenseTitle = scenario.expenseAccountName;
-    const paymentAccount = scenario.paymentMethodAccountName || 'Cash at Bank (Current Account)';
+    const credit = expenseCreditAccount(scenario.paymentMethodAccountName);
+    const paymentAccount = credit.name;
+    const payable = credit.category === 'LIABILITY';
 
     const lines: JournalLine[] = [
       {
@@ -128,12 +131,12 @@ export function calculateDoubleEntries(
       },
       {
         id: 'line-exp-cr',
-        accountCode: '1010',
+        accountCode: credit.code,
         accountName: paymentAccount,
-        category: 'ASSET',
+        category: credit.category,
         debit: 0,
         credit: amt,
-        lineExplanation: (() => {
+        lineExplanation: payable ? `Recognise the amount owed in ${paymentAccount}. No cash leaves the business.` : (() => {
           const stated = !isPhysicalCashAccount(paymentAccount) ? extractStatedPaymentInstrument(scenario.rawQuery || '') : undefined;
           return stated
             ? `Settlement of expense ${stated === 'cheque' ? 'by cheque' : `via ${stated}`}.`
@@ -146,7 +149,7 @@ export function calculateDoubleEntries(
       id: 'grp-general-expense',
       eventDate: formatSingaporeDate(new Date()),
       title: scenario.transactionTitle || `Payment of ${expenseTitle}`,
-      summary: `Payment of ${func} ${amt.toLocaleString()} via ${paymentAccount}`,
+      summary: payable ? `${func} ${amt.toLocaleString()} credited to ${paymentAccount}` : `Payment of ${func} ${amt.toLocaleString()} via ${paymentAccount}`,
       lines,
       totalDebit: amt,
       totalCredit: amt,
@@ -155,9 +158,9 @@ export function calculateDoubleEntries(
         getCitation('IAS1_EXPENSE_RECOGNITION', standard)
       ],
       rationalePoints: [
-        `Under ${stdPrefix1} §27-§28: Expenses are recognized in profit or loss when an outflow or depletion of economic resources (bank reduction) occurs.`,
+        `Under ${stdPrefix1} §27-§28: Recognise the expense when incurred.`,
         `Debit Rule: Expenses increase on the debit side as they reduce equity / profit.`,
-        `Credit Rule: Assets (Bank) decrease on the credit side upon payment disbursement.`
+        payable ? 'The credit increases current liabilities.' : 'The credit reduces cash or bank assets.'
       ]
     });
   }

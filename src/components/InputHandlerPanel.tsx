@@ -1,3 +1,4 @@
+import { expenseCreditAccount } from '../engine/accountRoles';
 import React, { useState } from 'react';
 import type { AccountingScenarioState } from '../types/accounting';
 import { RefreshCw, Layers, Sparkles, ChevronDown } from 'lucide-react';
@@ -29,7 +30,7 @@ export const InputHandlerPanel: React.FC<InputHandlerPanelProps> = ({
     : [
         ...(scenario.amount ? [{ label: 'Transaction Amount', value: `${scenario.functionalCurrency} ${scenario.amount.toLocaleString()}`, badge: 'P&L Amount' }] : []),
         ...(scenario.expenseAccountName ? [{ label: 'Expense Category', value: scenario.expenseAccountName, badge: 'Operating' }] : []),
-        ...(scenario.paymentMethodAccountName ? [{ label: 'Settlement Account', value: scenario.paymentMethodAccountName, badge: 'Disbursement' }] : []),
+        ...(scenario.paymentMethodAccountName ? [{ label: 'Settlement Account', value: scenario.paymentMethodAccountName, badge: expenseCreditAccount(scenario.paymentMethodAccountName).category === 'LIABILITY' ? 'Liability' : 'Disbursement' }] : []),
         ...(scenario.assetName ? [{ label: 'Asset / Security', value: scenario.assetName, badge: 'Instrument' }] : []),
         ...(scenario.purchaseAmountForeign ? [{ label: 'Cost / Value', value: `${scenario.transactionCurrency} ${scenario.purchaseAmountForeign.toLocaleString()}`, badge: 'Principal' }] : []),
         ...(scenario.purchaseFxRate ? [{ label: 'Purchase Spot Rate', value: `${scenario.purchaseFxRate} ${scenario.functionalCurrency}/${scenario.transactionCurrency}`, badge: 'FX Rate' }] : []),

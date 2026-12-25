@@ -15,6 +15,10 @@ The [request plan](../src/services/accountingRequestPlan.ts) resolves fresh jour
 
 For multiple priced clauses, the engine supplies numbered source spans. A provider may return those references instead of copying monetary facts. The engine rejects missing, reordered or duplicated references and validates each settlement against its earlier posting. The original verbatim format remains supported.
 
+## Expense recognition and settlement
+
+The shared expense resolver distinguishes credit purchases, credit card liabilities and cash or bank payments. The engine supplies the account categories used by the general expense explanation. An explicit reversal of a single expense accrual unwinds the original posting without a payment. The [expense regression](../tests/regression/test_expense_lifecycle.mjs) covers liabilities, cash movements, missing evidence and reversals. A balanced journal alone does not verify the direction of a posting.
+
 ## Verification
 
 The [controlled regression](../tests/regression/test_journal_plan.mjs) uses synthetic provider responses. A S$1,800 invoice and S$700 receipt produce separate entries, recognise revenue once and leave S$1,100 outstanding on the draft. This tests handling of a correct interpretation. It cannot establish how often the model supplies one.
@@ -25,11 +29,11 @@ Development spot checks with Gemini covered bank fees, an invoice with collectio
 
 | Prompt type | Baseline c0b8c5a | Revised |
 | --- | ---: | ---: |
-| Journal | 0/50 | 4/50 |
+| Journal | 0/50 | 7/50 |
 | Advice | 6/50 | 13/50 |
-| Total | 6/100 | 17/100 |
+| Total | 6/100 | 20/100 |
 
-These are 50 cases with two phrasings each. Three cases passed both phrasings after revision (private car, GST-inclusive price and partial tax exemption). Eleven passed one phrasing. All six baseline passes were retained. The 83 failures include unanswered questions. They do not all represent incorrect advice.
+These are 50 cases with two phrasings each. Four cases passed both phrasings after revision (accrual reversal, private car, GST-inclusive price and partial tax exemption). Twelve passed one phrasing. All six baseline passes were retained. The 80 failures include unanswered questions. They do not all represent incorrect advice.
 
 The [runner](../tests/evaluation/accountingBenchmark.mjs) disables network retrieval and supplies no provider key. It measures fallback coverage. [Journal checks](../tests/evaluation/journalCases.mjs) require balanced groups and an exact multiset of categories and debit and credit amounts across groups. They do not verify account names or event ordering. [Advice checks](../tests/evaluation/adviceCases.mjs) match expected markers, which can miss valid paraphrases or accept contradictory answers. Neither score estimates production accuracy.
 
@@ -46,7 +50,7 @@ node --import tsx tests/regression/test_journal_plan.mjs
 
 ## Remaining gaps
 
-The previous offline checkpoint scored 14/100. The revised runner also records the observed route and evidence status when available. First failed checks include 37 missing journals, 2 posting mismatches, 10 clarification responses, 8 insufficient evidence results and 26 missing answer markers. These describe outcomes. They do not establish the root cause of each failure.
+The previous offline checkpoint scored 17/100. The revised runner also records the observed route and evidence status when available. First failed checks include 36 missing journals, 0 posting mismatches, 10 clarification responses, 8 insufficient evidence results and 26 missing answer markers. These describe outcomes. They do not establish the root cause of each failure.
 
 ## Prompt results
 
@@ -56,7 +60,7 @@ The previous offline checkpoint scored 14/100. The revised runner also records t
 | journal-bank-fee-2 | My business account is down $12.50 because of a bank charge. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-repairs-1 | Paid $380 by bank for routine machine repairs. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-repairs-2 | Transferred $380 to fix the printer. It just works as before. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-utilities-1 | Received an unpaid $245 electricity bill for this month. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
+| journal-utilities-1 | Received an unpaid $245 electricity bill for this month. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-utilities-2 | Power cost us $245 this month. The invoice is still outstanding. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-payable-1 | Settled a previously recorded trade payable of $1,700 by bank. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-payable-2 | Sent our supplier $1700 from the bank against a bill already in our books. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
@@ -88,8 +92,8 @@ The previous offline checkpoint scored 14/100. The revised runner also records t
 | journal-director-2 | Boss used her own PayNow for $94 of office supplies used up today. We owe her the money. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-refund-1 | Refunded $125 by bank as a price concession on service revenue recognised this month. No prior provision. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-refund-2 | We cut the price of a job already booked as revenue this month and wired $125 back. No refund was accrued. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-reversal-1 | Reverse the $450 cleaning expense accrual against accrued liabilities. No invoice yet. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
-| journal-reversal-2 | Undo last month’s $450 accrued cleaning charge in full before the bill comes. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
+| journal-reversal-1 | Reverse the $450 cleaning expense accrual against accrued liabilities. No invoice yet. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
+| journal-reversal-2 | Undo last month’s $450 accrued cleaning charge in full before the bill comes. Give journal entries for each event in SGD, ignoring GST. | Fail | Pass |
 | journal-interest-1 | Bank credited $32 interest income today, not previously accrued. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-interest-2 | We earned $32 on our savings and it hit the bank today. Nothing booked yet. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |
 | journal-credit-cycle-1 | Billed $1,800 for work completed on Monday. Received $700 by bank on Friday. Give journal entries for each event in SGD, ignoring GST. | Fail | Fail |

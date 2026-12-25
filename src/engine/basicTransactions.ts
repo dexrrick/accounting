@@ -1,3 +1,4 @@
+import { expenseCreditAccount } from './accountRoles';
 import type {
   AccountCategory,
   AccountingScenarioState,
@@ -377,7 +378,7 @@ function getAllAmounts(query: string) {
 }
 
 /** A single explicit SGD value only. Reject multiple, invalid and unsafe amounts. */
-function amountCents(query: string): bigint | undefined {
+export function amountCents(query: string): bigint | undefined {
   const amounts = getAllAmounts(query);
   if (amounts.length !== 1) return undefined;
   return amounts[0].cents;
@@ -1960,6 +1961,22 @@ function isBankTransfer(query: string): boolean {
   return true;
 }
 
+// Share the counter-entry decision between normal bookkeeping and the
+// general expense parser. A document receipt is not a payment.
+export function resolveExpenseCredit(query: string): Account | undefined {
+  const payment = resolveCashOrBankAccount(query, 'missing');
+  const card = /\bcredit card\b/i.test(query);
+  const unpaid = /\b(?:unpaid|outstanding|not (?:yet )?paid|on account|payable)\b/i.test(query);
+  const invoiced = /\b(?:invoice|bill)\b/i.test(query);
+  const onCredit = /\b(?:on\s+(?:\d+\s*[-–]?\s*days?\s+)?credit|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+terms?)\b/i.test(query);
+  const paid = hasAffirmativeCompletedSettlement(query) && /\b(?:paid|settled|transferred)\b/i.test(query);
+  if (payment.conflict || (card && payment.account) || (unpaid && (paid || card)) ||
+      PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return;
+  if (card) return expenseCreditAccount('Credit Card Payable');
+  if (unpaid || (!paid && (onCredit || (invoiced && !payment.account)))) return expenseCreditAccount('Trade Payables');
+  return payment.account;
+}
+
 function expenseAccounts(query: string): Pair {
   let debitAccount: Account;
   if (/\b(?:refundable|security|rental)\s+deposit\b/i.test(query)) {
@@ -1983,11 +2000,12 @@ function expenseAccounts(query: string): Pair {
   const isDeposit = /\b(?:refundable|security|rental)\s+deposit\b/i.test(query);
   const isAccrualSettlement = isAccruedExpenseSettlement(query);
 
-  const onCredit = /\b(?:on\s+(?:(?:\d+\s*[-–]?\s*days?\s+)?credit|account)|\d+\s*[-–]?\s*days?\s+(?:credit|payment\s+terms?)|credit\s+terms?)\b/i.test(query) &&
-    !/\b(?:paid|by\s+bank|in\s+cash|with\s+cash)\b/i.test(query);
-
-  if (onCredit && !isDeposit && !isAccrualSettlement) {
-    return { debit: debitAccount, credit: { name: 'Trade Payables', code: '2000', category: 'LIABILITY' } };
+  if (!isDeposit && !isAccrualSettlement && debitAccount.category === 'EXPENSE') {
+    const credit = resolveExpenseCredit(query);
+    return credit ? { debit: debitAccount, credit } : {
+      debit: debitAccount,
+      missing: [need('paymentMethod', 'Payment method', 'Was this unpaid, paid by cash, bank or credit card, or split across accounts?')]
+    };
   }
 
   const paymentResolution = resolveCashOrBankAccount(query, 'missing');
@@ -2230,12 +2248,13 @@ const templates: Template[] = [
     title: 'Accrued expense recognition',
     patterns: [
       /\b(?:accrue[ds]?|accrual|incurred\s+but\s+(?:not\s+yet\s+(?:paid|billed)|unpaid|unbilled)|unpaid\s+at\s+(?:month|quarter|year|period)[- ]end)\b/i,
-      /\b(?:rent|office\s+supplies|stationery|utilities|utility|electricity|water\s+bill|audit\s+fees?|professional\s+fees?|interest|operating\s+expenses?|expenses?)\b/i
+      /\b(?:rent|office\s+supplies|stationery|utilities|utility|electricity|water\s+bill|audit\s+fees?|professional\s+fees?|cleaning|interest|operating\s+expenses?|expenses?)\b/i
     ],
     accounts: q => {
       const kind = /\boffice supplies\b|\bstationery\b/i.test(q) ? 'Office Supplies Expense'
         : /\b(?:rent|rental)\b/i.test(q) ? 'Rent Expense'
         : /\b(?:utilities|utility|electricity|water bill)\b/i.test(q) ? 'Utilities Expense'
+        : /\bcleaning\b/i.test(q) ? 'Cleaning Expense'
         : /\baudit fees?\b/i.test(q) ? 'Audit Fees Expense'
         : /\bprofessional fees?\b/i.test(q) ? 'Professional Fees Expense'
         : /\binterest\b/i.test(q) ? 'Interest Expense'
@@ -3014,6 +3033,17 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
 
   const allAmounts = getAllAmounts(query);
   const pair = template.accounts(query);
+  // A reversing entry unwinds the original accrual without moving cash.
+  const reverseAccrual = template.id === 'ACCRUED_EXPENSE_RECOGNITION' &&
+    /\b(?:reverse|reversal|undo)\b/i.test(query);
+  if (reverseAccrual) {
+    // A future, negated or multi-step reversal needs interpretation. It
+    // must never fall through to posting the original accrual again.
+    const requested = /^\s*(?:please\s+)?(?:(?:how\s+(?:do|can|should)\s+(?:i|we)|how\s+to)\s+)?(?:(?:show|record|post|book|prepare)\s+(?:(?:the|a)\s+)?(?:journal\s+entry\s+(?:for|to)\s+)?(?:the\s+)?)?(?:reverse|reversal|undo)\b/i;
+    if (!requested.test(query) || allAmounts.length !== 1 || !pair.debit || !pair.credit ||
+        hasAffirmativeCompletedSettlement(query) || PARTIAL_OR_SPLIT_SETTLEMENT_REGEX.test(query)) return;
+    [pair.debit, pair.credit] = [pair.credit, pair.debit];
+  }
 
   // Check for specialized multi-amount patterns:
   // 1. Loan repayment with principal and interest
@@ -4026,10 +4056,15 @@ export function matchBasicTransaction(query: string): AccountingScenarioState | 
   const cents = periodAdjustment?.cents ?? currentTaxRes?.cents ?? deferredTaxRes?.cents ?? amountCents(query);
   const amount = cents ? Number(cents) / 100 : undefined;
 
-  let dynamicTitle = template.title;
-  let dynamicRationale = template.rationale;
+  let dynamicTitle = reverseAccrual ? 'Reversal of accrued expense' : template.title;
+  let dynamicRationale = reverseAccrual
+    ? 'Debit the accrued liability and credit the original expense to reverse the accrual. No payment is recorded.'
+    : template.rationale;
 
-  if (template.id === 'DEFERRED_TAX_MOVEMENT') {
+  if (template.id === 'EXPENSE_PAYMENT' && pair.credit?.category === 'LIABILITY') {
+    dynamicTitle = 'Operating expense on credit';
+    dynamicRationale = 'Recognise the expense and the amount owed. No cash payment is recorded.';
+  } else if (template.id === 'DEFERRED_TAX_MOVEMENT') {
     if (pair.debit?.category === 'OTHER_COMPREHENSIVE_INCOME' || pair.credit?.category === 'OTHER_COMPREHENSIVE_INCOME') {
       dynamicTitle = 'Deferred tax recognised in other comprehensive income';
       dynamicRationale = 'Under SFRS(I) 1-12 §61A(a), current and deferred tax relating to items recognised in other comprehensive income is recognised in other comprehensive income rather than profit or loss.';

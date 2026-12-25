@@ -9,10 +9,8 @@ import { parseAccountingQuery, isDeterministicFixture } from '../engine/scenario
 import {
   extractAllExplicitTransactionDates,
   extractExplicitTransactionDate,
-  extractStatedPaymentInstrument,
   isOutgoingRentPaymentTransaction,
   isPendingRentPayment,
-  isPhysicalCashAccount,
   matchBasicTransaction,
   withoutExcludedGst,
   RENT_PAYMENT_TREATMENT_FIELD,
@@ -3738,26 +3736,21 @@ export function renderStructuredOfflineResponse(
 
   // 7. GENERAL EXPENSES (Entertainment, Travel, Utilities, Salaries, etc.)
   if (parsed.scenarioType === 'GENERAL_EXPENSE') {
-    if (!parsed.isComplete || !parsed.amount || parsed.amount <= 0 || !parsed.expenseAccountName) {
+    const group = calculateDoubleEntries(parsed, standard).groups[0];
+    if (!group) {
+      const questions = parsed.missingFields.map(field => field.prompt).join('\n');
       return {
-        messageText: '### Clarification Required\n\nPlease provide the expense type and actual payment amount before I prepare a journal.',
+        messageText: '### Clarification Required\n\n' + (questions || 'Please confirm the expense amount and settlement account.'),
+        clarifications: parsed.missingFields,
         scenarioState: { ...parsed, directGroups: [], isComplete: false }
       };
     }
-    const amt = parsed.amount;
-    const exp = parsed.expenseAccountName;
-    const pay = parsed.paymentMethodAccountName || 'Cash at Bank';
-    const expInstrument = !isPhysicalCashAccount(pay) ? extractStatedPaymentInstrument(parsed.rawQuery || '') : undefined;
-    const payViaNote = expInstrument ? ` *(${expInstrument === 'cheque' ? 'by cheque' : `via ${expInstrument}`})*` : '';
-
-    const replyText = `### Under ${std1} (*Presentation of Financial Statements - Accrual Basis*)\n\n` +
-      `Here is the complete double entry for your **${exp}** of **${parsed.functionalCurrency} ${amt.toLocaleString()}**:\n\n` +
-      `* **Debit**: **${exp} (P&L - Operating Expense)** — **${parsed.functionalCurrency} ${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}**\n` +
-      `* **Credit**: **${pay} (Current Asset)** — **${parsed.functionalCurrency} ${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}**${payViaNote}\n\n` +
-      `#### Accounting Rationale:\n` +
-      `1. **Debit Reason**: Operating expenses increase on the debit side under ${std1} §28, reducing profit for the period.\n` +
-      `2. **Credit Reason**: Asset accounts (${pay}${expInstrument ? `, ${expInstrument === 'cheque' ? 'by cheque' : `via ${expInstrument}`}` : ''}) decrease on the credit side as funds flow out to settle the expense.\n` +
-      `3. **Balance Sheet & P&L Impact**: Total Assets decrease by ${parsed.functionalCurrency} ${amt.toLocaleString()}, and Net Profit decreases by ${parsed.functionalCurrency} ${amt.toLocaleString()}.`;
+    const entries = group.lines.map(line => {
+      const amount = (line.debit || line.credit).toLocaleString('en-SG', { minimumFractionDigits: 2 });
+      const kind = line.category === 'LIABILITY' ? 'Current Liability' : line.category === 'ASSET' ? 'Current Asset' : 'Operating Expense';
+      return `* **${line.debit ? 'Debit' : 'Credit'}**: **${line.accountName} (${kind})** — **${parsed.functionalCurrency} ${amount}**\n  ${line.lineExplanation}`;
+    });
+    const replyText = [`### ${group.title} · ${std1}`, ...entries, ...group.rationalePoints].join('\n\n');
 
     return {
       messageText: finalizeMessage(replyText, parsed),
