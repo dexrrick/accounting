@@ -757,7 +757,7 @@ export function assembleDeterministicResponse(
       const currency = deterministicScenario?.functionalCurrency || currentScenario?.functionalCurrency || 'SGD';
       const money = (amount: number) => currency + ' ' + amount.toLocaleString('en-SG', { minimumFractionDigits: 2 });
       messageText += `\n\n### Double Entry Journal: ${last.title} (${last.eventDate})\n\n`;
-      if (!last.isBalanced) messageText += '> **Uncertified Journal Proposal** — valuation pending. Do not post until the amounts are confirmed.\n\n';
+      if (!last.isBalanced) messageText += '> **Uncertified Journal Proposal** — Pending Valuation. Do not post until the amounts are confirmed.\n\n';
       for (const line of last.lines) {
         const side = line.debit > 0 ? 'Debit' : line.credit > 0 ? 'Credit' : 'Pending';
         const value = line.debit || line.credit;

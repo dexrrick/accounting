@@ -1,3 +1,5 @@
+import { mock } from 'node:test';
+import { defaultSourceFreshnessManager as freshness } from '../../src/standards/sourceFreshnessManager.ts';
 import assert from 'node:assert/strict';
 import { SINGAPORE_COVERAGE_REGISTRY, getCoverageTopicById } from '../../src/standards/coverageRegistry.ts';
 import { buildUnifiedSourceRegistry, UNIFIED_SOURCE_REGISTRY } from '../../src/standards/unifiedSourceModel.ts';
@@ -5,6 +7,13 @@ import { answerConsolidationKnowledgeQuery } from '../../src/services/consolidat
 import { processAccountingQuery, renderStructuredOfflineResponse } from '../../src/services/geminiService.ts';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
 import { isStatutoryInquiry } from '../../src/engine/scenarioParser.ts';
+
+// Exercise the stored September URL checks inside their review window.
+// A separate clock advance below verifies expiry without changing production dates.
+let reviewDate = '2026-10-01';
+const evaluate = freshness.evaluateSourceFreshness.bind(freshness);
+const clock = mock.method(freshness, 'evaluateSourceFreshness',
+  (record, date) => evaluate(record, date ?? reviewDate));
 
 const allowedUrls = new Set([
   'https://www.ifrs.org/issued-standards/list-of-standards/ifrs-10-consolidated-financial-statements/',
@@ -551,5 +560,12 @@ assert.notEqual(existingSfrsi9.scenarioState.scenarioType, 'SFRSI_CONSOLIDATION_
 buildUnifiedSourceRegistry('2026-09-25');
 assert.equal(UNIFIED_SOURCE_REGISTRY.SFRSI10_SOURCE_MAP.groundingEligible, false);
 assert.ok(allowedUrls.has(UNIFIED_SOURCE_REGISTRY.SFRSI10_SOURCE_MAP.officialSourceUrl));
+
+reviewDate = '2026-12-26';
+const expired = answerConsolidationKnowledgeQuery(controlQuestion, 'SFRS_I');
+assert.ok(expired, 'Expiry leaves reviewed local guidance available');
+assert.deepEqual(expired.sourceMapFallbackTrace.finalVerifiedUrls, []);
+assert.doesNotMatch(expired.messageText, /\]\(https:/);
+clock.mock.restore();
 
 console.log('PASS | Singapore consolidation source map and conservative local-answer path');
