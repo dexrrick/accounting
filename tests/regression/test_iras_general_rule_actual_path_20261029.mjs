@@ -1,3 +1,4 @@
+import './statutoryFixtureDate.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { processAccountingQuery } from '../../src/services/geminiService.ts';

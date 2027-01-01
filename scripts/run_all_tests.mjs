@@ -8,6 +8,22 @@ const projectRoot = path.resolve(__dirname, '..');
 const tsxCli = path.join(projectRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 const testSuites = [
+  { name: 'Advisory claim scope', file: 'test_advisory_claim_scope.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Book only contract', file: 'test_book_only_contract.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Borrowing evidence', file: 'test_borrowing_evidence.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Cash and accrual boundaries', file: 'test_cash_and_accrual_boundaries.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Economic events', file: 'test_economic_events.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Financial position context', file: 'test_financial_position_context.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Gst calculation recovery', file: 'test_gst_calculation_recovery.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Iras trading expenses', file: 'test_iras_trading_expenses.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Journal clarifications', file: 'test_journal_clarifications.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Mixed book guidance', file: 'test_mixed_book_guidance.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Mixed rule context', file: 'test_mixed_rule_context.mjs', layer: 'retrieval-evidence', tier: 'full' },
+  { name: 'Partial collection', file: 'test_partial_collection.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Payment draft corrections', file: 'test_payment_draft_corrections.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Posting safety', file: 'test_posting_safety.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Proposal replacement', file: 'test_proposal_replacement.mjs', layer: 'accounting-invariants', tier: 'full' },
+  { name: 'Regulatory rollover', file: 'test_regulatory_rollover.mjs', layer: 'regulatory-updates', tier: 'full' },
   { name: 'AI-first Advisory Foundation', file: 'test_ai_first_advisory_phase1.mjs', layer: 'provider-resilience', tier: 'smoke' },
   { name: 'Whole-Request Deadline and Gemini Proxy Cancellation', file: 'test_request_deadline.mjs', layer: 'provider-resilience', tier: 'smoke' },
   { name: 'Evidence-Grounded Synthesis Claim Review', file: 'test_evidence_grounded_synthesis.mjs', layer: 'retrieval-evidence', tier: 'smoke' },

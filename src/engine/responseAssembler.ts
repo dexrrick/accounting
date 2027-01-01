@@ -16,7 +16,7 @@ import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel'
 import { defaultCitationVerifier } from '../verification/citationVerifier';
 import { appendStatutorySourceFooter, getSafeOfficialUrl } from '../utils/statutoryLinkResolver';
 import { formatSingaporeDate } from '../utils/dateUtils';
-import { extractExplicitTransactionDate, monthlyPrepaymentExample } from './basicTransactions';
+import { extractExplicitTransactionDate, monthlyPrepaymentExample, resolveCashOrBankAccount } from './basicTransactions';
 import {
   extractAccountingContext,
   calculateAccountingDelta,
@@ -149,6 +149,7 @@ export function assembleDeterministicResponse(
   deterministicScenario: AccountingScenarioState | null,
   standard: AccountingStandard
 ): {
+  answerPath?: 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION';
   messageText: string;
   clarifications?: MissingFieldInfo[];
   scenarioState: AccountingScenarioState;
@@ -333,13 +334,23 @@ export function assembleDeterministicResponse(
 
   // The model can identify a material gap and still suggest both accounts.
   // For a fresh journal, ask for the facts before compiling a proposal.
-  const pendingJournal = queryMode === 'TRANSACTION' && !currentScenario &&
+  // A rent payment has its own lease-basis clarification and payment-rail
+  // validation. Generic missing facts must not bypass either of them.
+  const pendingJournal = groundedContext.semanticUnderstanding?.transactionType !== 'rent_payment' &&
+    queryMode === 'TRANSACTION' && !currentScenario &&
     !isHypotheticalQuery && !isRecognizedDeterministicFixture && !groundedContext.evidenceQuality &&
     !groundedContext.classification.taxAnalysisRequired && !groundedContext.classification.regulatoryAnalysisRequired &&
     (groundedContext.classification.journalEntryRequired || Boolean(groundedContext.singlePayment));
   const requestedFacts = pendingJournal ? [...new Set((compact.missingFacts || [])
     .map(f => f.trim()).filter(Boolean))] : [];
   if (requestedFacts.length) {
+    // A purported complete account pair cannot omit an explicit bank movement.
+    // Reject it without compiling any amounts while material facts are missing.
+    const accounts = compact.requiredAccounts ?? [];
+    const payment = resolveCashOrBankAccount(userInput, 'missing');
+    const missingBank = !payment.conflict && payment.account?.code === '1010' &&
+      accounts.some(a => a.debitCredit === 'DEBIT') && accounts.some(a => a.debitCredit === 'CREDIT') &&
+      !accounts.some(a => a.category === 'ASSET' && /\b(?:bank|current account)\b/i.test(a.accountName));
     const fields: MissingFieldInfo[] = requestedFacts.filter(fact =>
       fact.length <= 220 && !/[<>[\]{}\r\n]|https?:|www\.|\b(?:password|pin|secret|credentials?|token|api key|otp)\b/i.test(fact)
     ).slice(0, 5).map((fact, i) => ({
@@ -354,7 +365,9 @@ export function assembleDeterministicResponse(
       whyNeeded: 'The transaction cannot be established from the available facts.'
     });
     return {
-      messageText: '### Details needed before posting\n\n' + fields.map(f => '- ' + f.prompt).join('\n') +
+      ...(missingBank ? {answerPath: 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION' as const} : {}),
+      messageText: (missingBank ? 'The proposed accounts omit the stated bank movement. Please confirm the settlement details.\n\n' : '') +
+        '### Details needed before posting\n\n' + fields.map(f => '- ' + f.prompt).join('\n') +
         '\n\nNo journal entry has been created.',
       clarifications: fields,
       scenarioState: {

@@ -55,6 +55,7 @@ try {
 
   const allowed = await handleGeminiProxyRequest(makeRequest({ 'x-gemini-proxy-token': TOKEN }), makeEnv());
   assert.equal(allowed.status, 200);
+  assert.equal((await allowed.json()).candidates[0].content.parts[0].text, 'OK');
   assert.equal(forwardedKey, SECRET);
   assert.equal(upstreamCalls, 1);
   assert.equal(allowed.headers.get('cache-control'), 'no-store');

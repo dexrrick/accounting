@@ -672,7 +672,13 @@ export async function processAccountingQuery(
     }
     // A standalone mixed explanation can include a tax calculation without
     // authorising a draft posting. Keep actual and explicitly requested journals.
-    if (standalone && !plan.journal && !plan.classification.journalEntryRequired &&
+    const datedTransaction = state.queryIntent === 'TRANSACTION' && state.isComplete &&
+      outputPreference?.journal !== false && !outputPreference?.statutory &&
+      state.scenarioType === 'ASSET_PURCHASE_DISCOUNT' && extractExplicitTransactionDate(plan.query).date &&
+      !/\?|\b(?:explain|advise|clarify|describe|guidance|whether|treatment|no journal|do not post)\b/i.test(plan.query) &&
+      state.directGroups?.length && state.directGroups.every(g => g.authorityStatus === 'CONDITIONAL') &&
+      validateJournalGroups(state.directGroups).isValid;
+    if (standalone && !datedTransaction && !plan.journal && !plan.classification.journalEntryRequired &&
         plan.classification.intent === 'STATUTORY_ADVISORY' &&
         plan.classification.accountingAnalysisRequired && plan.classification.taxAnalysisRequired &&
         (response.answerPath === 'AI_GROUNDED_SYNTHESIS' ||
@@ -892,7 +898,9 @@ async function processAccountingQueryWithinDeadline(
     // Only request separate book guidance for an explicitly unresolved
     // accounting issue. This text never enters the verified claim set.
     const supplementMissingBooks = async (answer: GeminiResponse): Promise<GeminiResponse> => {
-      if (synthesis?.verification.claims.some(c => c.kind === 'ACCOUNTING' && c.outcome === 'ADMITTED')) return answer;
+      // Keep a verified synthesis intact. A second, ungrounded generation
+      // should not reinterpret its evidence gaps or consume another call.
+      if (synthesis?.verification.claims.some(c => c.outcome === 'ADMITTED')) return answer;
       const streams = authorityWorkstreams?.query === userInput ? authorityWorkstreams.workstreams : [];
       const bookIssues = streams.filter(s => s.authority === 'ACCOUNTING_STANDARDS' || s.authority === 'IFRS_FOUNDATION')
         .flatMap(s => s.issues).filter(i => i.domain === 'ACCOUNTING' && i.evidenceStatus === 'INSUFFICIENT');

@@ -344,7 +344,8 @@ try {
   assertNoJournalGroups(recovered.result);
 
   const fallback = await runCase({ failUnderstanding: true, failSynthesis: true });
-  assert.deepEqual(fallback.stages, ['question_understanding', 'question_understanding', 'grounded_synthesis']);
+  // A transient 503 gets one bounded retry at each generation stage.
+  assert.deepEqual(fallback.stages, ['question_understanding', 'question_understanding', 'grounded_synthesis', 'grounded_synthesis']);
   assert.equal(fallback.result.answerPath, 'AI_GROUNDED_SYNTHESIS_FALLBACK');
   assert.equal(fallback.result.advisoryFailureStatus, 'OTHER');
   const message = fallback.result.messageText;

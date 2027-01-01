@@ -76,6 +76,8 @@ export function extractEventSequence(text: string): AccountingEventSequence | un
 
 const line = (id: string, accountName: string, category: JournalLine['category'], debit: number, credit: number, explanation: string): JournalLine => ({ id, accountCode: 'SEQ', accountName, category, debit, credit, lineExplanation: explanation });
 const group = (event: NormalizedAccountingEvent, title: string, lines: JournalLine[], summary: string, standard: AccountingStandard): JournalEntryGroup => {
+  // Optional tax and discount components can be absent from an event.
+  lines = lines.filter(item => item.debit !== 0 || item.credit !== 0);
   const totalDebit = lines.reduce((sum, item) => sum + item.debit, 0);
   const totalCredit = lines.reduce((sum, item) => sum + item.credit, 0);
   return { id: `journal-${event.id}`, accountingEventId: event.id, relatedEventIds: event.relatesTo, eventDate: event.date || formatSingaporeDate(new Date()), title, summary, lines, totalDebit, totalCredit, isBalanced: Math.abs(totalDebit - totalCredit) < 0.005, citations: [getCitation('SFRS_I_1_2_INVENTORIES', standard)], rationalePoints: ['Generated from normalized event facts; linked balances were deterministically reconciled.'], authorityStatus: 'DETERMINISTIC' };

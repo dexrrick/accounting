@@ -1,3 +1,4 @@
+import './statutoryFixtureDate.mjs';
 import assert from 'node:assert/strict';
 import { parseAccountingQuery } from '../../src/engine/scenarioParser.ts';
 import { calculateDoubleEntries } from '../../src/engine/accountingEngine.ts';

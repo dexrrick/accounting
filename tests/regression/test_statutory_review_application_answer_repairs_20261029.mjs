@@ -1,3 +1,4 @@
+import './statutoryFixtureDate.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { classifyQuestion } from '../../src/classification/questionClassifier.ts';
