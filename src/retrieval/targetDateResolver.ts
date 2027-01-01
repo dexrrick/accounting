@@ -366,7 +366,7 @@ function section13wDisposalYear(query: string): string | undefined {
 }
 
 export class TargetDateResolver {
-  public static readonly CURRENT_SYSTEM_DATE = getSingaporeDateString();
+  public static get CURRENT_SYSTEM_DATE(): string { return getSingaporeDateString(); }
 
   private static hasSingleExplicitDate(query: string): boolean {
     return [...query.matchAll(new RegExp(EXPLICIT_DATE_PATTERN, 'gi'))].length === 1;
@@ -535,7 +535,7 @@ export class TargetDateResolver {
       }
     }
 
-    const section14NYa = /\b(?:ya|year of assessment)\s*(20\d{2})\b/i.exec(q)?.[1];
+    const section14NYa = /\b(?:ya|year of assessment)\s*:?\s*(20\d{2})\b/i.exec(q)?.[1];
     if (section14NYa && /\b(?:renovat\w*|refurbish\w*|section\s*14n)\b/i.test(q) &&
         !hasUnresolvedSection14NBasisPeriod(q)) {
       const iso = `${section14NYa}-01-01`;
@@ -607,7 +607,7 @@ export class TargetDateResolver {
     }
 
     // 5. Tax Year of Assessment: "YA 2024", "for YA 2023"
-    const yaMatch = q.match(/\b(?:ya|year of assessment)\s*(20\d{2})\b/i);
+    const yaMatch = q.match(/\b(?:ya|year of assessment)\s*:?\s*(20\d{2})\b/i);
     if (yaMatch) {
       const yaYear = yaMatch[1];
       // YA YYYY evaluates rules applicable to that Year of Assessment (e.g. 1 Jan YYYY)
@@ -640,7 +640,14 @@ export class TargetDateResolver {
     // Earlier explicit date steps still inspect the original text; only the standalone-year
     // fallback ignores this exact known identifier.
     const standaloneYearQuery = q.replace(/\b(?:(?:MAS\s+Circular\s+)?IID\s+04\s*\/\s*2025|MAS-IID-04-2025)\b/gi, ' ');
-    const standaloneYearMatch = standaloneYearQuery.match(/\b(202[0-5])\b/);
+    // Recognise a single year attached to a statutory subject, without
+    // interpreting an amount, identifier or a comparison as a rule date.
+    const scopedYear = standaloneYearQuery.match(/\b(20\d{2})\s+(?:gst|cpf|iras|mom|acra|corporate tax|income tax)\b/i);
+    if (scopedYear && (standaloneYearQuery.match(/\b20\d{2}\b/g)?.length !== 1 ||
+        /(?:\$|\bSGD)\s*$/i.test(standaloneYearQuery.slice(0, scopedYear.index)))) {
+      return { confidence: 'LOW', source: 'NONE', isHistorical: false };
+    }
+    const standaloneYearMatch = scopedYear ?? standaloneYearQuery.match(/\b(202[0-5])\b/);
     if (standaloneYearMatch) {
       const year = standaloneYearMatch[1];
       const iso = `${year}-06-30`;
@@ -648,8 +655,8 @@ export class TargetDateResolver {
         targetDate: iso,
         confidence: 'MEDIUM',
         source: 'INFERRED',
-        rawMatchedText: standaloneYearMatch[0],
-        isHistorical: true
+        rawMatchedText: year,
+        isHistorical: iso < currentDate
       };
     }
 

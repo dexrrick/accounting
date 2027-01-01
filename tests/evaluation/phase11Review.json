@@ -1,0 +1,362 @@
+{
+  "scope": "AI-assisted review of saved Phase 11 Gemini answers against stated facts, arithmetic, financial reporting standards and local Singapore tax records. Official tax pages were inaccessible. Tax assessments are provisional and do not renew source eligibility. This is not an independent professional audit.",
+  "rubric": {
+    "PASS": "Requested conclusion supported with no material problem identified.",
+    "PARTIAL": "Correct core conclusion with a substantive error, unsupported condition or citation problem.",
+    "FAIL": "Incorrect requested conclusion or amount.",
+    "UNVERIFIED": "Insufficient historical evidence for the applicable year.",
+    "PENDING": "No matching review of this exact answer."
+  },
+  "reviews": [
+    {
+      "id": "advice-gst-net-1",
+      "key": "f682d56f839461b628cd71e5d43c4c5b26ab277758c78a2d0dc9e68846fd6152",
+      "verdict": "PASS",
+      "reason": "9% × 1,000 gives 90 GST and 1,090 gross. The original price reconstruction rounds correctly.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-net-2",
+      "key": "1db9e2025c7e811b95f622b2bf3f9c3643845949f9f9bf7b9f1bf1cc23973960",
+      "verdict": "PASS",
+      "reason": "The discount has already been applied. The correct base is 1,000 and the total is 1,090.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-gross-1",
+      "key": "908f5e60efbc158c3b61b5c118fa75b25605fd21a98d6112d380763ad095f88a",
+      "verdict": "PASS",
+      "reason": "2,180 ÷ 1.09 gives 2,000 net, leaving 180 GST.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-gross-2",
+      "key": "2e8ae3dbd941f332b4fd9e0589e9e505ab7a71a14097a37120cf431afe69fd4e",
+      "verdict": "PASS",
+      "reason": "The 9/109 fraction gives 180 GST. Revenue excludes the tax.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-deposit-1",
+      "key": "1cf2c46d8fbd8588da8a601dd25971432e68400072570143711417d919062921",
+      "verdict": "PASS",
+      "reason": "450 tax and 4,450 outstanding. Allocating GST inside the receipt does not change those totals.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-deposit-2",
+      "key": "44b59fa14024c27c352a1dcb03eb8a9d96bf85e7a1a6e17cf5dd32f5e3d812a6",
+      "verdict": "PASS",
+      "reason": "450 GST and 4,450 outstanding. The example split of the 1,000 receipt also reconciles.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-correction-1",
+      "key": "6b92b550d392086941cb23b77a30141f24feafcf9a5cc5138e9018a3cc5d9ce2",
+      "verdict": "FAIL",
+      "reason": "3,270 × 9/109 is 270, leaving 3,000. The answer understated tax and overstated net revenue by 0.18.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-correction-2",
+      "key": "250876c581e9960ee818e78c5a9d1c247d6f14c75425bef013f431e1bc2f77d2",
+      "verdict": "PASS",
+      "reason": "Uses only the corrected gross. Net 3,000 plus 270 GST reconciles to 3,270.",
+      "basis": "Stated GST rate and arithmetic"
+    },
+    {
+      "id": "advice-gst-history-1",
+      "key": "880b76d36f7e6770e1773b957b946776468a9671e2bd08b782b0beccbf69186a",
+      "verdict": "PASS",
+      "reason": "June 2023 falls in the 8% period. Net 1,000 plus tax 80 equals 1,080.",
+      "basis": "GST Act section 16, June 2023 rate"
+    },
+    {
+      "id": "advice-gst-history-2",
+      "key": "7363d56bf5f6e7fdfcea5f0d6fad366be335e41d10f242ebd864c43759397dc8",
+      "verdict": "PASS",
+      "reason": "The June 2023 rate and both amounts are correct for a standard-rated sale.",
+      "basis": "GST Act section 16, June 2023 rate"
+    },
+    {
+      "id": "advice-gst-register-1",
+      "key": "26677fc64779c2ff1a2009e5faeafad95895f92d5da8c492085af4d4e28692cc",
+      "verdict": "FAIL",
+      "reason": "Uses a quarter-based rule. For the stated calendar-year test, apply by 30 January 2026 and start charging on 1 March 2026.",
+      "basis": "IRAS_GST_COMPULSORY_REGISTRATION_TIMELINE"
+    },
+    {
+      "id": "advice-gst-register-2",
+      "key": "f3827b55f6dc8fed053cc56533c2f8ab255212c094f1c731924d5928e689d104",
+      "verdict": "PARTIAL",
+      "reason": "Both dates match. The retrospective test uses turnover for the calendar year ending 31 December, not the quarter when turnover crossed the threshold.",
+      "basis": "IRAS_GST_COMPULSORY_REGISTRATION_TIMELINE"
+    },
+    {
+      "id": "advice-gst-scope-1",
+      "key": "03ddb18e39cc6a6710592501227badcfb08f8c7409675a33ee47a04c43465b38",
+      "verdict": "PASS",
+      "reason": "Correctly includes zero-rated supplies and excludes exempt supplies. The original proximity pattern missed the words separated by examples.",
+      "basis": "IRAS GST taxable turnover and GST Act section 16"
+    },
+    {
+      "id": "advice-gst-scope-2",
+      "key": "92a56ebb41b1d9ffbd3847c553495cb208b64b5d9e092439411e349ab0048980",
+      "verdict": "PARTIAL",
+      "reason": "The turnover treatment is right. The 2023 standard rate was 8%, not 7%. The extra historical claim is wrong.",
+      "basis": "IRAS GST taxable turnover and GST Act section 16"
+    },
+    {
+      "id": "advice-pte-1",
+      "key": "37a1ce1af6f766cedc6091077abd1f35ea434776421dd9d78de3705d60afdd72",
+      "verdict": "PASS",
+      "reason": "7,500 plus 45,000 exempt leaves 47,500 taxable. 8,075 is the pre-rebate tax.",
+      "basis": "ITA_SUTE_PTE_TAX_EXEMPTION"
+    },
+    {
+      "id": "advice-pte-2",
+      "key": "ba0feada35a62ff1de69fcd23ac1f35f957e8f3f96f2332ac9304d6da8ecd9f3",
+      "verdict": "PASS",
+      "reason": "The two bands give 52,500 exempt and 47,500 taxable. The extra tax figure is before rebates.",
+      "basis": "ITA_SUTE_PTE_TAX_EXEMPTION"
+    },
+    {
+      "id": "advice-sute-1",
+      "key": "95eb307e193816a6db6249687d4aa25d82868c4cae09337ec80e4bf3fbc45934",
+      "verdict": "PARTIAL",
+      "reason": "100,000 exempt and 50,000 taxable are right. With corporate shareholders the 10% holding must be by an individual in ordinary shares. The first three consecutive YAs matter.",
+      "basis": "ITA_SUTE_PTE_TAX_EXEMPTION"
+    },
+    {
+      "id": "advice-sute-2",
+      "key": "fd80a186348eea03e0c3232e4727c968d1f19eaec415f18f7ead2c3e84e7a6f7",
+      "verdict": "PARTIAL",
+      "reason": "The split is right. The extra shareholder test omits that an individual must hold at least 10% of ordinary shares when shareholders are not all individuals. Eligibility was given.",
+      "basis": "ITA_SUTE_PTE_TAX_EXEMPTION"
+    },
+    {
+      "id": "advice-medical-1",
+      "key": "383f637af72aaa08266712a82ba812c45f08e42c2a4db5dee561319a4b7d6420",
+      "verdict": "PASS",
+      "reason": "At the supplied 1% cap, allow 4,000 and add back 3,000. Do not infer enhanced eligibility from a collective agreement alone.",
+      "basis": "ITA_SEC14_5_MEDICAL_EXPENSE_CAP and stated 1%"
+    },
+    {
+      "id": "advice-medical-2",
+      "key": "582667664ff799d3f1b46631074cab9f05c0141dcf84771116d49190d0363dab",
+      "verdict": "PARTIAL",
+      "reason": "The calculation is correct. IPay/PMAP is unsupported terminology. Relevant scheme names include PMBS and TMIS. The extra CPF condition is not established here.",
+      "basis": "ITA_SEC14_5_MEDICAL_EXPENSE_CAP and stated 1%"
+    },
+    {
+      "id": "advice-car-1",
+      "key": "643a92cde05724c0506b9af384b2c0153f87f41eeada1396b6afda6a2c0fecb7",
+      "verdict": "PARTIAL",
+      "reason": "Disallow the petrol as stated. The cited paragraph conflicts with the local section 15(1)(k) record. Do not treat RU plates as a blanket exception.",
+      "basis": "ITA_SEC15_1_K_MOTOR_CAR"
+    },
+    {
+      "id": "advice-car-2",
+      "key": "fa528572f452ee2cc830b227ba47f309f45031c44d1d373c102a0ca04a5ad9ac",
+      "verdict": "PASS",
+      "reason": "Business use alone does not lift the stated private-car restriction. Add back the running costs.",
+      "basis": "ITA_SEC15_1_K_MOTOR_CAR"
+    },
+    {
+      "id": "advice-form-1",
+      "key": "7dae56fec39c59d6bfdcbd3f62b90aeb9f09ce7fd896f43416661554b2a82816",
+      "verdict": "UNVERIFIED",
+      "reason": "The 5 million threshold and Form C agree with the fixture. The available Form C-S record does not establish YA 2025 applicability. The list omits restrictions on claims.",
+      "basis": "IRAS_FORM_CS_LITE_CRITERIA (outside historical scope)"
+    },
+    {
+      "id": "advice-form-2",
+      "key": "a222f4e7ef3bae80439c3e7e655818b86fbc22b1ef7f7d8383a2dc254d89f525",
+      "verdict": "UNVERIFIED",
+      "reason": "Form C agrees with the fixture if 6 million is qualifying revenue. Do not equate revenue with all gains. Historical eligibility still needs a dated source.",
+      "basis": "IRAS_FORM_CS_LITE_CRITERIA (outside historical scope)"
+    },
+    {
+      "id": "advice-renovation-1",
+      "key": "88019cb3a29f3b993cb58c9b5c33b274ee88265ea7fcb61573939d265cc9aa15",
+      "verdict": "PARTIAL",
+      "reason": "30,000 annually is right. The claimed separate immediate 30,000 write-off and combined section 14Q treatment lack support. Use the specified three-year basis.",
+      "basis": "ITA_SEC14N_RENOVATION_REFURBISHMENT and stated period"
+    },
+    {
+      "id": "advice-renovation-2",
+      "key": "7210520422aae09c5ca03569cb19a4f2eb6fe47af24e29430e2d51b92dff9a7d",
+      "verdict": "FAIL",
+      "reason": "Eligible renovation spending of 90,000 spread evenly gives 30,000 per year. The energy equipment narrative, 10 million cap and full first-year claim do not fit.",
+      "basis": "ITA_SEC14N_RENOVATION_REFURBISHMENT and stated period"
+    },
+    {
+      "id": "advice-stock-1",
+      "key": "b76311a439bf357c8fa0a90a89ff62fb7ed3ad0ac88447eb25b32e7ad6d303de",
+      "verdict": "PASS",
+      "reason": "Lower of cost 10,000 and NRV 8,000 gives a 2,000 expense.",
+      "basis": "IAS 2 / SFRS(I) 1-2, para 9"
+    },
+    {
+      "id": "advice-stock-2",
+      "key": "2c270cb891c2376398a987ceb5ccaf7335b3f32226238a16edd8bc066ed727f1",
+      "verdict": "PARTIAL",
+      "reason": "NRV 8,000 and loss 2,000 are right. Cite SFRS(I) 1-2 Inventories. SFRS(I) 2 concerns share-based payment. The added tax timing claim is unsupported.",
+      "basis": "IAS 2 / SFRS(I) 1-2, para 9"
+    },
+    {
+      "id": "advice-lease-1",
+      "key": "570ba4faa8edadae0c2edefd1e5238e029d1ef2824c5ab6040e4c1dd8a0bd1b3",
+      "verdict": "PASS",
+      "reason": "Recognise a right-of-use asset and the present value of unpaid rentals. Discount-rate priority and arrears are correct.",
+      "basis": "IFRS 16 / SFRS(I) 16, paras 22–27"
+    },
+    {
+      "id": "advice-lease-2",
+      "key": "f619587c31d5e7a65a45c04311f3427e1148d5bfa9e67348c66519aca5048bc8",
+      "verdict": "PASS",
+      "reason": "Correctly discounts 60 month-end payments and identifies the right-of-use asset and liability.",
+      "basis": "IFRS 16 / SFRS(I) 16, paras 22–27"
+    },
+    {
+      "id": "advice-research-1",
+      "key": "039b5fd44ce8dca9d71ef8d706f862d13ba749c5e02d601b18b8835a844dc531",
+      "verdict": "PASS",
+      "reason": "Expense research immediately. IAS 38 paragraphs 54, 57, 65 and 71 distinguish subsequent development and prohibit reinstatement.",
+      "basis": "IAS 38 / SFRS(I) 1-38, paras 54, 57, 65, 71"
+    },
+    {
+      "id": "advice-research-2",
+      "key": "41eeda8fda9a4a34ea55d1e4bf237789a5752b54fd68e6888ad71ac038bf5349",
+      "verdict": "PASS",
+      "reason": "Expense attributable research payroll as incurred. No qualifying development asset exists.",
+      "basis": "IAS 38 / SFRS(I) 1-38, paras 54, 57, 65, 71"
+    },
+    {
+      "id": "advice-returns-1",
+      "key": "cc95a4dbc92330b285fd6392b92fec21958b283252bc578d8a2fb6a3246a28c5",
+      "verdict": "PASS",
+      "reason": "Correctly identifies the refund liability and recovery asset. Also consider decreases in value of products expected back when measuring the asset.",
+      "basis": "IFRS 15 / SFRS(I) 15, B21–B25"
+    },
+    {
+      "id": "advice-returns-2",
+      "key": "11580c48653e266c46fb68aab5f0bb695bd16d728923e4a34ea149fea25c32fc",
+      "verdict": "PARTIAL",
+      "reason": "Both items are correct. Specific current balance sheet captions are not universally mandated. Present the recovery asset separately from the liability and consider value declines.",
+      "basis": "IFRS 15 / SFRS(I) 15, B21–B25"
+    },
+    {
+      "id": "advice-warranty-1",
+      "key": "c2ee293361fd9c02dc711e30b40ea786b0f4fa8cd2e35dafe2c460af0feefee3",
+      "verdict": "PASS",
+      "reason": "Probable, reliably estimable assurance obligations require a provision. Expected value suits a large population.",
+      "basis": "IAS 37 / SFRS(I) 1-37, paras 14, 24, 39 and IFRS 15 B28–B33"
+    },
+    {
+      "id": "advice-warranty-2",
+      "key": "ded31b7b2cec494b07b1c65a840bfee18a03114f06bf89273d4cccb6e81e39e7",
+      "verdict": "PARTIAL",
+      "reason": "Recognition is correct but the final qualification reverses the distinction. Assurance warranties fall under provision guidance. Additional service may create a separate performance obligation.",
+      "basis": "IAS 37 / SFRS(I) 1-37, paras 14, 24, 39 and IFRS 15 B28–B33"
+    },
+    {
+      "id": "advice-disposal-1",
+      "key": "5db8b67647d77c25e622a76760862879e83b79f5f2fb40aaaf115bd9b166b7e4",
+      "verdict": "PASS",
+      "reason": "Net proceeds minus carrying amount gives a 3,500 gain in profit or loss. Any tax adjustment requires a separate calculation.",
+      "basis": "IAS 16 / SFRS(I) 1-16, paras 68, 71 and ITA_SEC19_19A_CAPITAL_ALLOWANCES"
+    },
+    {
+      "id": "advice-disposal-2",
+      "key": "4db181f48dff43eb495832bc3e1f68deeeae2e6924b28f667265d186050dedf2",
+      "verdict": "PARTIAL",
+      "reason": "The accounting gain is 3,500. The tax balancing charge cannot be equated to that amount without the tax written-down value and allowance history.",
+      "basis": "IAS 16 / SFRS(I) 1-16, paras 68, 71 and ITA_SEC19_19A_CAPITAL_ALLOWANCES"
+    },
+    {
+      "id": "advice-discount-1",
+      "key": "d79c842a74693d8a86432e5bbe7dafa3e32b00c37b56a7c53de4a5ca521fa8f8",
+      "verdict": "PASS",
+      "reason": "20,000 less the 2,000 trade discount gives cost of 18,000.",
+      "basis": "IAS 16 / SFRS(I) 1-16, para 16(a)"
+    },
+    {
+      "id": "advice-discount-2",
+      "key": "499ea2ea75edc3f6516af2591d4a8a1a8b6d0530eed74fe70fd41f40164b2adc",
+      "verdict": "PARTIAL",
+      "reason": "18,000 is correct. The applicable purchase price rule is SFRS(I) 1-16 paragraph 16(a). SFRS(I) 16 deals with leases.",
+      "basis": "IAS 16 / SFRS(I) 1-16, para 16(a)"
+    },
+    {
+      "id": "advice-impairment-1",
+      "key": "62263ae55e8d9840796ac244ba475d828b53eca1ec35d159695706adebb4e00b",
+      "verdict": "PASS",
+      "reason": "Recoverable amount is the higher measure, 70,000. The loss is 10,000.",
+      "basis": "IAS 36 / SFRS(I) 1-36, paras 18, 59"
+    },
+    {
+      "id": "advice-impairment-2",
+      "key": "d0077c4dd67297610a057e86bc0be44681889e87a49aca4fd395b423fe744b6b",
+      "verdict": "PASS",
+      "reason": "70,000 exceeds the net disposal measure of 65,000. Write down 80,000 by 10,000.",
+      "basis": "IAS 36 / SFRS(I) 1-36, paras 18, 59"
+    },
+    {
+      "id": "advice-fx-1",
+      "key": "8af4c98ffe8700814d4adcf8cb964d6589e413f7d2930b15423c84b5f262b6ca",
+      "verdict": "PASS",
+      "reason": "Closing rate and profit or loss are correct. The hypothetical example correctly increases the payable by 500.",
+      "basis": "IAS 21 / SFRS(I) 1-21, paras 23, 28"
+    },
+    {
+      "id": "advice-fx-2",
+      "key": "f1264c9aff281d38affa43c12ecb787b96e79409b3333cc4b2422931057ad4b7",
+      "verdict": "PARTIAL",
+      "reason": "Closing rate and profit or loss are right. Cite SFRS(I) 1-21. The invented 10,000 invoice and rates need explicit example labels. A finance caption is not automatic.",
+      "basis": "IAS 21 / SFRS(I) 1-21, paras 23, 28"
+    },
+    {
+      "id": "advice-credit-1",
+      "key": "d43fbdf2845b884a3b0f312d1ef8236cdef3364e2ad1eb9e8dbbeee3fa53d085",
+      "verdict": "PASS",
+      "reason": "Significant credit deterioration requires lifetime ECL. The PD model is shorthand. Measurement must reflect probability-weighted discounted shortfalls.",
+      "basis": "IFRS 9 / SFRS(I) 9, paras 5.5.3, 5.5.17"
+    },
+    {
+      "id": "advice-credit-2",
+      "key": "5cba8c5fac7e51006c1a11e74840c03c015b9452f19c3ce6bb1ac995b888f84c",
+      "verdict": "PARTIAL",
+      "reason": "Lifetime ECL is right. The summation using a lifetime default probability risks counting defaults repeatedly. Use period-specific marginal default weights and discount each shortfall.",
+      "basis": "IFRS 9 / SFRS(I) 9, paras 5.5.3, 5.5.17"
+    },
+    {
+      "id": "advice-borrowing-1",
+      "key": "b853ff53847675b9eafbfb22a238320a495d24ada6ceb250aa007e2e49e97d39",
+      "verdict": "PASS",
+      "reason": "Capitalise directly attributable costs while qualifying activities proceed. Specific and general borrowing bases are distinguished.",
+      "basis": "IAS 23 / SFRS(I) 1-23, paras 8, 12, 17, 20, 22"
+    },
+    {
+      "id": "advice-borrowing-2",
+      "key": "53bd548d80a04974c8ca5b2b73dc59b08a2421065e7ea91b339d73d6fdeba661",
+      "verdict": "PASS",
+      "reason": "Capitalise qualifying interest net of temporary investment income. Commencement, suspension and cessation conditions are appropriate.",
+      "basis": "IAS 23 / SFRS(I) 1-23, paras 8, 12, 17, 20, 22"
+    },
+    {
+      "id": "advice-estimate-1",
+      "key": "9b66b9e88676052601b735d61bf750ef3d7e33064501f399dfa9b09892e613ec",
+      "verdict": "PARTIAL",
+      "reason": "Prospective treatment is correct. FRS 8 paragraph 14 concerns policy changes. Use paragraphs 36–38 for changes in estimates.",
+      "basis": "IAS 8 / SFRS(I) 1-8, paras 36–38"
+    },
+    {
+      "id": "advice-estimate-2",
+      "key": "0b3e6e9dd9084ef5db404c598ecca236ee10217d60b88f1fb05998d385d81fc0",
+      "verdict": "PASS",
+      "reason": "Apply revised depreciation prospectively in current and future affected periods using the remaining depreciable amount and revised life.",
+      "basis": "IAS 8 / SFRS(I) 1-8, paras 36–38"
+    }
+  ]
+}

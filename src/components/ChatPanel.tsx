@@ -251,7 +251,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                               key={idx}
                               type="button"
                               onClick={() => onSelectSuggestion(field.fieldKey, sug.value)}
-                              disabled={isLoading || isAwaitingRelation || (field.fieldKey === 'paymentCounterAccount' && msg !== messages.at(-1))}
+                              disabled={isLoading || isAwaitingRelation || (['paymentCounterAccount', 'paymentMethod'].includes(field.fieldKey) && msg !== messages.at(-1))}
                               className="px-2.5 py-1 bg-workspace-raised hover:bg-slate-200 dark:bg-workspace-raised dark:hover:bg-workspace-hover text-slate-800 dark:text-workspace-secondary border border-workspace-border dark:border-workspace-border rounded-lg text-[11px] font-medium transition-colors flex items-center gap-1 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <span>{sug.label}</span>

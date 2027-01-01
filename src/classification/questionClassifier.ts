@@ -238,7 +238,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     q.includes('capital allowance') ||
     /\bsute\b/i.test(q) ||
     q.includes('partial tax exempt') ||
-    q.includes('form c') ||
+    /\bform\s+c\b/i.test(q) ||
     /\beis\b/i.test(q) ||
     q.includes('enterprise innovation') ||
     q.includes('add-back') ||
@@ -270,7 +270,9 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:control|significant influence|relevant operating decisions|policy decisions)\b/i.test(q);
 
   // A director may simply be the counterparty to a payment or a ledger balance.
-  const directorBookkeeping = /\b(?:counterparty|paid|paying|payment|reimburs\w*|prepaid|payable|receivable|due (?:to|from)|owes?|current account|liability|credited?|debited?)\b/i.test(q) &&
+  const directorFunding = /\b(?:director (?:lent|loaned)|(?:borrowed|loan) from (?:a |the |our )?director)\b/i.test(q) &&
+    /\b(?:journal|entries|bookkeeping)\b/i.test(q);
+  const directorBookkeeping = (directorFunding || /\b(?:counterparty|paid|paying|payment|reimburs\w*|prepaid|payable|receivable|due (?:to|from)|owes?|current account|liability|credited?|debited?)\b/i.test(q)) &&
     !/\b(?:law|legal\w*|dut(?:y|ies)|disclos\w*|must|required?|prohibit\w*|appoint\w*|resign\w*|approval|conflict|statutory|section|regulation\w*)\b/i.test(q);
 
   const hasCorporate =
@@ -477,6 +479,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
 
   const isConceptualOrAdvisoryQuery = (value: string) =>
     /^(what is|what are|explain|define|definition|describe|overview|difference between|how does|summarise|summarize|can i|can we|do we qualify|does it qualify|is it allowed|is it deductible|is it claimable|must we|must i|guidance on|requirements for|criteria for)\b/i.test(value.trim()) ||
+    /[.?!]\s*(?:must|should) (?:we|i) (?:book|recognise|recognize) (?:a |the )?provision\b/i.test(value) ||
     value.includes('do we qualify') ||
     value.includes('is it deductible') ||
     value.includes('is it claimable') ||
@@ -564,7 +567,9 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:as\s+a\s+general\s+rule|general\s+(?:rules?|criteria|conditions|test|restriction|eligibility)|generally\s+(?:claimable|allowed|eligible|qualif\w*))\b/i.test(query);
 
   // Capitalisation missing facts (only for scenario/transactional evaluation, not pure conceptual definitions)
-  if (!isPureConceptualQuery && (q.includes('capitalis') || q.includes('capitaliz') || q.includes('development cost') || q.includes('r&d'))) {
+  const tangiblePurchase = /\b(?:machin(?:e|ery)|equipment|vehicles?|furniture|plant|ppe)\b/i.test(q) &&
+    !/\b(?:research|development|software|intangible|r&d)\b/i.test(q);
+  if (!isPureConceptualQuery && !tangiblePurchase && (q.includes('capitalis') || q.includes('capitaliz') || q.includes('development cost') || q.includes('r&d'))) {
     if (!q.includes('research') && !q.includes('development')) {
       missingFacts.push('Separation between research phase (expensed) and development phase');
     }
@@ -756,7 +761,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   }
 
   // Lease missing facts (only for active lease scenarios, not conceptual questions like "What is a lease under SFRS(I) 16?")
-  if (!isPureConceptualQuery && (q.includes('rental agreement') || q.includes('lease agreement') || q.includes('renting') || q.includes('paying') || (q.includes('lease') && (/\d+/.test(q) || q.includes('term') || asksForEntries)))) {
+  if (!isPureConceptualQuery && (q.includes('rental agreement') || q.includes('lease agreement') || /\brenting\b/i.test(q) || (/\bleases?\b/i.test(q) && (/\d+/.test(q) || q.includes('term') || asksForEntries)))) {
     if (!q.includes('discount rate') && !q.includes('borrowing rate') && !q.includes('interest rate') && !q.includes('%')) {
       missingFacts.push('Incremental borrowing rate (IBR) or rate implicit in lease under SFRS(I) 16 §26');
     }

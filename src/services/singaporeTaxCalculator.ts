@@ -1,5 +1,7 @@
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
-import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
+import { SourceFreshnessManager } from '../standards/sourceFreshnessManager';
+import { getSingaporeDateString } from '../utils/dateUtils';
+import { admittedSection16Rate, getSourceRatePercent, computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { hasUnresolvedSection14NBasisPeriod } from '../retrieval/statutoryDateScope';
 import { stripReferenceIdsAndNegatedAmounts } from '../verification/journalIntegrity';
 
@@ -110,6 +112,46 @@ function hasNegationInSameClause(query: string, matchIndex: number): boolean {
 function isNegatedImmediatelyBefore(query: string, matchIndex: number, windowSize = 50): boolean {
   const before = query.slice(Math.max(0, matchIndex - windowSize), matchIndex);
   return /\b(?:not|never|no|without|doesn't|don't|does\s+not|did\s+not|will\s+not|is\s+not|are\s+not|neither|nor)\b[^.!?;]{0,45}$/i.test(before);
+}
+
+// The reviewed Form C-S record starts in 2026. Do not project it backwards
+// when callers omit the date or supply the current date for an earlier YA.
+export function formCriteriaCoverPeriod(query: string, targetDate?: string): boolean {
+  if (targetDate && targetDate < '2026-01-01') return false;
+  return ![...query.matchAll(/\b(?:YA|year\s+of\s+assessment)\s*:?\s*((?:19|20)\d{2})\b/gi)]
+    .some(match => Number(match[1]) < 2026);
+}
+
+// IRAS's dated announcement establishes a necessary revenue test, not
+// enough information to grant eligibility or apply current relief exclusions.
+function evaluateHistoricalFormRevenue(
+  query: string, records: AuthoritativeSourceRecord[] | undefined, targetDate?: string
+): SingaporeTaxPracticalResult | undefined {
+  const id = 'IRAS_FORM_CS_REVENUE_YA2025';
+  // FY 2024 is consistent with YA 2025. Other dated periods require
+  // separate attribution, even when the question also mentions YA 2025.
+  const otherDates = query.replace(/\b(?:FY|financial\s+year)\s*2024\b/gi, '')
+    .replace(/\b(?:YA|year\s+of\s+assessment)\s*:?\s*2025\b/gi, '');
+  if (!records?.some(r => r.id === id && r.sourceStatus === 'HISTORICAL' && r.provenance === 'LOCAL_STATIC') ||
+      (targetDate && !targetDate.startsWith('2025-')) ||
+      !/\bform\s+c-s\b/i.test(query) || !/\b(?:YA|year\s+of\s+assessment)\s*:?\s*2025\b/i.test(query) ||
+      /\b(?:19|20)\d{2}\b/.test(otherDates) || /\b(?:US|HK|NZ|AU|CA)\$|[-−]\s*(?:SGD|S?\$)/i.test(query) ||
+      /\b(?:dormant|profit|loss|estimate[ds]?|forecast|below|under|less|not|maximum|monthly|quarterly)\b/i.test(query) ||
+      hasForeignCurrency(query)) return;
+  const {mentions, text} = getSanitizedSgdMentions(query);
+  if (mentions.length !== 1) return;
+  const [amount] = mentions;
+  if (amount.cents <= 500_000_000n ||
+      (!/\b(?:revenue|turnover)\s*(?:is|was|of|:)?\s*$/i.test(text.slice(0, amount.index)) &&
+       !/^\s*(?:in\s+)?(?:annual\s+)?(?:revenue|turnover)\b/i.test(text.slice(amount.end)))) return;
+  const directAnswer = 'For YA 2025, file Form C. Revenue of ' + formatSgdFromCents(amount.cents) +
+    ' exceeds the SGD 5 million Form C-S ceiling and also rules out Form C-S (Lite).';
+  return {
+    id: 'PRACTICAL_FORM_CS_INELIGIBLE', sourceRecordId: id, certainty: 'DETERMINISTIC',
+    directAnswer, summaryText: directAnswer, calculationBreakdown: [],
+    conditionsAndAssumptions: ['Assumes the amount is the annual revenue for the financial year ending in 2024.'],
+    derivedNumericValues: [centsToNumber(amount.cents), 5_000_000]
+  };
 }
 
 function evaluateFormCsEligibility(query: string): SingaporeTaxPracticalResult | undefined {
@@ -253,10 +295,15 @@ function evaluateGstRegistrationTimeline(query: string): SingaporeTaxPracticalRe
   }
 
   const { mentions, text } = getSanitizedSgdMentions(query);
+  // Do not attach an unrelated amount or a negated crossing to a year.
+  if (mentions.length > 1 || hasForeignCurrency(query) ||
+      /\b(?:did not|never|didn.t|not yet|does not|below|under|at most|no more than)\s+(?:exceed\w*|cross\w*|reach\w*|SGD|S?\$|the threshold)/i.test(query) ||
+      new Set(query.match(/\b20\d{2}\b/g)).size > 1) return;
   const oneMillionCents = 100_000_000n;
   const hasExplicitExceedingAmount = mentions.some(m => m.cents > oneMillionCents);
   const hasSubThresholdOnly = mentions.length > 0 && mentions.every(m => m.cents < oneMillionCents);
-  if (hasSubThresholdOnly) return undefined;
+  if (hasSubThresholdOnly || (hasExplicitExceedingAmount &&
+      !/\b(?:taxable\s+(?:turnover|sales|supplies)|turnover|registration threshold)\b/i.test(text))) return undefined;
 
   const hasThresholdExceedancePhrase =
     /\b(?:exceed(?:ed|s|ing)?|cross(?:ed|es|ing)?|over|above|more\s+than)\b[^.!?;]{0,35}\b(?:1\s*million|1m|1,000,000|threshold)\b/i.test(text) ||
@@ -270,15 +317,16 @@ function evaluateGstRegistrationTimeline(query: string): SingaporeTaxPracticalRe
   if (!yearMatch) return undefined;
 
   const year = Number(yearMatch[1]);
-  if (!Number.isInteger(year) || year < 2000 || year > 2099) return undefined;
+  if (!Number.isInteger(year) || year < 2019 || year > 2099) return undefined;
   const nextYear = year + 1;
   const applicationDeadline = `30 January ${nextYear}`;
   const effectiveDate = `1 March ${nextYear}`;
 
   const directAnswer = `Under the retrospective compulsory GST registration basis for calendar year ${year}, the business must apply to IRAS for GST registration within 30 days after 31 December ${year} — i.e., by ${applicationDeadline} — and its effective date of GST registration is ${effectiveDate}, from which date it must charge and account for GST on standard-rated supplies.`;
+  const retrospectiveOnly = /\b(?:retrospective(?:\s+gst)?(?:\s+registration)?\s+only|no earlier forecast trigger)\b/i.test(query) && !hasPositiveProspectiveCue;
   const conditions = [
-    `Prospective-basis caveat: If at any earlier point during ${year} there were reasonable grounds (such as signed contracts or confirmed agreements) to expect taxable turnover in the next 12 months to exceed SGD 1,000,000, compulsory registration was triggered earlier under the prospective basis — requiring application within 30 days of that forecast date, effective on the 31st day from the forecast date.`,
-    'Taxable turnover comprises standard-rated and zero-rated supplies (excluding exempt supplies, out-of-scope supplies, and capital asset disposals).'
+    `Prospective-basis caveat: If at any earlier point during ${year} there were reasonable grounds (such as signed contracts or confirmed agreements) to expect taxable turnover in the next 12 months to exceed SGD 1,000,000, compulsory registration was triggered earlier under the prospective basis — requiring application within 30 days of that forecast date, with registration effective on the 31st day after forecasts before 1 July 2025 and 2 months after forecasts on or after 1 July 2025.`,
+    'Taxable turnover includes standard-rated and zero-rated supplies but excludes exempt supplies (including otherwise exempt financial services that are zero-rated as international services), out-of-scope supplies and sales of capital assets.'
   ];
 
   return {
@@ -289,10 +337,10 @@ function evaluateGstRegistrationTimeline(query: string): SingaporeTaxPracticalRe
     calculationBreakdown: [
       `Calendar year end: 31 December ${year} (taxable turnover > SGD 1,000,000.00).`,
       `Application deadline (within 30 days): ${applicationDeadline}.`,
-      `Effective date of GST registration (1st day of the month after the month following calendar year-end): ${effectiveDate}.`
+      `Effective date of GST registration: ${effectiveDate}.`
     ],
-    conditionsAndAssumptions: conditions,
-    summaryText: `${directAnswer} ${conditions[0]}`,
+    conditionsAndAssumptions: retrospectiveOnly ? conditions.slice(1) : conditions,
+    summaryText: retrospectiveOnly ? directAnswer : `${directAnswer} ${conditions[0]}`,
     derivedNumericValues: [1_000_000, year, nextYear]
   };
 }
@@ -430,11 +478,25 @@ function evaluateStandardRatedOutputGst(
     return undefined;
   }
   const assumption = `Assumes a local standard-rated supply made by a GST-registered business at ${rate}% GST.`;
-  const boundRecordId = rate === 8n
+  let boundRecordId = rate === 8n
     ? 'GST_RATE_8_PERCENT_2023'
     : rate === 7n
       ? 'GST_RATE_7_PERCENT'
       : 'IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE';
+
+  // Section 16 establishes the rate only. Use it for an explicit,
+  // standalone rate calculation, never to decide registration or taxability.
+  if (eligibleRecords && statedRate === 9 && rate === 9n &&
+      !eligibleRecords.some(record => record.id === boundRecordId)) {
+    const nonMonetary = mentions.reduceRight((s, m) => s.slice(0, m.index) + ' ' + s.slice(m.end), text);
+    if (!/\b(?:local|singapore|standard[- ]rated)\b/i.test(query) ||
+        /\b(?:register|registration|unregistered|whether|eligible|eligibility|exemption|transitional|reverse charge|refund|foreign|overseas|should|must|can|not|non[- ]registered|exempt|imports?|exports?|filing|deadline|penalty|credit note|input|cross[- ]border|liability)\b/i.test(query) ||
+        /\b(?:19|20)\d{2}\b/.test(nonMonetary) && !effectiveDate) return;
+    const record = admittedSection16Rate(eligibleRecords, effectiveDate ?? getSingaporeDateString());
+    if (!record || record.id !== 'GST_RATE_9_PERCENT' || Number(getSourceRatePercent(record)) !== statedRate ||
+        new SourceFreshnessManager().evaluateSourceFreshness(record) !== 'ACTIVE_CURRENT') return;
+    boundRecordId = record.id;
+  }
 
   const rateNum = Number(rate);
   if (isInclusive) {
@@ -554,6 +616,13 @@ function evaluateSection14NRenovation(query: string, targetDate?: string): Singa
   if (mentions.length !== 1) return undefined;
 
   const amountCents = mentions[0].cents;
+  // IRAS Section 14N guide, para 5.3. A transaction date alone is not a YA.
+  const years = new Set([...query.matchAll(/\b(?:ya|year of assessment)\s*:?\s*(20\d{2})\b/gi)].map(m => Number(m[1])));
+  if (years.size > 1) return undefined;
+  const [ya] = years;
+  if (ya && ya < 2025) return undefined;
+  const start = ya && 2025 + 3 * Math.floor((ya - 2025) / 3);
+  const period = start ? 'YA ' + start + ' to YA ' + (start + 2) : 'confirm the YA from the basis period';
   const capCents = 30_000_000n;
   const qualifyingCents = amountCents <= capCents ? amountCents : capCents;
   const excessCents = amountCents > capCents ? amountCents - capCents : 0n;
@@ -562,7 +631,7 @@ function evaluateSection14NRenovation(query: string, targetDate?: string): Singa
   const capMessage = excessCents > 0n
     ? ` Since ${formatSgdFromCents(amountCents)} exceeds the SGD 300,000.00 cap for the fixed 3-year period (assuming no prior R&R claims in that period), ${formatSgdFromCents(qualifyingCents)} qualifies and the excess ${formatSgdFromCents(excessCents)} is non-deductible.`
     : '';
-  const directAnswer = `Under Section 14N of the Income Tax Act 1947 (for qualifying non-structural renovation and refurbishment works such as flooring, fixed partitions, and lighting), the company may claim either the standard straight-line deduction of ${formatSgdFromCents(annualThreeYearCents)} per Year of Assessment over 3 consecutive YAs, or elect an irrevocable 1-year write-off of ${formatSgdFromCents(qualifyingCents)} in 1 YA (available from YA 2025 onwards), subject to the SGD 300,000.00 cap per fixed 3-year period (YA 2025 to YA 2027, etc.).${capMessage} Any accounting depreciation on capitalised renovation costs is disallowed and replaced by this Section 14N deduction.`;
+  const directAnswer = `Under Section 14N of the Income Tax Act 1947 (for qualifying non-structural renovation and refurbishment works such as flooring, fixed partitions, and lighting), the company may claim either the standard straight-line deduction of ${formatSgdFromCents(annualThreeYearCents)} per Year of Assessment over 3 consecutive YAs, or elect an irrevocable 1-year write-off of ${formatSgdFromCents(qualifyingCents)} in 1 YA (available from YA 2025 onwards), subject to the SGD 300,000.00 cap per fixed 3-year period (${period}).${capMessage} Any accounting depreciation on capitalised renovation costs is disallowed and replaced by this Section 14N deduction.`;
 
   return {
     id: 'PRACTICAL_SECTION_14N_RR',
@@ -576,7 +645,7 @@ function evaluateSection14NRenovation(query: string, targetDate?: string): Singa
     ],
     conditionsAndAssumptions: [
       'Works must be qualifying non-structural R&R costs (not structural alterations or fine art) for a continuing trade or business.',
-      'Remaining balance of the SGD 300,000.00 fixed 3-year cap (YA 2025–2027) must accommodate the claim, and costs must not be claimed concurrently under Section 14(1)(c) repairs or Sections 19/19A capital allowances.'
+      `Remaining balance of the SGD 300,000.00 fixed 3-year cap (${period}) must accommodate the claim, and costs must not be claimed concurrently under Section 14(1)(c) repairs or Sections 19/19A capital allowances.`
     ],
     summaryText: directAnswer,
     derivedNumericValues: [
@@ -589,12 +658,36 @@ function evaluateSection14NRenovation(query: string, targetDate?: string): Singa
   };
 }
 
-function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult | undefined {
-  if (!/\bmedical\b/i.test(query)) return undefined;
-  if (!/\b(?:remuneration|payroll|salaries|salary)\b/i.test(query)) return undefined;
-  if (!/(?:\b(?:tax|deduct\w*|corporate|company|add[\s-]*back|cap|section\s*14\(5\)|allowed\s+and\s+disallowed|disallowed|deduction)\b|\b[12]%)/i.test(query)) return undefined;
-  if (/\b(?:input\s+tax|input\s+gst|gst\s+claim|claim\s+gst)\b/i.test(query)) return undefined;
+// Keep user-supplied assumptions out of verified tax results.
+export function illustrativeAllocation(query: string): string | undefined {
+  if (needsSeparateMedicalReview(query)) return;
+  if (hasForeignCurrency(query) || /\b(?:or|not|incorrect|instead|except|gst|excluding|wrong|does|whether|verify|confirm|refund|minus|less|portable|pmbs|tmis)\b|[-−]\s*(?:SGD|S?\$)/i.test(query)) return;
+  const { mentions, text } = getSanitizedSgdMentions(query);
+  if (mentions.length !== (query.match(/\bSGD\b|\$/gi) || []).length) return;
+  const label = 'Illustration using your assumptions only. Tax eligibility and the applicable rules remain unverified. ';
+  const fmt = formatSgdFromCents;
+  if (mentions.length === 2 && /\bmedical\b/i.test(text) && /\bqualifying\b/i.test(text) &&
+      !/\brenovation\b/i.test(text) && text.split('%').length === 2) {
+    const rate = /(?<![\d.,-])\b([1-9]\d?)\s*%\s+cap\b/i.exec(text);
+    const inputs = medicalInputs(query);
+    if (!rate || !inputs) return;
+    const cap = roundHalfUpDiv(inputs.remunerationCents * BigInt(rate[1]),100n);
+    const within = inputs.medicalCents < cap ? inputs.medicalCents : cap;
+    return label + rate[1]+'% of '+fmt(inputs.remunerationCents)+' is '+fmt(cap)+'. Of '+fmt(inputs.medicalCents)+
+      ' in medical costs, '+fmt(within)+' falls within that assumed cap and '+fmt(inputs.medicalCents-within)+' exceeds it.';
+  }
+  if (mentions.length !== 1 || !/\b(?:renovation|refurbishment|section\s*14n)\b/i.test(text) ||
+      !/\b(?:eligible|qualifying)\b/i.test(text) || !/\bwithin (?:the )?(?:limit|cap)\b/i.test(text) ||
+      /%|\b(?:medical|months?|accelerated|ineligible|non.qualifying|structural)\b/i.test(text)) return;
+  const periods = [...text.matchAll(/(?<![\d.,-])\b(\d{1,2}|one|two|three|four|five)[ -]years?\b/gi)];
+  if (periods.length !== 1 || !/\b(?:write.off|each year|straight.line|evenly)\b/i.test(text)) return;
+  const count = periods[0][1].toLowerCase();
+  const years = Number(count) || ['','one','two','three','four','five'].indexOf(count);
+  if (years <= 0 || mentions[0].cents % BigInt(years)) return;
+  return label+'Spreading '+fmt(mentions[0].cents)+' evenly over '+years+' years gives '+fmt(mentions[0].cents/BigInt(years))+' per year.';
+}
 
+function medicalInputs(query: string) {
   const { mentions, text } = getSanitizedSgdMentions(query);
   if (mentions.length < 2) return undefined;
 
@@ -622,6 +715,25 @@ function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult |
 
   if (medicalCents === undefined || remunerationCents === undefined) return undefined;
 
+  return { medicalCents, remunerationCents };
+}
+
+// These require contribution or premium details beyond the two aggregate inputs.
+function needsSeparateMedicalReview(query: string): boolean {
+  return /\b(?:medi[\s-]?save|amcs|riders?|co[\s-]?payments?)\b/i.test(query);
+}
+
+function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult | undefined {
+  if (needsSeparateMedicalReview(query)) return;
+  if (!/\bmedical\b/i.test(query)) return undefined;
+  if (!/\b(?:remuneration|payroll|salaries|salary)\b/i.test(query)) return undefined;
+  if (!/(?:\b(?:tax|deduct\w*|corporate|company|add[\s-]*back|cap|section\s*14\(5\)|allowed\s+and\s+disallowed|disallowed|deduction)\b|\b[12]%)/i.test(query)) return undefined;
+  if (/\b(?:input\s+tax|input\s+gst|gst\s+claim|claim\s+gst)\b/i.test(query)) return undefined;
+
+  const inputs = medicalInputs(query);
+  if (!inputs) return;
+  const { medicalCents, remunerationCents } = inputs;
+
   const portablePattern = /\b(?:portable\s+medical\s+benefits?\s+scheme|pmbs|transferable\s+medical\s+insurance\s+scheme|tmis|portable\s+(?:inpatient\s+)?(?:medical\s+)?shield(?:\s+plans?)?)\b/gi;
   const portableMatches = [...query.matchAll(portablePattern)];
   const hasPortableScheme = portableMatches.length > 0 && !portableMatches.some(
@@ -633,7 +745,7 @@ function evaluateMedicalExpenseCap(query: string): SingaporeTaxPracticalResult |
   const deductibleCents = medicalCents <= capCents ? medicalCents : capCents;
   const disallowedCents = medicalCents > capCents ? medicalCents - capCents : 0n;
 
-  const directAnswer = `Under Section 14(5) of the Income Tax Act 1947, the applicable deduction cap is ${Number(capPercent)}% of total qualifying employee remuneration (${Number(capPercent)}% × ${formatSgdFromCents(remunerationCents)} = ${formatSgdFromCents(capCents)})${hasPortableScheme ? ' because a qualifying portable medical benefits scheme applies' : ' because no qualifying portable medical benefits scheme (PMBS/TMIS/portable shield plan) is implemented'}. Out of ${formatSgdFromCents(medicalCents)} in medical expenses incurred, ${formatSgdFromCents(deductibleCents)} is tax-deductible and ${formatSgdFromCents(disallowedCents)} is non-deductible and must be added back in the corporate tax computation.`;
+  const directAnswer = `Under Section 14(5) of the Income Tax Act 1947, the applicable deduction cap is ${Number(capPercent)}% of total qualifying employee remuneration (${Number(capPercent)}% × ${formatSgdFromCents(remunerationCents)} = ${formatSgdFromCents(capCents)})${hasPortableScheme ? ' because a qualifying portable medical benefits scheme applies' : ' assuming the ordinary cap applies without additional qualifying benefits'}. Out of ${formatSgdFromCents(medicalCents)} in medical expenses incurred, ${formatSgdFromCents(deductibleCents)} is tax-deductible and ${formatSgdFromCents(disallowedCents)} is non-deductible and must be added back in the corporate tax computation.`;
 
   return {
     id: 'PRACTICAL_SECTION_14_5_MEDICAL_CAP',
@@ -706,6 +818,9 @@ function evaluateSuteOrPte(query: string, targetDate?: string): SingaporeTaxPrac
   }
 
   const { mentions, text } = getSanitizedSgdMentions(query);
+  if (isSute && (isPte || mentions.length !== 1 || hasForeignCurrency(query) ||
+      /\b(?:ineligible|not eligible|do not qualify|does not qualify|not qualifying|fourth YA|4th YA)\b/i.test(query) ||
+      !/\b(?:chargeable income|taxable profit|normal income)\b/i.test(text))) return;
   let ciCents: bigint | undefined;
   for (const mention of mentions) {
     const around = text.slice(Math.max(0, mention.index - 55), Math.min(text.length, mention.end + 45));
@@ -749,7 +864,7 @@ function evaluateSuteOrPte(query: string, targetDate?: string): SingaporeTaxPrac
         `Net taxable income: ${formatSgdFromCents(netTaxable)}; tax at 17%: ${formatSgdFromCents(taxAt17)}.`
       ],
       conditionsAndAssumptions: [
-        'SUTE applies for the first 3 consecutive YAs to a qualifying newly incorporated Singapore-incorporated tax-resident company (excluding investment holding and property development companies for sale/investment) with at most 20 individual shareholders or at least one individual holding at least 10% of issued ordinary shares.'
+        'SUTE applies for the first 3 consecutive YAs to a qualifying newly incorporated Singapore-incorporated tax-resident company (excluding investment holding and property development companies for sale/investment) with direct beneficial ownership throughout the basis period by no more than 20 shareholders, all individuals or including at least one individual holding at least 10% of issued ordinary shares.'
       ],
       summaryText: directAnswer,
       derivedNumericValues: [
@@ -878,7 +993,8 @@ export function evaluateSingaporeTaxPractical(
     }
   };
 
-  maybePush(evaluateFormCsEligibility(normalized));
+  if (formCriteriaCoverPeriod(normalized, targetDate)) maybePush(evaluateFormCsEligibility(normalized));
+  else maybePush(evaluateHistoricalFormRevenue(normalized, eligibleRecords, targetDate));
   maybePush(evaluateGstRegistrationTimeline(normalized));
   maybePush(evaluateStandardRatedOutputGst(normalized, eligibleRecords, targetDate));
   maybePush(evaluateSection14NRenovation(normalized, targetDate));

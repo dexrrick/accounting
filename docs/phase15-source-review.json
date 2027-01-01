@@ -1,0 +1,58 @@
+{
+  "reviewedUTC": "2026-12-28",
+  "method": "Reviewed public source texts from the December 27 retrieval and current supplementary pages. Digests identify the response bodies. The original September 26 reviews bound the unchanged input-tax and Section 15 summaries. This boundary is not a statutory commencement date.",
+  "sources": {
+    "1": {
+      "url": "https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P15-#pr15-",
+      "sha256": "2cfaf85c0caf01851a58088a8d6199ff1547478c9623a55ef4a93e237188b8a3"
+    },
+    "8": {
+      "url": "https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/basic-guide-to-corporate-income-tax-for-companies",
+      "sha256": "52dee22fc300259de0ad62fd07b4cc2b355dd87d2764ab802998280a767dbd3e"
+    },
+    "9": {
+      "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax",
+      "sha256": "8fac43c49e87cf64e95a257f4a0f6b5c9da863f65634115a63d79470ad19855e"
+    },
+    "11": {
+      "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/charging-gst-(output-tax)/when-to-charge-goods-and-services-tax-(gst)",
+      "sha256": "e69e2037c2aa3d4274239ef90bd0ea5d2fdc4add1e39717c6d004657c1f85330"
+    },
+    "17": {
+      "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses",
+      "sha256": "f4e0b22e449caeff48fdbe1758bc74723c2e605c35d7d854e4d0d8819485758f"
+    },
+    "18": {
+      "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/charging-gst-(output-tax)/common-scenarios---do-i-charge-gst/absorbing-gst",
+      "sha256": "8ddab1d2db34012c008fc94b7f0d68fc6b4bb3c8b5620bced69a0f892da66f82"
+    }
+  },
+  "records": {
+    "ITA_SEC15_PROHIBITED_DEDUCTIONS": [
+      [
+        1
+      ],
+      "Section 15(1), including the private expense restriction and Section 14(1)(g) exception."
+    ],
+    "IRAS_BASIS_PERIOD_FIRST_ACCOUNTS": [
+      [
+        8
+      ],
+      "First accounts longer than 12 months, two YAs, attribution by transaction dates and time apportionment when necessary."
+    ],
+    "GST_REG26_BLOCKED_INPUT_TAX": [
+      [
+        9,
+        17
+      ],
+      "Blocked staff, family and motor expenses. Replaced the obsolete vehicle URL (HTTP 404) with the page linked by IRAS. Connected-person recoveries are restricted to the recovered portion and cannot be ancillary."
+    ],
+    "IRAS_GST_STANDARD_RATED_OUTPUT_GUIDE": [
+      [
+        11,
+        18
+      ],
+      "Local standard-rated sales at 9%. The GST-inclusive worked example applies 9/109 and subtracts the resulting tax from the total."
+    ]
+  }
+}

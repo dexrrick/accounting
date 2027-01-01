@@ -20,7 +20,7 @@ import {
 } from '../verification/claimEvidenceVerifier';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { evaluateIrasApplications } from './irasApplicationEvaluator';
-import { evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
+import { illustrativeAllocation, evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { createIrasEvidencePresentation } from '../utils/irasEvidencePresentation';
 import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
@@ -1179,6 +1179,11 @@ export function renderIrasEvidenceResponse(
         ((quality.status !== 'LOCAL_SUFFICIENT' && quality.status !== 'RETRIEVED_SUFFICIENT') ||
           Boolean(effectivePresentationQuality.uncoveredConcepts?.length))))) {
     lines.push('The available verified evidence does not cover the full tax question. I cannot establish the tax treatment from it.');
+    if (!calculation && !practicalEvaluations.length && !context.classification.multiAuthority &&
+        !applicationConclusions.length && quality.status === 'INSUFFICIENT') {
+      const illustration = illustrativeAllocation(query);
+      if (illustration) lines.push(illustration);
+    }
   }
   if (generalRuleGapMessage) lines.push(generalRuleGapMessage);
   for (const conclusion of applicationConclusions) {

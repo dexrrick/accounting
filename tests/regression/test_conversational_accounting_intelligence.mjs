@@ -508,6 +508,49 @@ await test('1g. Clean reset directive triggers NEW relation and startsNewAccount
 // 2. Provider Resilience & API Call-Count Controls (Mocked fetch ONLY)
 // ============================================================================
 
+await test('Groq honours Retry-After once, shares long cooldowns and cancels pending waits', async () => {
+  const {fetchGroq} = await import('../../src/services/groqQuota.ts');
+  const request = (budget, signal = new AbortController().signal) =>
+    fetchGroq('https://api.groq.com/openai/v1/chat/completions', {signal}, budget, true);
+  const limit = seconds => new Response(null, {status:429, headers:{'Retry-After':seconds}});
+  const starts = [];
+  await withMockedFetch(async () => {
+    starts.push(performance.now());
+    return starts.length === 1 ? limit('0.025') : Response.json({ok:true});
+  }, async () => {
+    assert.equal((await request(5000)).status,200);
+    assert.equal(starts.length,2);
+    assert.ok(starts[1]-starts[0] >= 24);
+  });
+  let calls = 0;
+  await withMockedFetch(async () => { calls++; return limit('30'); }, async () => {
+    assert.equal((await request(4000)).status,429);
+    assert.equal((await request(4000)).status,429);
+    const controller = new AbortController();
+    const waiting = request(45000,controller.signal);
+    controller.abort();
+    await assert.rejects(waiting,{name:'AbortError'});
+    assert.equal(calls,1);
+  });
+  for (const status of [200,429]) {
+    let count=0;
+    await withMockedFetch(async () => {
+      count++;
+      return new Response(null,{status,headers:{'x-ratelimit-remaining-tokens':'0',
+        'x-ratelimit-reset-tokens':'1m2.5s','retry-after':'0.01'}});
+    },async()=>{
+      assert.equal((await request(3000)).status,status);
+      assert.equal((await request(3000)).status,429);
+      assert.equal(count,1);
+    });
+  }
+  let repeated = 0;
+  await withMockedFetch(async () => { repeated++; return limit('0.01'); }, async () => {
+    assert.equal((await request(5000)).status,429);
+    assert.equal(repeated,2);
+  });
+});
+
 await test('2a. Groq 429 fast-stop makes exactly 1 HTTP call and throws redacted error', async () => {
   let groqCalls = 0;
   const prebuiltContext = {

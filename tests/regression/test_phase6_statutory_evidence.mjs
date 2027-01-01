@@ -18,7 +18,7 @@ const { SourceCache } = await import('../../src/retrieval/sourceCache.ts');
 const { supportGeneralIrasRuleConcept } = await import('../../src/retrieval/irasRuleConceptSupport.ts');
 
 const urlsForAuthority = authority => REVIEWED_STATUTORY_GUIDANCE
-  .filter(record => record.authority === authority).map(record => record.officialSourceUrl);
+  .filter(record => record.authority === authority && (authority !== 'IRAS' || record.id.startsWith('IRAS_REVIEWED_WHT_'))).map(record => record.officialSourceUrl);
 const expectedRules = {
   IRAS: [/15\s*th of the second month/i, /date of payment/i, /non-resident compan(?:y|ies)/i],
   CPF: [/last day of the calendar month/i, /14th of the following month/i, /1\.5% per month/i, /day after the due date/i],

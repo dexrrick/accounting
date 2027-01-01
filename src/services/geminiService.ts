@@ -1,5 +1,8 @@
+import { addMixedRuleContext, supplementOutputGst, serviceRevenueNote, accountingReference, supplementAdvisoryFallback } from './advisoryReferences';
+import { buildLocalJournalDraft } from '../engine/localJournalDraft';
+import { measureAsset } from '../engine/assetMeasurement';
 import { bankStatementSide, inferExpectedCashSide, paymentAction } from '../engine/paymentDirection';
-import { buildPaymentDraft, paymentFacts, paymentAccounts } from '../engine/paymentDraft';
+import { buildPaymentDraft, paymentFacts, paymentAccounts, repairFundingChoices } from '../engine/paymentDraft';
 import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingEventSequence, AccountingStandard, AdvisoryFailureStatus, AccountingScenarioState, ChatImageAttachment, ExtractedEvidence, ExtractedImageEvidence, ExtractedJournalLine, MissingFieldInfo, ChatMessage, JournalEntryGroup } from '../types/accounting';
 import type { AccountingEvent } from '../types/conversationState';
@@ -13,13 +16,15 @@ import {
   extractExplicitTransactionDate,
   isOutgoingRentPaymentTransaction,
   isPendingRentPayment,
+  unresolvedPostingFacts,
   matchBasicTransaction,
   withoutExcludedGst,
   RENT_PAYMENT_TREATMENT_FIELD,
   resolveBasicOwnerDrawingsFollowUp,
+  resolveCashOrBankAccount,
   resolveConfirmedRentExpense
 } from '../engine/basicTransactions';
-import { journalEventProvenance, journalEventSource } from '../engine/journalPlan';
+import { describeJournalPlan, journalEventProvenance, journalEventSource } from '../engine/journalPlan';
 import { calculateDoubleEntries, formatFinancialStatementImpact } from '../engine/accountingEngine';
 import {
   buildGuardrailValidationMessage,
@@ -57,6 +62,7 @@ import {
   startsNewAccountingScenario
 } from './conversationBoundary';
 import {
+  reviseProposedAmount,
   getDisplayableUncommittedJournalGroups,
   updateCommittedJournalScenario,
   hasSameTransactionPriorMonetaryEvidence,
@@ -72,7 +78,7 @@ import { answerSfrsi9KnowledgeQuery } from './sfrsi9AnswerService';
 import { answerConsolidationKnowledgeQuery } from './consolidationKnowledgeService';
 import { renderIrasEvidenceResponse, usesIrasEvidencePolicy } from './irasEvidencePolicy';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
-import { planAccountingRequest } from './accountingRequestPlan';
+import { planAccountingRequest, hasTaxCue } from './accountingRequestPlan';
 import { classifyQuestion, type QuestionClassificationResult } from '../classification/questionClassifier';
 import {
   getSemanticQueryClauses,
@@ -97,7 +103,7 @@ import { removeNegatedJournalDirectives } from '../utils/journalRequestIntent';
 import { createRequestCompletenessContext, isCurrentRequestCompletenessContext, type RequestCompletenessContext } from './requestCompleteness';
 import { buildAdvisoryConversation, classifyAdvisoryFailure, generateAiFirstAdvisory, hasConfiguredProvider, isAiFirstAdvisoryEligible,
   isHighRiskStatutoryClaim } from './aiFirstAdvisory';
-import { hasCompleteGroundedSynthesisResponseEvidence, tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
+import { admittedTaxCalculation, hasCompleteGroundedSynthesisResponseEvidence, tryGenerateGroundedSynthesis, type GroundedSynthesisVerification } from './evidenceGroundedSynthesis';
 import { generateOptionAPracticalGuidance, isEligibleForOptionAGeneralGuidance } from './practicalAdvisorySynthesis';
 import type { VerifiedStandardGstCalculation } from '../engine/verifiedGstCalculation';
 import type { IrasApplicationConclusion } from './irasApplicationEvaluator';
@@ -577,7 +583,7 @@ export async function processAccountingQuery(
               : undefined;
           if (!candidateScenario && !hasForeignCurrencyMention(userInput)) {
             try {
-              candidateScenario = await parseAccountingQuery(userInput, scopedPrior);
+              candidateScenario = await parseAccountingQuery(userInput, scopedPrior, undefined, undefined, standard);
             } catch {
               candidateScenario = undefined;
             }
@@ -640,6 +646,67 @@ export async function processAccountingQuery(
       }
       throw error;
     });
+    // Only recover a source-bound draft when the live path produced no ledger.
+    // A clarification or validation rejection always takes precedence.
+    const state = response.scenarioState;
+    const standalone = !currentScenario && !journalRecallProposal && !outputPreference?.shareStructure &&
+      !response.imageAnalysisFailed && !response.deterministicJournalScenario &&
+      (!chatHistory.length || (chatHistory.length === 1 && chatHistory[0].sender === 'user' &&
+        chatHistory[0].text.trim() === userInput.trim() && !chatHistory[0].images?.length));
+    if (standalone && plan.journal && outputPreference?.journal !== false && !outputPreference?.statutory &&
+        hasConfiguredProvider(providerOrApiKey) && !deadline.timedOut() && !callerSignal?.aborted &&
+        plan.classification.intent === 'TRANSACTION' && plan.classification.primaryDomain === 'ACCOUNTING' &&
+        !plan.classification.multiAuthority && !plan.classification.taxAnalysisRequired &&
+        !plan.classification.regulatoryAnalysisRequired && !response.clarifications?.length &&
+        response.answerPath !== 'ACCOUNTING_JOURNAL_VALIDATION_REJECTION' &&
+        ['UNIVERSAL', 'UNRECOGNIZED'].includes(state.scenarioType) &&
+        !state.directGroups?.length && !state.committedDirectGroups?.length && !state.projectedGroups?.length &&
+        !calculateDoubleEntries(state, standard).groups.length) {
+      // A returned model decision that failed validation is not a transport outage.
+      const unavailable = response.providerStatus === 'FAILED' || response.advisoryFailureStatus === 'RATE_LIMIT' || response.advisoryFailureStatus === 'TIMEOUT';
+      const draft = unavailable ? (buildLocalJournalDraft(plan.query) ?? buildPaymentDraft(plan.query)) : undefined;
+      if (draft && validateJournalGroups(draft.scenarioState.directGroups || []).isValid) {
+        profiler.logSummary();
+        return { ...draft, providerStatus: response.providerStatus, advisoryFailureStatus: response.advisoryFailureStatus };
+      }
+    }
+    // A standalone mixed explanation can include a tax calculation without
+    // authorising a draft posting. Keep actual and explicitly requested journals.
+    if (standalone && !plan.journal && !plan.classification.journalEntryRequired &&
+        plan.classification.intent === 'STATUTORY_ADVISORY' &&
+        plan.classification.accountingAnalysisRequired && plan.classification.taxAnalysisRequired &&
+        (response.answerPath === 'AI_GROUNDED_SYNTHESIS' ||
+          response.answerPath === 'AI_GROUNDED_SYNTHESIS_FALLBACK') &&
+        !state.committedDirectGroups?.length && !state.projectedGroups?.length &&
+        !state.actualEvents?.length && !state.accountingEvents?.length &&
+        state.directGroups?.length && state.directGroups.every(group =>
+          group.authorityStatus === 'AI_PROPOSED' || group.authorityStatus === 'CONDITIONAL')) {
+      state.directGroups = [];
+      state.scenarioType = 'AUTHORITY_ADVISORY';
+    }
+    if (standalone && !plan.journal && !outputPreference?.statutory && !response.clarifications?.length &&
+        !state.directGroups?.length && !state.projectedGroups?.length && !state.committedDirectGroups?.length) {
+      const note = serviceRevenueNote(plan.query, standard, response.messageText,
+        response.answerPath === 'AI_GROUNDED_SYNTHESIS_FALLBACK' && !state.isComplete);
+      if (note) response.messageText += '\n\n' + note;
+    }
+    // Recover independently supported background on incomplete single-turn
+    // answers. Keep all original limitations and never upgrade issue coverage.
+    if (!currentScenario && !journalRecallProposal && !outputPreference?.journal &&
+        !outputPreference?.shareStructure && !response.imageAnalysisFailed &&
+        !chatHistory.some(turn => turn.images?.length || turn.sender === 'assistant') &&
+        !response.scenarioState.directGroups?.length && !response.deterministicJournalScenario &&
+        !isJournalDisplayRequest(userInput) && !response.clarifications?.length &&
+        (response.answerPath === 'AI_GROUNDED_SYNTHESIS_FALLBACK' || response.advisoryFailureStatus ||
+         response.answerPath === 'BLOCKED' || response.answerPath === 'LOCAL_ACCOUNTING_REFERENCE' ||
+         (standalone && !state.isComplete && state.scenarioType === 'AUTHORITY_ADVISORY'))) {
+      if (standalone && !plan.journal && !plan.classification.journalEntryRequired &&
+          response.answerPath === "AI_GROUNDED_SYNTHESIS_FALLBACK" && !state.committedDirectGroups?.length &&
+          !state.projectedGroups?.length) supplementOutputGst(response, userInput);
+      if (!hasMonetaryEvidence(userInput) || (standalone && /\bmedical\b/i.test(userInput))) {
+        supplementAdvisoryFallback(response, userInput, standard, Boolean(outputPreference?.statutory));
+      }
+    }
     if (plan.query !== plan.original) {
       for (const scenario of [response.scenarioState, response.deterministicJournalScenario]) {
         if (scenario?.rawQuery === plan.query) scenario.rawQuery = plan.original;
@@ -724,7 +791,15 @@ async function processAccountingQueryWithinDeadline(
         .filter(topic => topic.authorities.includes('IRAS')).map(topic => topic.id) : [];
       const queryTopicIds = defaultQueryTopicResolver.decomposeQuery(userInput).topics
         .filter(topic => topic.authorities.includes('IRAS')).map(topic => topic.id);
-      const useWholeQueryIrasScope = subjectTopicIds.length === 0 && queryTopicIds.length > 0 &&
+      // Two filing issues can split the YA and revenue away from the
+      // form name. Retrieve against the original facts, still subject to
+      // historical source admission and the full eligibility checks.
+      const historicalFiling = queryTopicIds.includes('iras-cit-returns') &&
+        /\b(?:YA|year\s+of\s+assessment)\s*:?\s*2025\b/i.test(userInput) &&
+        /\b(?:revenue|turnover)\b/i.test(userInput) && /\bform\s+c-s\b/i.test(userInput) &&
+        evidenceWorkstreams.workstreams.every(stream => stream.issues.every(issue =>
+          /\b(?:form\s+c|(?:corporate|income)\s+(?:income\s+)?tax\s+return|filing)\b/i.test(issue.subject)));
+      const useWholeQueryIrasScope = (subjectTopicIds.length === 0 || historicalFiling) && queryTopicIds.length > 0 &&
         evidenceWorkstreams.workstreams.every(stream =>
           stream.authority === 'IRAS' && stream.issues.every(issue => issue.verifiedClaims.length === 0)
         );
@@ -814,6 +889,45 @@ async function processAccountingQueryWithinDeadline(
         responseEngineGroups
       };
     };
+    // Only request separate book guidance for an explicitly unresolved
+    // accounting issue. This text never enters the verified claim set.
+    const supplementMissingBooks = async (answer: GeminiResponse): Promise<GeminiResponse> => {
+      if (synthesis?.verification.claims.some(c => c.kind === 'ACCOUNTING' && c.outcome === 'ADMITTED')) return answer;
+      const streams = authorityWorkstreams?.query === userInput ? authorityWorkstreams.workstreams : [];
+      const bookIssues = streams.filter(s => s.authority === 'ACCOUNTING_STANDARDS' || s.authority === 'IFRS_FOUNDATION')
+        .flatMap(s => s.issues).filter(i => i.domain === 'ACCOUNTING' && i.evidenceStatus === 'INSUFFICIENT');
+      const mixedBookGap = bookIssues.length > 0 && streams.some(s => s.authority === 'IRAS') &&
+        streams.every(s => s.issues.every(i => i.operation !== 'PREPARE_JOURNAL'));
+      if (mixedBookGap && !answer.scenarioState.committedDirectGroups?.length &&
+          !answer.scenarioState.projectedGroups?.length && !answer.deterministicJournalScenario && !plan.journal && !currentScenario && !outputPreference?.journal &&
+          !response.calculation && !response.clarifications?.length &&
+          !response.scenarioState.directGroups?.length &&
+          !answer.scenarioState.directGroups?.length &&
+          isEligibleForOptionAGeneralGuidance({query: userInput, provider: providerOrApiKey, response, outputPreference})) {
+        answer.scenarioState = { ...answer.scenarioState, isComplete: false };
+        let bookNote: Awaited<ReturnType<typeof generateOptionAPracticalGuidance>> | undefined;
+        // Never sacrifice an already verified answer to an optional supplement.
+        const remaining = signal ? getRequestTimeoutMs(signal, 12000) : 12000;
+        if (synthesis && remaining < 6000) return answer;
+        let supplementSignal = signal;
+        if (synthesis) {
+          const cutoff = AbortSignal.timeout(remaining - 1000);
+          supplementSignal = signal ? AbortSignal.any([signal, cutoff]) : cutoff;
+        }
+        try {
+          bookNote = await generateOptionAPracticalGuidance({
+            query: userInput, standard, provider: providerOrApiKey as ProviderSettings | string,
+            history: synthesisHistory, bookTreatmentOnly: true, bookSubjects: bookIssues.map(issue => issue.subject)
+          }, {signal: supplementSignal, onUsage: profiler.usageObserver('grounded_synthesis')});
+          throwIfRequestAborted(signal);
+        } catch {
+          throwIfRequestAborted(signal);
+        }
+        if (!synthesis) addMixedRuleContext(answer, userInput, bookNote?.bookEffect);
+        if (bookNote) answer.messageText = bookNote.messageText + '\n\n' + answer.messageText;
+      }
+      return answer;
+    };
     if (!synthesis) {
       const accountingOnlyPlan = hasOnlyAccountingAuthorityPlan(authorityWorkstreams) ||
         (!authorityWorkstreams && hasExclusiveAccountingJournalScope(
@@ -874,6 +988,7 @@ async function processAccountingQueryWithinDeadline(
               ...(attached.hasTrustedDeterministicGroups && attached.responseEngineGroups.length === 0
                 ? { directGroups: attached.engineGroups }
                 : {}),
+              isComplete: false,
               officialAnswerLinks: optionAGuidance.officialAnswerLinks
             }
           };
@@ -893,17 +1008,18 @@ async function processAccountingQueryWithinDeadline(
       }
       if (hasConfiguredProvider(providerOrApiKey) && statutoryRequest) {
         const synthesisUserEvidenceTexts = synthesisHistory.filter(m => m.sender === 'user').map(m => m.text);
-        return buildGroundedSynthesisFailureResponse(
+        const fallback = buildGroundedSynthesisFailureResponse(
           authorityEvidencePresentation, response, userInput, standard, authorityWorkstreams, groundedContext, 'OTHER',
           deterministicScenario, currentScenario, synthesisUserEvidenceTexts, outputPreference
         );
+        return await supplementMissingBooks(fallback);
       }
       const eventGroups = response.scenarioState.directGroups;
       return eventGroups?.length && eventGroups.every(group => journalEventSource(group))
         ? { ...response, displayFullAnswer: true } : response;
     }
     const attached = resolveTrustedEngineJournalAttachment(synthesis.messageText);
-    return {
+    return await supplementMissingBooks({
       ...response,
       messageText: attached.finalMessageText,
       displayFullAnswer: true,
@@ -917,7 +1033,7 @@ async function processAccountingQueryWithinDeadline(
           : {}),
         officialAnswerLinks: synthesis.officialAnswerLinks
       }
-    };
+    });
   } catch (error) {
     throwIfRequestAborted(signal);
     const advisoryFailureStatus = classifyAdvisoryFailure(error);
@@ -1010,6 +1126,19 @@ function buildGroundedSynthesisFailureResponse(
       : {}),
     isComplete: Boolean(baseScenario.isComplete && engineMissingFields.length === 0)
   };
+  // No provider narrative survives failed synthesis. For a standalone
+  // accounting question the existing renderer can quote local standards.
+  if (!authorityWorkstreams && !admittedPresentation && !priorScenario && !evidenceTexts?.length &&
+      !outputPreference?.statutory && !outputPreference?.journal && !groundedContext?.evidenceQuality &&
+      groundedContext?.classification?.primaryDomain === 'ACCOUNTING' &&
+      deterministicScenario?.rawQuery === userInput && sanitizedScenario.scenarioType === 'UNRECOGNIZED' &&
+      !snapshotGroups.length && !safeDirectGroups.length && !safeCommittedGroups.length &&
+      !safeProjectedGroups.length && !engineMissingFields.length && !isJournalDisplayRequest(userInput)) {
+    const reference = renderStructuredOfflineResponse(sanitizedScenario, standard, null, groundedContext);
+    if (reference.answerPath === 'LOCAL_ACCOUNTING_REFERENCE') {
+      return { ...reference, advisoryFailureStatus, providerStatus: 'FAILED' };
+    }
+  }
   let messageText: string;
   let officialAnswerLinks: AccountingScenarioState['officialAnswerLinks'] = [];
   let authorityEvidencePresentation: AuthorityEvidencePresentation | undefined;
@@ -1047,6 +1176,13 @@ function buildGroundedSynthesisFailureResponse(
       source.officialUrl ? [{ title: source.title, url: source.officialUrl }] : []
     ));
     renderAdmittedIrasFallback();
+    if (!priorScenario && !balancedJournalAvailable && !outputPreference?.journal &&
+        !evidenceTexts?.some(text => text.trim() !== userInput.trim())) {
+      const calculation = admittedTaxCalculation(userInput, authorityWorkstreams);
+      if (calculation && !messageText.includes(calculation.split('\n\n')[1])) {
+        messageText = calculation + '\n\n' + messageText;
+      }
+    }
   } else if (groundedContext?.evidenceQuality && contextualIrasIssueMatchesWorkstreams(groundedContext, authorityWorkstreams, userInput)) {
     const fallback = renderIrasEvidenceResponse(
       {}, groundedContext, userInput, sanitizedScenario, standard, 'PROVIDER_FAILURE'
@@ -1217,7 +1353,10 @@ function mergeFallbackGroups(
   trustedAccountNames: Set<string>, committedOnly = false, trustedConditionalLineAccounts?: Map<string, string>
 ): JournalEntryGroup[] {
   const preservedTrusted = (committedOnly ? trustedGroups.filter(group => !group.isHypothetical) : trustedGroups)
-    .filter(group => group.authorityStatus === 'DETERMINISTIC');
+    .filter(group => group.authorityStatus === 'DETERMINISTIC' && validateJournalGroups([group]).isValid);
+  // A failed synthesis cannot promote a suggestion into the committed
+  // ledger. Empty placeholders are not illustrative journals either.
+  if (committedOnly) return preservedTrusted;
   const proposals = [...new Map([...responseGroups, ...snapshotGroups].filter(group => !trustedGroupIds.has(group.id))
     .map(group => [group.id, group])).values()].map(group => ({
     ...group,
@@ -1240,7 +1379,7 @@ function mergeFallbackGroups(
       exchangeRate: safePositiveNumber(line.exchangeRate)
     }))
   }));
-  return [...preservedTrusted, ...proposals];
+  return [...preservedTrusted, ...proposals.filter(group => group.lines.length > 0)];
 }
 
 function sanitizeJournalEventDate(value: string): string {
@@ -1507,6 +1646,19 @@ async function processAccountingQueryCore(
   // it here also prevents grounding and provider prompts from seeing stale
   // balances on a complete new transaction.
   let activeScenario = isNewAccountingScenario ? null : currentScenario;
+  if (currentScenario && !hasImages && !journalRecallProposal && outputPreference?.journal !== false &&
+      !outputPreference?.statutory && !outputPreference?.shareStructure && !isNewAccountingScenario) {
+    const lastReply = chatHistory.at(-1)?.sender === 'user' ? chatHistory.at(-2) : chatHistory.at(-1);
+    if (lastReply?.sender === 'assistant' && lastReply.scenarioSnapshot?.rawQuery === currentScenario.rawQuery &&
+        lastReply.scenarioSnapshot?.directGroups?.[0]?.id === currentScenario.directGroups?.[0]?.id) {
+      const revised = reviseProposedAmount(userInput, currentScenario, standard);
+      if (revised) return {
+        scenarioState: revised, displayFullAnswer: true,
+        messageText: 'Revised the previous proposal to SGD ' + revised.amount!.toFixed(2) +
+          '. Please review the accounts in the journal. No new transaction was recorded.\n\n' + describeJournalPlan(revised.directGroups!)
+      };
+    }
+  }
   const rawAmendmentResolution = resolveFactAmendment(userInput, activeScenario);
   let amendmentResolution = activeScenario?.scenarioType === 'PAYROLL_CPF_SALARY' &&
     !isSingleMonthlySalaryAmendment(userInput)
@@ -1745,7 +1897,7 @@ async function processAccountingQueryCore(
       activeScenario?.scenarioType === 'BASIC_BOOKKEEPING' && !activeScenario.isComplete &&
       activeScenario.missingFields?.length && !userInput.includes('?') &&
       resolveBasicOwnerDrawingsFollowUp(userInput, activeScenario)?.isComplete) {
-    const clarified = await parseAccountingQuery(userInput, activeScenario, undefined, signal);
+    const clarified = await parseAccountingQuery(userInput, activeScenario, undefined, signal, standard);
     const verified = updateCommittedJournalScenario(activeScenario, clarified, standard, false, { rawQuery: userInput });
     if (verified && verified !== activeScenario) {
       onDeterministicScenario?.(clarified);
@@ -1783,6 +1935,16 @@ async function processAccountingQueryCore(
       /^\s*(?:he|she|they|it|i|we|(?:the|our|this)\s+(?:employee|worker|company|business|input\s+gst|gst))\b[\s\S]*\b(?:is|are|was|were|has|have|earns?|receives?|started|aged)\b/i.test(userInput));
   const retainConversationContext = isContextualFollowUp ||
     (!explicitNewQuestion && (isPayrollSalaryAmendment || isFactualClarificationReply));
+  const postingGap = !hasImages && (journalRequested || /\b(?:journal|post|record|accrue)\b/i.test(journalIntentQuery)) && outputPreference?.journal !== false &&
+    !outputPreference?.statutory && unresolvedPostingFacts(userInput);
+  if (postingGap) {
+    return {
+      scenarioState: { scenarioType: 'UNRECOGNIZED', rawQuery: userInput, queryIntent: 'TRANSACTION',
+        isComplete: false, missingFields: [postingGap], directGroups: [], authorityStatus: 'CONDITIONAL',
+        functionalCurrency: 'SGD', transactionCurrency: 'SGD', transactionTitle: 'Unresolved posting facts' },
+      messageText: postingGap.prompt, clarifications: [postingGap], displayFullAnswer: true
+    };
+  }
   const basicTransactionMatch = !hasImages &&
     (!/[?]/.test(userInput) || journalRequested || outputJournalRequested)
     ? matchBasicTransaction(userInput)
@@ -1829,7 +1991,16 @@ async function processAccountingQueryCore(
       imageAnalysisFailed: true
     };
   }
-  if (isAiFirstAdvisoryEligible(userInput, providerOrApiKey, hasImages, activeScenario, outputPreference)) {
+  // A fully labelled measurement needs interpretation before arithmetic,
+  // even if the question also resembles a short conceptual prompt.
+  const measurement = hasConfiguredProvider(providerOrApiKey) && !hasImages && !activeScenario &&
+    !retainConversationContext && !journalRequested && !outputJournalRequested &&
+    !outputPreference?.statutory && !outputPreference?.shareStructure &&
+    deterministicClassification.primaryDomain === 'ACCOUNTING' &&
+    !deterministicClassification.taxAnalysisRequired && !deterministicClassification.regulatoryAnalysisRequired &&
+    !/\b(?:cite|citations?|references?|sources?|paragraphs?|explain|why|compare|disclosures?)\b/i.test(userInput)
+    ? measureAsset(userInput, standard) : undefined;
+  if (!measurement && isAiFirstAdvisoryEligible(userInput, providerOrApiKey, hasImages, activeScenario, outputPreference)) {
     try {
       const advisory = await generateAiFirstAdvisory(
         userInput, activeScenario, standard, providerOrApiKey, relevantChatHistory,
@@ -2246,7 +2417,10 @@ async function processAccountingQueryCore(
           const mentions = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(provenance.source, true);
           if (mentions[0]?.valueCents !== total) return false;
           const side = (field: 'credit' | 'debit') => group.lines.map(l => Math.round(l[field] * 100)).filter(Boolean);
-          return areLineAllocationsSupported(group.lines, side('debit'), side('credit'), total, provenance.explicitRailParts, inferExpectedCashSide(provenance.source));
+          const linked = group.relatedEventIds?.length === 1
+            ? groups.find(prior => prior.id === group.relatedEventIds![0]) : undefined;
+          const direction = inferExpectedCashSide(provenance.source, linked && journalEventSource(linked));
+          return areLineAllocationsSupported(group.lines, side('debit'), side('credit'), total, provenance.explicitRailParts, direction);
         }
         const source = journalEventSource(group)!;
         const mentions = defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(source, true);
@@ -2296,6 +2470,25 @@ async function processAccountingQueryCore(
     };
   };
 
+  // A bank deduction can be mistaken for tax language and an isolated
+  // purchase for a prior invoice settlement. Keep both drafts review-only.
+  if (!currentScenario && !retainConversationContext && !hasImages && plan.journal &&
+      outputPreference?.journal !== false && !outputPreference?.statutory &&
+      !plan.classification.regulatoryAnalysisRequired) {
+    const source = withoutExcludedGst(userInput);
+    const suggestion = paymentFacts(source)?.suggested;
+    const fee = !bankStatementSide(source) && suggestion === 'Bank Charges';
+    const repair = suggestion === 'Repairs and Maintenance' && /^settled\b/i.test(source) &&
+      !/\b(?:invoice|payable|balance|capital|upgrade|improvement|supplier|liability)\b/i.test(source);
+    if ((fee || repair) && !/\b(?:tax|iras|deductible|deductibility|deduction)\b/i.test(source)) {
+      const draft = buildPaymentDraft(source);
+      if (draft) {
+        draft.scenarioState.rawQuery = userInput;
+        return validateJournalResponse(attachAmendmentProvenance(draft));
+      }
+    }
+  }
+
   // Preserve the established no-provider path only for the complete, dated
   // output-GST calculator case, after the deterministic calculation confirms
   // that an admitted local Section 16 rate applies. A lexical GST match alone
@@ -2337,7 +2530,7 @@ async function processAccountingQueryCore(
     !retainConversationContext && !hasImages &&
     (journalRequested || providerQuestionUnderstanding.interpretation?.issues?.some(issue =>
       issue.domain === 'ACCOUNTING' && issue.operation === 'PREPARE_JOURNAL')) &&
-    !/\b(?:tax\w*|iras|gst|deduct\w*|allowances?|exempt\w*|claim\w*)\b/i.test(accountingText);
+    !hasTaxCue(accountingText);
   const journalClassification = statedTaxExclusion ? classifyQuestion(accountingText) : deterministicClassification;
   const scopeTaxFact = Boolean(statedTaxExclusion && !journalClassification.taxAnalysisRequired &&
     !journalClassification.regulatoryAnalysisRequired);
@@ -2430,6 +2623,22 @@ async function processAccountingQueryCore(
       issue.contextualAuthorities.every(accountingOrUnknownAuthority));
   const hasSeparateAdvisoryScope = explicitIrasEvidenceRequest || independentAdvisoryClause || separateStatutoryIssue ||
     classification.taxAnalysisRequired || classification.regulatoryAnalysisRequired;
+  // Reuse the engine after interpretation for a standalone measurement.
+  // Mixed issues, evidence requests and journals retain their own workflows.
+  if (measurement && !journalRequested && !hasSeparateAdvisoryScope &&
+      classification.primaryDomain === 'ACCOUNTING' && !classification.journalEntryRequired &&
+      (planAllowsAccountingScope || !interpretation) &&
+      plannedIssues.every(issue => issue.domain === 'ACCOUNTING' || issue.domain === 'UNKNOWN') &&
+      plannedIssues.every(issue => !['PREPARE_JOURNAL','EXPLAIN_RULE','EXPLAIN_INTERACTION'].includes(issue.operation)) &&
+      userInput.split('?').length <= 2) {
+    return attachAmendmentProvenance({
+      messageText: measurement, displayFullAnswer: true, answerPath: 'ASSET_MEASUREMENT',
+      scenarioState: {
+        scenarioType: 'UNRECOGNIZED', transactionTitle: 'Asset measurement', rawQuery: userInput,
+        functionalCurrency: 'SGD', transactionCurrency: 'SGD', directGroups: [], missingFields: [], isComplete: true
+      }
+    });
+  }
   const defaultLeaseJournalRequested = outputPreference === undefined && !hasSeparateAdvisoryScope &&
     planAllowsAccountingScope && interpretation?.domain === 'UNKNOWN' && interpretation.requestedOperation === 'OTHER' &&
     queryClauses.length === 1 && !userInput.includes('?') &&
@@ -2700,7 +2909,7 @@ async function processAccountingQueryCore(
     committedDirectGroups: [],
     isComplete: false,
     missingFields: []
-  } : await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal);
+  } : await parseAccountingQuery(userInput, activeScenario, questionUnderstanding, signal, standard);
   throwIfRequestAborted(signal);
   if (isPendingLeaseReply && pendingAccountingReply && deterministicScenario.scenarioType === 'LEASE_IFRS16' &&
       !deterministicScenario.isComplete &&
@@ -2772,8 +2981,12 @@ async function processAccountingQueryCore(
   if ((journalRequested || leaseJournalScope) && !hasImages) {
     const calculatedDeterministicGroups = !deterministicScenario.directGroups?.length &&
       deterministicScenario.isComplete &&
-      deterministicScenario.authorityStatus === 'DETERMINISTIC' &&
-      deterministicScenario.scenarioType === 'LEASE_IFRS16'
+      ((deterministicScenario.authorityStatus === 'DETERMINISTIC' &&
+        deterministicScenario.scenarioType === 'LEASE_IFRS16') ||
+       (isPureBookkeepingClarification && !hasSeparateAdvisoryScope && !activeScenario && !retainConversationContext &&
+        deterministicScenario.scenarioType === 'GENERAL_EXPENSE' && deterministicScenario.authorityStatus === 'CONDITIONAL' &&
+        deterministicScenario.paymentMethodAccountName === 'Trade Payables' &&
+        /\bunpaid\b/i.test(userInput) && !deterministicScenario.isHypothetical))
       ? calculateDoubleEntries(deterministicScenario, standard).groups
       : [];
     const groups = deterministicScenario.directGroups?.length
@@ -3098,6 +3311,50 @@ async function processAccountingQueryCore(
     }
   }
 
+  // An explicit settlement of a booked balance has both accounts and
+  // a verified rail. Retain the same review-only draft with a provider.
+  const canDraftPayment = journalRequested && outputPreference?.journal !== false && !outputPreference?.statutory &&
+      !hasImages && !activeScenario && !retainConversationContext && isPureBookkeepingClarification &&
+      !groundedContext.evidenceQuality && deterministicScenario.scenarioType === 'UNRECOGNIZED' &&
+      !deterministicScenario.directGroups?.length && classification.intent === 'TRANSACTION' &&
+      !classification.taxAnalysisRequired && !transaction?.isHypothetical && !transaction?.followUpAnalysis?.isFollowUp;
+  if (canDraftPayment) {
+    // The same source-bound compiler handles offline and interpreted events.
+    // Keep conditional groups separate from the committed ledger.
+    if (semanticAccountingJournalRequest && !hasSeparateAdvisoryScope && planAllowsAccountingScope) {
+      const local = buildLocalJournalDraft(userInput);
+      if (local) return validateJournalResponse(attachAmendmentProvenance(local));
+    }
+    const movement = paymentFacts(userInput);
+    // A transfer does not identify the funding account. Ask before a
+    // provider can infer a bank credit from the payment verb alone.
+    if (!movement && /^(?:we )?transferred\b/i.test(userInput) &&
+        !resolveCashOrBankAccount(userInput,'missing').account && !hasForeignCurrencyMention(userInput) &&
+        defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput).length === 1) {
+      const choices = repairFundingChoices(userInput);
+      const field: MissingFieldInfo = {
+        fieldKey:'paymentMethod', fieldName:'Funding account',
+        ...(choices.length ? { suggestions: choices } : {}),
+        prompt: choices.length ? 'Which business account paid for the routine repair?' : 'Which account funded the transfer? Please confirm the account and what the payment covered.',
+        whyNeeded:'The transfer amount alone does not identify the account to credit.'
+      };
+      return attachAmendmentProvenance({
+        scenarioState:{...deterministicScenario, ...(choices.length ? {scenarioType:'PAYMENT_REVIEW', rawQuery:userInput} : {}),
+          isComplete:false,missingFields:[field],directGroups:[]},
+        messageText:field.prompt,displayFullAnswer:true,clarifications:[field]
+      });
+    }
+    // An explicit bank statement supplies the direction independently.
+    // Keep ordinary payment descriptions on the provider decision path.
+    const interpretedPayment = bankStatementSide(userInput) && typeof providerOrApiKey === 'object' && providerOrApiKey?.activeProvider === 'groq' &&
+      semanticAccountingJournalRequest && planAllowsAccountingScope && !hasSeparateAdvisoryScope;
+    if (movement?.suggested && (interpretedPayment || movement.suggested === 'Trade Payables' ||
+        movement.suggested === 'Trade Receivables')) {
+      const draft = buildPaymentDraft(userInput);
+      if (draft) return validateJournalResponse(attachAmendmentProvenance(draft));
+    }
+  }
+
   // 4. Live AI API call if provider settings or apiKey is provided
   if (providerOrApiKey) {
     if (typeof providerOrApiKey === 'object') {
@@ -3199,20 +3456,20 @@ async function processAccountingQueryCore(
   }
   // Only offer a local draft after the normal engine has declined the
   // transaction. Keep supported journals, mixed advice and retries intact.
-  const quotaExhausted = advisoryFailureStatus === 'RATE_LIMIT' ||
-    (apiErrorMessage && classifyAdvisoryFailure(new Error(apiErrorMessage)) === 'RATE_LIMIT');
+  const failure = advisoryFailureStatus ?? (apiErrorMessage ? classifyAdvisoryFailure(new Error(apiErrorMessage)) : undefined);
+  const draftAfterFailure = failure === 'RATE_LIMIT' || failure === 'TIMEOUT';
   const offline = !apiErrorMessage && !advisoryFailureStatus && !hasConfiguredProvider(providerOrApiKey);
-  if ((offline || quotaExhausted) &&
-      journalRequested && outputPreference?.journal !== false && !outputPreference?.statutory &&
-      !hasImages && !activeScenario && !retainConversationContext && isPureBookkeepingClarification &&
-      deterministicScenario.scenarioType === 'UNRECOGNIZED' && !deterministicScenario.directGroups?.length &&
-      classification.intent === 'TRANSACTION' && !classification.taxAnalysisRequired &&
-      !transaction?.isHypothetical && !transaction?.followUpAnalysis?.isFollowUp) {
+  if ((offline || draftAfterFailure) && canDraftPayment) {
+    const local = buildLocalJournalDraft(userInput);
+    if (local) {
+      if (draftAfterFailure) advisoryFailureStatus = failure;
+      return validateJournalResponse(attachAmendmentProvenance(local));
+    }
     const movement = paymentFacts(userInput);
     if (movement && (offline || movement.suggested)) {
       const draft = buildPaymentDraft(userInput);
       if (draft) {
-        if (quotaExhausted) advisoryFailureStatus = 'RATE_LIMIT';
+        if (draftAfterFailure) advisoryFailureStatus = failure;
         return validateJournalResponse(attachAmendmentProvenance(draft));
       }
       const field: MissingFieldInfo = {
@@ -3262,7 +3519,12 @@ function selectRelevantOfflineAccountingStandards(
   query: string,
   groundedContext: GroundedReasoningContext
 ): AuthoritativeSourceRecord[] {
+  // A stated rental term and fixed payments can identify a lease even
+  // when the query omits the standard number and the word "lease".
+  const rental = /\b(?:rent|renting|rented)\b/i.test(query) && /\bfixed (?:rent|payments?)\b/i.test(query) &&
+    /\b\d+ (?:months?|years?)\b/i.test(query) && !/\b(?:lessor|landlord|sublease)\b/i.test(query);
   const candidates = [
+    ...(rental ? [UNIFIED_SOURCE_REGISTRY.IFRS16_LEASE_INCEPTION] : []),
     ...(groundedContext.primaryEvidence || []),
     ...(groundedContext.officialGuidance || []),
     ...(groundedContext.curatedSummaries || [])
@@ -3295,6 +3557,7 @@ function selectRelevantOfflineAccountingStandards(
     for (const token of queryTokens) {
       if (recordTokens.has(token)) overlap++;
     }
+    if (rental && record.id === 'IFRS16_LEASE_INCEPTION') overlap += 3;
     return { record, idx, standardNumberMatched, overlap };
   });
 
@@ -3396,9 +3659,7 @@ export function renderStructuredOfflineResponse(
 
   // 1. UNRECOGNIZED / FREE-FORM QUERY (OFFLINE MODE)
   if (parsed.scenarioType === 'UNRECOGNIZED' && !groundedContext?.semanticUnderstanding?.ownershipContext?.includes('equity')) {
-    const isOfflineAccountingAdvisory = !apiErrorMessage &&
-      !journalRequested &&
-      !hasMonetaryEvidence(parsed.rawQuery || '') &&
+    const accountingOnly = !journalRequested &&
       groundedContext &&
       groundedContext.classification &&
       !groundedContext.evidenceQuality &&
@@ -3408,14 +3669,23 @@ export function renderStructuredOfflineResponse(
       !groundedContext.classification.taxAnalysisRequired &&
       !groundedContext.classification.regulatoryAnalysisRequired;
 
-    if (isOfflineAccountingAdvisory && groundedContext) {
+    if (accountingOnly) {
+      const measurement = measureAsset(parsed.rawQuery || '', standard);
+      if (measurement) return {
+        messageText: apiErrorMessage ? 'The provider was unavailable. Calculated locally from the stated amounts.\n\n' + measurement : measurement,
+        scenarioState: parsed
+      };
+    }
+    if (accountingOnly && !hasMonetaryEvidence(parsed.rawQuery || '') && groundedContext) {
+      const reference = accountingReference(parsed.rawQuery || '', standard);
       const matchedStandards = selectRelevantOfflineAccountingStandards(parsed.rawQuery || '', groundedContext);
       if (matchedStandards.length > 0) {
         const referenceLines = matchedStandards.map(record => {
           const citationParts = [record.standardOrActCode, record.paragraphOrSection]
             .map(part => (part || '').trim())
             .filter(Boolean);
-          const citationLabel = citationParts.join(' ');
+          const citationLabel = reference?.principle === record.sourceText ? reference.code :
+            citationParts.length === 2 && citationParts[0].endsWith(citationParts[1]) ? citationParts[0] : citationParts.join(' ');
           const heading = record.documentTitle
             ? `**${citationLabel || record.documentTitle}** — ${record.documentTitle}`
             : `**${citationLabel}**`;
@@ -3426,10 +3696,12 @@ export function renderStructuredOfflineResponse(
         });
         const replyText =
           `### Offline Standards Reference (General Reference Guidance)\n\n` +
-          `No AI provider is configured. Below is the retrieved local accounting-standard reference matching your query. Configure an AI provider for tailored transaction analysis.\n\n` +
+          `These local accounting-standard excerpts are general guidance. The application to your facts has not been verified.\n\n` +
           `${referenceLines.join('\n\n')}`;
         return {
           messageText: replyText,
+          answerPath: 'LOCAL_ACCOUNTING_REFERENCE',
+          ...(apiErrorMessage ? {advisoryFailureStatus: classifyAdvisoryFailure(new Error(apiErrorMessage))} : {}),
           displayFullAnswer: true,
           scenarioState: { ...parsed, directGroups: [], isComplete: false, authorityStatus: 'CONDITIONAL' }
         };
@@ -4180,7 +4452,9 @@ export async function callGeminiAPI(
   const activeScenarioSummary = formatAccountingHistory(currentScenario, Boolean(context.evidenceQuality)) +
     (currentScenario?.imageEvidence?.length ? `Previously extracted image evidence: ${formatImageEvidenceForAccounting(currentScenario.imageEvidence)}\n` : '');
 
-  const currentTurnText = `${activeScenarioSummary}\n[USER QUERY / FOLLOW-UP]:\n${userInput}${imageAttachments.length ? `\n\n[EXTRACTED IMAGE EVIDENCE — NOT ACCOUNTING JUDGMENT]\n${imageEvidenceSummary}` : ''}`.trim();
+  const currentTurnText = context.economicSources && context.classification.intent === 'TRANSACTION'
+    ? JSON.stringify(context.economicSources.map((text, i) => ({ sourceId: i + 1, text })))
+    : `${activeScenarioSummary}\n[USER QUERY / FOLLOW-UP]:\n${userInput}${imageAttachments.length ? `\n\n[EXTRACTED IMAGE EVIDENCE — NOT ACCOUNTING JUDGMENT]\n${imageEvidenceSummary}` : ''}`.trim();
 
   if (contents.length > 0) {
     if (contents[contents.length - 1].role === 'user') {

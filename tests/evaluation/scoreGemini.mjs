@@ -1,0 +1,11 @@
+import {readFileSync,writeFileSync} from 'node:fs';
+import {score} from './directScore.mjs';
+const [input,out,reviewPath]=process.argv.slice(2);
+const read=path=>JSON.parse(readFileSync(path,'utf8'));
+const data=read(input);
+if(data.provider!=='gemini') throw Error('Expected a Gemini direct checkpoint');
+const review=reviewPath?read(reviewPath):undefined;
+const result=score(data,review?.reviews);
+if(review) result.reviewScope=review.scope;
+writeFileSync(out,JSON.stringify(result,null,2));
+console.log(result.summary);

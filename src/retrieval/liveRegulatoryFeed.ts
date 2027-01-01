@@ -82,6 +82,7 @@ export type LiveSyncState =
   | 'FETCH_FAILED';
 
 export interface UpdateCheckResult {
+  incompleteAuthorities?: StatutoryAuthority[];
   hasUpdates: boolean;
   packages: RegulatoryUpdatePackage[];
   syncState: LiveSyncState;
@@ -703,17 +704,30 @@ export class LiveRegulatoryFeedService {
     const activeRetriever = customRetriever || this.webRetriever;
     const currentSources = Object.values(UNIFIED_SOURCE_REGISTRY);
 
+    const incomplete = new Set<StatutoryAuthority>();
     // Execute registered source adapters
     for (const adapter of this.adapters) {
       if (options.authorities && !options.authorities.includes(adapter.authority)) continue;
       try {
-        const pkg = await adapter.checkForUpdates(activeRetriever, currentSources);
+        const pkg = await adapter.checkForUpdates(activeRetriever, currentSources, () => incomplete.add(adapter.authority));
         if (pkg && !discoveredPackages.some((p) => p.packageId === pkg.packageId)) {
           discoveredPackages.push(pkg);
         }
       } catch {
-        // Individual adapter failure never contaminates or throws
+        incomplete.add(adapter.authority);
       }
+    }
+
+    if (incomplete.size) {
+      this.syncState = discoveredPackages.length ? 'UPDATE_AVAILABLE' : 'FETCH_FAILED';
+      return {
+        hasUpdates: discoveredPackages.length > 0,
+        packages: discoveredPackages,
+        syncState: this.syncState,
+        checkedAt,
+        incompleteAuthorities: [...incomplete],
+        error: 'Could not retrieve or verify official updates for ' + [...incomplete].join(', ')
+      };
     }
 
     if (discoveredPackages.length > 0) {

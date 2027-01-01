@@ -390,7 +390,7 @@ export const App: React.FC = () => {
 
   const handleSelectSuggestion = (fieldKey: string, value: number | string) => {
     if (!scenario || requestControllerRef.current || pendingRelation || isLoading) return;
-    if (fieldKey === 'paymentCounterAccount') {
+    if (fieldKey === 'paymentCounterAccount' || (fieldKey === 'paymentMethod' && scenario.scenarioType === 'PAYMENT_REVIEW')) {
       const last = messages.at(-1);
       if (last?.scenarioSnapshot !== scenario || typeof value !== 'string') return;
       const draft = resolvePaymentChoice(scenario, value);

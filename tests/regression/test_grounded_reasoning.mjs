@@ -1,3 +1,4 @@
+import { getGuardrailErrorViolations } from '../../src/services/accountingResponseGuardrails.ts';
 import assert from 'assert';
 import {
   buildGroundedReasoningContext,
@@ -300,11 +301,27 @@ const fallbackInstruction = "I couldn't verify the applicable current source fro
     ]
   };
   const processedUnbal = postProcessAIResponse(unbalancedAiOutput, null, 'sale entry', legacyCitationTestContext);
-  const unbalGrp = processedUnbal.scenarioState.directGroups[0];
-  assert.strictEqual(unbalGrp.totalDebit, 500, 'Total debit must be 500');
-  assert.strictEqual(unbalGrp.totalCredit, 400, 'Total credit must be 400');
-  assert.strictEqual(unbalGrp.isBalanced, false, 'Entry must be flagged isBalanced: false');
-  console.log('✓ 5A. Deterministic balancing guardrail catches and flags unbalanced double entry');
+  assert.deepEqual(processedUnbal.scenarioState.directGroups, []);
+  assert.deepEqual(processedUnbal.scenarioState.committedDirectGroups, []);
+  assert.equal(processedUnbal.scenarioState.isComplete, false);
+  assert.match(processedUnbal.messageText, /AI-Proposed Journal Rejected/);
+
+  const actual = { ...resultGroup, authorityStatus: 'DETERMINISTIC' };
+  const projected = { ...actual, id: 'what-if', isHypothetical: true };
+  const mixed = postProcessAIResponse(mockAiOutputWithCitations, null, 'test query', legacyCitationTestContext,
+    { scenarioType: 'UNIVERSAL', directGroups: [actual, projected] }).scenarioState;
+  assert.deepEqual(mixed.committedDirectGroups, [actual]);
+  assert.deepEqual(mixed.directGroups, [actual]);
+  assert.deepEqual(mixed.projectedGroups, [projected]);
+  const invalid = { ...actual, lines: actual.lines.map(line => ({ ...line, debit: 50, credit: 50 })) };
+  for (const understanding of [undefined, { currency: { value: 'SGD' } }]) {
+    assert.ok(getGuardrailErrorViolations([invalid], understanding).some(v => v.code === 'INVALID_LINE'));
+  }
+  const rejected = postProcessAIResponse({ directGroups: [invalid] }, mixed, 'test query', legacyCitationTestContext);
+  assert.deepEqual(rejected.scenarioState.committedDirectGroups, [actual]);
+  assert.deepEqual(rejected.scenarioState.directGroups, []);
+  assert.deepEqual(rejected.scenarioState.projectedGroups, []);
+  console.log('✓ 5A. Invalid journals are withheld and projections remain separate from committed groups');
   passed++;
 
   // 5B. Trade discount guardrail: deducted directly from asset purchase cost (SFRS(I) 1-16 §16(a))
@@ -317,12 +334,16 @@ const fallbackInstruction = "I couldn't verify the applicable current source fro
         lines: [
           { id: 'l1', accountCode: '1500', accountName: 'Office Equipment', category: 'ASSET', debit: 18000, credit: 0 },
           { id: 'l2', accountCode: '5200', accountName: 'Trade Discount Expense', category: 'EXPENSE', debit: 2000, credit: 0 },
-          { id: 'l3', accountCode: '1000', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 20000 }
+          { id: 'l3', accountCode: '1000', accountName: 'Cash at Bank', category: 'ASSET', debit: 0, credit: 18000 }
         ]
       }
     ]
   };
   const processedDiscount = postProcessAIResponse(invalidTradeDiscountExpenseOutput, null, 'equipment with trade discount', legacyCitationTestContext);
+  const grossCredit = structuredClone(invalidTradeDiscountExpenseOutput);
+  grossCredit.directGroups[0].lines[2].credit = 20000;
+  assert.deepEqual(postProcessAIResponse(grossCredit, null, 'equipment with trade discount',
+    legacyCitationTestContext).scenarioState.directGroups, [], 'Reject an unbalanced gross settlement');
   const discLines = processedDiscount.scenarioState.directGroups[0].lines;
   assert(!discLines.some(l => l.accountName.includes('Trade Discount Expense')), 'Expense line for trade discount must be stripped');
   console.log('✓ 5B. Trade discount rule enforced: trade discount expense line removed per SFRS(I) 1-16 §16(a)');
@@ -631,7 +652,9 @@ const fallbackInstruction = "I couldn't verify the applicable current source fro
     condDeterministic
   );
   assert.strictEqual(condProcessed.scenarioState.authorityStatus, 'CONDITIONAL', 'Missing facts must produce scenarioState.authorityStatus === CONDITIONAL');
-  assert.strictEqual(condProcessed.scenarioState.directGroups[0].authorityStatus, 'CONDITIONAL', 'Direct group with missing facts must be CONDITIONAL');
+  assert.deepEqual(condProcessed.scenarioState.directGroups, [], 'Zero-valued placeholders cannot be posted');
+  assert.deepEqual(condProcessed.scenarioState.committedDirectGroups, []);
+  assert.equal(condProcessed.scenarioState.isComplete, false);
   console.log('✓ 8C. Missing material facts strictly enforce CONDITIONAL status on scenario and direct groups');
   passed++;
 

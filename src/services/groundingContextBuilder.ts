@@ -1,5 +1,9 @@
-import { paymentFacts } from '../engine/paymentDraft';
+import { economicPrompt, economicSources, interpretEconomicEvents } from '../engine/economicEvents';
+import { requestsJournal } from './accountingRequestPlan';
+import { paymentAccounts, paymentFacts } from '../engine/paymentDraft';
 import { eventClauseSources, pricedEventSources } from '../engine/journalPlan';
+import { enforceAccountingResponseGuardrails } from './accountingResponseGuardrails';
+import { validateJournalGroups } from '../verification/journalIntegrity';
 import { getDefaultOfficialSourceFetch } from '../retrieval/officialSourceTransport';
 import { IRAS_WHT_CASE_FACTS, isIrasWhtTopic, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
@@ -16,7 +20,7 @@ import type { QuestionClassificationResult } from '../classification/questionCla
 import { classifyQuestion } from '../classification/questionClassifier';
 import type { ProviderSettings } from '../types/provider';
 import type { LlmStageUsageCallback } from './aiUsage';
-import { defaultTransactionUnderstandingService, type TransactionUnderstanding } from './transactionUnderstandingService';
+import { defaultTransactionUnderstandingService, hasForeignCurrencyMention, hasUnresolvedMonetaryAmount, type TransactionUnderstanding } from './transactionUnderstandingService';
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
 import { getCoverageTopicsByIds, SINGAPORE_COVERAGE_REGISTRY, SINGAPORE_DOMAIN_TAXONOMY, type SingaporeCoverageTopic } from '../standards/coverageRegistry';
 import type { ISourceRetriever, SourceRetrievalQuery } from '../retrieval/sourceRetriever';
@@ -255,8 +259,9 @@ function currentOwnedPracticalCoverageRequest(authority: string, topicId: string
  * Shared identically across Gemini, OpenAI, and Azure OpenAI adapters.
  */
 export interface GroundedReasoningContext {
+  economicSources?: string[];
   eventSources?: string[];
-  singlePayment?: { instrument: string; flow: 'in' | 'out' };
+  singlePayment?: { instrument: string; flow: 'in' | 'out'; suggested?: string };
   evidenceQuality?: EvidenceQualityAssessment;
   classification: QuestionClassificationResult;
   userFacts: string[];
@@ -3281,12 +3286,24 @@ export async function buildGroundedReasoningContext(
   const movement = freshJournal && !eventSources ? paymentFacts(userInput) : undefined;
   // The provider chooses the counter-account. Only the direction and
   // payment method are supplied, never the offline account suggestion.
-  const singlePayment = movement ? { instrument: movement.instrument, flow: movement.flow } : undefined;
+  const singlePayment = movement ? { instrument: movement.instrument, flow: movement.flow, suggested: movement.suggested } : undefined;
+  // Reuse a single explicit local price when the request and the semantic
+  // interpretation agree on journal preparation. The model chooses accounts.
+  const statedPrice = freshJournal && !eventSources && !singlePayment && requestsJournal(userInput) &&
+    // A card payment needs the cardholder and liability identified separately.
+    !/\bcards?\b/i.test(userInput) &&
+    interpretation?.issues?.length === 1 && interpretation.issues[0].operation === 'PREPARE_JOURNAL' &&
+    !hasForeignCurrencyMention(userInput) && !hasUnresolvedMonetaryAmount(userInput)
+    ? defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(userInput) : [];
+  const singleLocalPrice = statedPrice.length === 1 && statedPrice[0].currency === 'SGD' &&
+    statedPrice[0].start >= 0 && statedPrice[0].valueCents > 0;
+  const numberedSources = freshJournal && !singlePayment && (eventSources || singleLocalPrice)
+    ? economicSources(userInput) : undefined;
   const semanticUnderstanding = await defaultTransactionUnderstandingService.understandTransaction(
     userInput,
     relevantScenario?.functionalCurrency || 'SGD',
     'SG',
-    irasPolicy || pureStatutoryAdvisory || imageOnly || eventSources || singlePayment ? undefined : providerOrApiKey,
+    irasPolicy || pureStatutoryAdvisory || imageOnly || eventSources || singlePayment || singleLocalPrice ? undefined : providerOrApiKey,
     conversationContext,
     retrievalOptions.signal,
     onLlmUsage && (usage => onLlmUsage('transaction_understanding', usage))
@@ -3482,6 +3499,20 @@ export async function buildGroundedReasoningContext(
 
   if (isTransactionQuery && semanticUnderstanding.factsMissing) {
     for (const mf of semanticUnderstanding.factsMissing) {
+      // The scalar fallback has no perspective of its own. Preserve other
+      // missing facts, including any raised by the journal decision itself.
+      if (freshJournal && questionUnderstanding.assessmentStatus === 'PASSED' &&
+          (interpretation?.population === 'COMPANY' ||
+            ((singlePayment || numberedSources) && interpretation?.requestedOperation === 'PREPARE_JOURNAL' &&
+             (interpretation.population === 'UNKNOWN' || !interpretation.population) &&
+             (/^(?:we|our company|the company)\b/i.test(userInput.trim()) ||
+              (singlePayment && /^(?:paid|received|collected|remitted|spent)\b/i.test(userInput.trim()))))) && semanticUnderstanding.extractionSource === 'deterministic_fallback' &&
+          mf === 'Reporting entity perspective is unspecified') continue;
+      // A scalar extraction cannot decide settlement timing for separate
+      // events. Only suppress this generic gap on independently evidenced terms.
+      if (mf === 'Settlement/payment timing is unspecified' && numberedSources &&
+          semanticUnderstanding.extractionSource === 'deterministic_fallback' &&
+          numberedSources.every(source => /\b(?:on (?:supplier )?credit|on \d+[- ]day terms|unpaid|invoiced|billed|petty cash|paid|received|collected|deposited|contract liabilities)\b/i.test(source))) continue;
       if (!missingFacts.includes(mf)) {
         missingFacts.push(mf);
       }
@@ -3514,6 +3545,9 @@ export async function buildGroundedReasoningContext(
 
   return {
     classification,
+    economicSources: !missingFacts.length &&
+      !semanticUnderstanding.isHypothetical && !semanticUnderstanding.followUpAnalysis?.isFollowUp &&
+      numberedSources ? numberedSources : undefined,
     eventSources,
     singlePayment,
     userFacts,
@@ -3545,6 +3579,8 @@ export function formatGroundedSystemPrompt(
   standard: AccountingStandard
 ): string {
   if (context.evidenceQuality) return formatIrasEvidencePrompt(context);
+  if (context.economicSources && !context.missingFacts.length &&
+      context.classification.intent === 'TRANSACTION') return economicPrompt(context.economicSources);
   const stdLabel = standard === 'SFRS_I'
     ? 'Singapore Financial Reporting Standards (International) [SFRS(I)]'
     : 'International Financial Reporting Standards [IFRS]';
@@ -3615,21 +3651,26 @@ Return pure JSON only.
 RESPONSE FORMAT SPECIFICATION (COMPACT TRANSACTION & JOURNAL DECISION SCHEMA)
 ================================================================================
 CRITICAL FOR LATENCY & ACCURACY:
-Do NOT write verbose markdown essays, redundant nested structures, or monetary amounts in JSON.
+Omit monetary amounts from calculated fields. Verbatim source excerpts must retain original numbers. Do not add markdown.
 The deterministic accounting engine automatically computes debit/credit balancing, monetary amounts, foreign exchange rates, and UI parameters.
 Gemini must NOT calculate amounts, balances, or invent placeholder numbers ($1,000, $50,000, etc.). Focus strictly on accounting classification, applicable standard, required account names, categories, debit/credit orientation, and missing valuation facts.
 ${context.singlePayment
-  ? `One completed payment. Return requiredAccounts only. ${context.singlePayment.flow === 'in' ? 'DEBIT' : 'CREDIT'} the ASSET "${context.singlePayment.instrument}". Choose the opposite account from the economic facts. If the purpose is unclear, request the missing facts and leave requiredAccounts empty.`
-  : 'For a single entry use requiredAccounts. For separate completed events or an immediate part payment use journalEvents instead. Never repeat the full transaction amount on every line.'}
+  ? `One completed payment. ${context.singlePayment.suggested ? 'Check the stated purpose against the engine suggestion "' + context.singlePayment.suggested + '". If supported, return that exact counterAccount only. Otherwise ask for clarification.' : ''} A bank payment identifies the instrument, not the expense. Choose Bank Charges only for the bank's own fees. Choose Prepayments for future coverage and Equipment for capitalised machinery. The engine knows the ${context.singlePayment.flow === 'in' ? 'DEBIT' : 'CREDIT'} to ASSET "${context.singlePayment.instrument}". Select only the opposite account using "counterAccount" with one exact name from ${JSON.stringify(paymentAccounts.filter(a => a.flow === context.singlePayment!.flow).map(a => a.name))}. Omit requiredAccounts for this choice. If none fits, omit counterAccount and use requiredAccounts for BOTH sides instead (each with accountName, category, debitCredit and rationale). If uncertain, omit both and ask for the missing fact.`
+  : context.eventSources
+  ? 'Use journalEvents only for distinct economic events. Omit requiredAccounts. A first entry records the gross obligation. A later payment clears it. An unpaid supplier invoice debits the expense or asset and credits Trade Payables. A billed service debits Trade Receivables and credits revenue. If the clauses describe just one posting, instead use requiredAccounts with accountName, category and debitCredit for each side.'
+  : 'Choose exactly ONE array. Use requiredAccounts for a single simple posting (one debit and one credit). Use journalEvents for multiple events, split payments or an allocation. Omit the other array. When facts support an entry, include the accounts, not just prose. An invoice for completed work recognises revenue once. Later collection clears the receivable. A refundable deposit paid by the tenant creates a recoverable asset for that tenant.'}
+For an amount-only correction to a clearly identified transaction, return the complete replacement posting with the same accounts. Never create a second event or post only the difference. Ask if the prior transaction is unclear.
+Only request a date or counterparty name if it changes recognition, measurement or account selection.
 Return ONLY this concise, compact JSON payload:
 {
   "transactionNature": "Brief title/nature of the transaction",
   "treatment": "Explain the initial entry under ${stdLabel} and give debit and credit directions for any requested future recognition or reimbursement separately. Keep future events out of requiredAccounts.",
-  "requiredAccounts": [{"accountName":"account","category":"ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE","debitCredit":"DEBIT|CREDIT","rationale":"why"}],
-${context.singlePayment ? '' : `  "journalEvents": [{${context.eventSources ? '"sourceId":1' : '"source":"exact user text"'},"title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],`}
+${context.singlePayment ? '  "counterAccount": "exact name from the list",' :
+  context.eventSources ? '' : '  "requiredAccounts": [{"accountName":"account","category":"ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE","debitCredit":"DEBIT|CREDIT","rationale":"why"}],'}
+${context.eventSources ? '  "journalEvents": [{"sourceId":1,"title":"event","debit":{"name":"account","category":"ASSET"},"credit":{"name":"account","category":"LIABILITY"}}],' : ""}
   "bifurcateFx": true | false,
   "tradeDiscountHandling": "string",
-  "missingFacts": ["Any missing facts required to establish final treatment"],
+  "missingFacts": ["Ask one short direct question per material gap preventing this entry. Exclude optional details. Return [] if ready. When asking, omit all posting arrays"],
   "assumptions": [
     { "field": "string", "assumedValue": "string", "basis": "string", "materiality": "HIGH" | "MEDIUM" | "LOW" }
   ],
@@ -3690,9 +3731,12 @@ GROUNDED REASONING CONTEXT SUPPLIED TO YOU
     prompt += `• None explicitly extracted from query.\n`;
   }
 
+  if (context.singlePayment || context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION') {
+    prompt += `\nClassify from the reporting entity's perspective. First identify the payer, beneficiary and performance date. A payment against a booked invoice clears the existing payable or receivable. A customer's payment before performance creates a liability. Subsequent performance releases it to revenue without another receipt. A current-period price concession reduces revenue unless a refund liability already exists. Distinguish a bank credit for new interest from collection of accrued interest. Do not assume a payment method from a transfer alone.\n`;
+  }
   if (!context.singlePayment && (context.classification.journalEntryRequired || context.classification.intent === 'TRANSACTION')) {
-    prompt += `\nFor journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event (or explicit fx:{currency,spotRate,fxGainAccount?,fxLossAccount?} when foreign currency and rate are stated). Optional paidVia (asset account) for a gross/payment split; or compound debits/credits arrays (at most one derivedRemainder:true or amountIndex). Later settlements MUST link via "clears" (1-based event index) or "clearsPrior" (prior open balance key/name), with optional settlementBasis:"EXPLICIT"|"FULL_REMAINING"|"FRACTION" and fraction:{numerator,denominator}. Optional gst:{ratePercent,basis:"EXCLUSIVE"|"INCLUSIVE",taxAccount}, allocation:{basis:"STRAIGHT_LINE",totalPeriods,elapsedPeriods,periodUnit:"MONTH"|"YEAR"|"DAY",basisEvent?,residualAmountIndex?}, or reverses (1-based event index). Use allowed account categories; do not invent dates, rates, periods, or amounts; omit unused arrays.\n`;
-    if (context.eventSources) prompt += 'Use journalEvents for separate events in these source clauses. Never flatten them into requiredAccounts.\n' + JSON.stringify(context.eventSources.map((text, i) => ({ sourceId: i + 1, text }))) + '\n';
+    prompt += `\nFor multiple postings replace requiredAccounts with journalEvents, each with title, debit and credit (each side has name and category). For journalEvents ${context.eventSources ? 'use one integer sourceId per event, in order, exactly once. Omit source text.' : 'partition the entire current user query into consecutive verbatim source strings, including instructions.'} One stated SGD amount per event (or explicit fx:{currency,spotRate,fxGainAccount?,fxLossAccount?} when foreign currency and rate are stated). Optional paidVia (asset account) for a gross/payment split; or compound debits/credits arrays (at most one derivedRemainder:true or amountIndex). Use the same account name and category when clearing an obligation. For a simple SGD bank settlement of an earlier event you can set reuseClearedAccount:true with clears and omit only the linked account. Supply the bank credit for payment or bank debit for collection. For a purchase funded personally by a director, credit the liability to that director. Expense recognition draws on the original asset via allocation.basisEvent, whereas reimbursement clears the original liability. For immediate part payment use paidVia with the gross asset and payable, then clear only the unpaid portion. Later settlements MUST link via "clears" (1-based event index) or "clearsPrior" (prior open balance key/name), with optional settlementBasis:"EXPLICIT"|"FULL_REMAINING"|"FRACTION" and fraction:{numerator,denominator}. Optional gst:{ratePercent,basis:"EXCLUSIVE"|"INCLUSIVE",taxAccount}, allocation:{basis:"STRAIGHT_LINE",totalPeriods,elapsedPeriods,periodUnit:"MONTH"|"YEAR"|"DAY",basisEvent?,residualAmountIndex?}, or reverses (1-based event index). Use allowed account categories; do not invent dates, rates, periods, or amounts; omit unused arrays.\n`;
+    if (context.eventSources) prompt += 'For separate events use journalEvents with the source IDs below. If an event spans multiple clauses or several events share one clause, use consecutive verbatim source strings covering the entire request instead of sourceId. Keep both the total and immediate part payment together for paidVia. Link later settlement to its original entry. Use settlementBasis:"EXPLICIT" for a stated partial payment or "FULL_REMAINING" only for full settlement without an amount. Keep sourceId and clears as integers. Never flatten separate entries into requiredAccounts.\n' + JSON.stringify(context.eventSources.map((text, i) => ({ sourceId: i + 1, text }))) + '\n';
   }
 
   // Section 1.1: Semantic Transaction Facts & Mandatory Guardrails
@@ -3827,10 +3871,12 @@ export function postProcessAIResponse(
   standard: AccountingStandard = 'SFRS_I'
 ): {
   messageText: string;
+  clarifications?: AccountingScenarioState["missingFields"];
   scenarioState: AccountingScenarioState;
   sourceMapFallbackTrace?: SourceMapFallbackTrace;
   groundingEvidence?: GroundingEvidenceTrace[];
 } {
+  const originalDecision = parsed;
   if (parsed && typeof parsed === 'object') {
     parsed = { ...parsed, effectiveDateOrTiming: undefined, uncertaintyDisclaimer: undefined };
   }
@@ -3843,6 +3889,52 @@ export function postProcessAIResponse(
     const canShowVerifiedSourceParagraphs = taxClaimsWereOmitted && groundedContext.evidenceQuality.eligibleRecords.length > 0;
     return renderIrasEvidenceResponse(parsed, groundedContext, userInput, deterministicScenario || null, standard,
       canShowVerifiedSourceParagraphs ? 'PROVIDER_NO_CLAIMS' : 'PROVIDER');
+  }
+  // Structured event choices are valid only for this turn's numbered sources.
+  // Never accept a monetary payload alongside a classification.
+  if (parsed?.economicEvents !== undefined || parsed?.missingFact !== undefined ||
+      (groundedContext.economicSources && parsed?.directGroups !== undefined)) {
+    const sources = groundedContext.economicSources;
+    const allowed = sources && !currentScenario && !groundedContext.missingFacts.length &&
+      groundedContext.classification.intent === 'TRANSACTION' &&
+      (!deterministicScenario || (deterministicScenario.scenarioType === 'UNRECOGNIZED' &&
+        !deterministicScenario.directGroups?.length && !deterministicScenario.missingFields?.length)) &&
+      JSON.stringify(sources) === JSON.stringify(economicSources(userInput));
+    return interpretEconomicEvents(allowed ? originalDecision : null, userInput);
+  }
+  // A provider may return only the non-cash side of a single payment.
+  // Restore the known rail only for an exact catalogue match and direction.
+  if (!currentScenario && groundedContext.singlePayment && parsed?.counterAccount === undefined &&
+      Array.isArray(parsed?.requiredAccounts) && parsed.requiredAccounts.length === 1) {
+    const account = parsed.requiredAccounts[0];
+    const selected = paymentAccounts.find(item => item.name === account?.accountName);
+    if (selected && account.category === selected.category &&
+        account.debitCredit === (selected.flow === 'in' ? 'CREDIT' : 'DEBIT') &&
+        account.amount === undefined && account.debit === undefined && account.credit === undefined) {
+      parsed = { ...parsed, counterAccount: selected.name, requiredAccounts: [] };
+    }
+  }
+  // Expand a single semantic choice only when the original evidence still
+  // establishes exactly the movement presented to the provider.
+  if (parsed?.counterAccount !== undefined) {
+    const movement = groundedContext.singlePayment;
+    const facts = movement && paymentFacts(userInput);
+    const selected = paymentAccounts.find(a => a.name === parsed.counterAccount);
+    const onlyChoice = [parsed.requiredAccounts, parsed.directGroups, parsed.journalEvents, parsed.missingFacts]
+      .every(value => value === undefined || (Array.isArray(value) && !value.length));
+    if (!currentScenario && onlyChoice && movement && facts && selected && selected.flow === facts.flow &&
+        (selected.name !== 'Bank Charges' || facts.suggested === 'Bank Charges') &&
+        (!facts.suggested || selected.name === facts.suggested) &&
+        movement.flow === facts.flow && movement.instrument === facts.instrument) {
+      const funds = { accountName: facts.instrument, category: 'ASSET' };
+      const other = { accountName: selected.name, category: selected.category };
+      const pair = facts.flow === 'in' ? [funds, other] : [other, funds];
+      parsed = { ...parsed, requiredAccounts: pair.map((account, index) => ({
+        ...account, debitCredit: index === 0 ? 'DEBIT' : 'CREDIT'
+      })) };
+    } else {
+      parsed = { missingFacts: ['Confirm the account and payment direction before posting.'] };
+    }
   }
   // If parsed is a compact decision (has directAnswer, treatment, decision, requiredAccounts, or lacks directGroups and messageText),
   // delegate to assembleDeterministicResponse which compiles the complete verified markdown, journal entries, and scenario state.
@@ -3886,11 +3978,12 @@ export function postProcessAIResponse(
   // If the deterministic accounting engine recognized this transaction and calculated authoritative entries,
   // the deterministic engine's directGroups and calculations govern the journal output.
   // Gemini is responsible for accounting interpretation, tax summaries, and narrative advisory.
-  const hasAuthoritativeDeterministicEntries =
-    deterministicScenario &&
+  const engineGroups = deterministicScenario?.directGroups?.length
+    ? deterministicScenario.directGroups
+    : deterministicScenario?.committedDirectGroups ?? [];
+  const hasAuthoritativeDeterministicEntries = deterministicScenario &&
     deterministicScenario.scenarioType !== 'UNRECOGNIZED' &&
-    deterministicScenario.directGroups &&
-    deterministicScenario.directGroups.length > 0;
+    (engineGroups.length > 0 || !!deterministicScenario.projectedGroups?.length);
 
   // Enforce Phase 2.2 Hardening: Authority status triad
   // Deterministic engine recognized transaction -> DETERMINISTIC (or CONDITIONAL if missing facts exist)
@@ -3906,26 +3999,30 @@ export function postProcessAIResponse(
   let directGroups: JournalEntryGroup[];
 
   if (hasAuthoritativeDeterministicEntries) {
-    directGroups = deterministicScenario.directGroups!.map((grp) => ({
+    directGroups = engineGroups.map((grp) => ({
       ...grp,
       authorityStatus: grp.authorityStatus || computedAuthorityStatus
     }));
   } else {
     // Validate and compute totals on AI-supplied directGroups
     directGroups = (Array.isArray(parsed.directGroups) ? parsed.directGroups : []).map((grp: any, gIdx: number) => {
-      const lines = (Array.isArray(grp?.lines) ? grp.lines : []).map((l: any, lIdx: number) => ({
-        id: l.id || `line-${gIdx}-${lIdx}`,
-        accountCode: l.accountCode || '1000',
-        accountName: l.accountName || 'Account',
-        category: l.category || 'ASSET',
-        debit: typeof l.debit === 'number' ? Math.round(l.debit * 100) / 100 : 0,
-        credit: typeof l.credit === 'number' ? Math.round(l.credit * 100) / 100 : 0,
-        foreignCurrency: l.foreignCurrency,
-        foreignDebit: l.foreignDebit,
-        foreignCredit: l.foreignCredit,
-        exchangeRate: l.exchangeRate,
-        lineExplanation: l.lineExplanation || ''
-      }));
+      grp ??= {};
+      const lines = (Array.isArray(grp?.lines) ? grp.lines : []).map((line: any, lIdx: number) => {
+        const l = line ?? {};
+        return {
+          id: l.id || `line-${gIdx}-${lIdx}`,
+          accountCode: l.accountCode || '1000',
+          accountName: typeof l.accountName === 'string' ? l.accountName : '',
+          category: l.category,
+          debit: l.debit === undefined ? 0 : typeof l.debit === 'number' ? l.debit : NaN,
+          credit: l.credit === undefined ? 0 : typeof l.credit === 'number' ? l.credit : NaN,
+          foreignCurrency: l.foreignCurrency,
+          foreignDebit: l.foreignDebit,
+          foreignCredit: l.foreignCredit,
+          exchangeRate: l.exchangeRate,
+          lineExplanation: l.lineExplanation || ''
+        };
+      });
 
       // Trade discount guardrail: Deducted directly from asset purchase cost (SFRS(I) 1-16 §16(a))
       // If an expense line was mistakenly generated for a trade discount, remove it
@@ -3964,6 +4061,7 @@ export function postProcessAIResponse(
       });
 
       return {
+        isHypothetical: Boolean(grp.isHypothetical),
         id: grp.id || `grp-${gIdx + 1}`,
         eventDate: formatSingaporeDate(grp.eventDate || new Date()),
         title: grp.title || `Entry Group ${gIdx + 1}`,
@@ -3979,13 +4077,28 @@ export function postProcessAIResponse(
     });
   }
 
-  // Safeguard: If AI response didn't supply directGroups (e.g. conceptual advisory query), preserve current
-  if (directGroups.length === 0 && currentScenario?.directGroups && currentScenario.directGroups.length > 0) {
-    directGroups = currentScenario.directGroups.map((grp) => ({
-      ...grp,
-      authorityStatus: grp.authorityStatus || computedAuthorityStatus
-    }));
-  }
+  const hypothetical = Boolean(groundedContext.semanticUnderstanding?.isHypothetical ||
+    groundedContext.semanticUnderstanding?.followUpAnalysis?.isHypothetical ||
+    deterministicScenario?.isHypothetical || parsed.isHypothetical);
+  const prior = (deterministicScenario?.committedDirectGroups ?? currentScenario?.committedDirectGroups ??
+    (currentScenario?.isHypothetical ? [] : currentScenario?.directGroups) ?? [])
+    .filter(group => !group.isHypothetical && group.authorityStatus !== 'AI_PROPOSED' && group.authorityStatus !== 'CONDITIONAL');
+  const priorCommitted = prior.length && validateJournalGroups(prior).isValid ? prior : [];
+  const projections = hasAuthoritativeDeterministicEntries && deterministicScenario.projectedGroups?.length
+    ? deterministicScenario.projectedGroups
+    : directGroups.filter(group => hypothetical || group.isHypothetical);
+  const actual = directGroups.filter(group => !hypothetical && !group.isHypothetical &&
+    !projections.some(projection => projection.id === group.id));
+  const invalidJournal = (actual.length > 0 && !validateJournalGroups(actual).isValid) ||
+    (projections.length > 0 && !validateJournalGroups(projections).isValid);
+  const rejectedProposal = invalidJournal && !hasAuthoritativeDeterministicEntries ? directGroups : undefined;
+  const projectedGroups = invalidJournal ? [] : projections.map(group => ({ ...group, isHypothetical: true }));
+  directGroups = invalidJournal ? [] : actual;
+  const committedDirectGroups = !deterministicScenario?.committedDirectGroups &&
+    hasAuthoritativeDeterministicEntries && directGroups.length &&
+    computedAuthorityStatus === 'DETERMINISTIC'
+    ? directGroups.filter(group => group.authorityStatus === 'DETERMINISTIC')
+    : priorCommitted;
 
   // If deterministic scenario provided keyParameters, prioritize them
   const keyParameters = (hasAuthoritativeDeterministicEntries && deterministicScenario.keyParameters && deterministicScenario.keyParameters.length > 0)
@@ -4064,9 +4177,12 @@ export function postProcessAIResponse(
     regulatoryMandatesSummary: mealInputTaxGuard.optionalText(selectedRegulatoryMandatesSummary),
     effectiveDateOrTiming: parsed.effectiveDateOrTiming || deterministicScenario?.effectiveDateOrTiming || currentScenario?.effectiveDateOrTiming,
     uncertaintyDisclaimer: uncertaintyDisclaimer || undefined,
-    authorityStatus: computedAuthorityStatus,
+    authorityStatus: invalidJournal ? 'CONDITIONAL' : computedAuthorityStatus,
     keyParameters,
     directGroups,
+    committedDirectGroups,
+    projectedGroups,
+    isHypothetical: hypothetical || projectedGroups.length > 0,
     statutoryAdvisory: statutoryAdvisory.length > 0 ? statutoryAdvisory : undefined,
     assumptions: assumptions.length > 0 ? assumptions : undefined,
     missingFacts: groundedContext.missingFacts.length > 0 ? groundedContext.missingFacts : undefined,
@@ -4080,13 +4196,13 @@ export function postProcessAIResponse(
       leaseDiscountRateAnnual: deterministicScenario.leaseDiscountRateAnnual,
       leaseCommencementDate: deterministicScenario.leaseCommencementDate
     } : {}),
-    isComplete: groundedContext.missingFacts.length === 0 && retrievedEvidenceScope.length > 0,
+    isComplete: !invalidJournal && groundedContext.missingFacts.length === 0 && retrievedEvidenceScope.length > 0,
     missingFields: []
   };
 
-  return {
+  const response = {
     messageText: appendStatutorySourceFooter(
-      mealInputTaxGuard.text(parsed.messageText || ''),
+      invalidJournal ? 'Journal withheld because it failed accounting validation.' : mealInputTaxGuard.text(parsed.messageText || ''),
       scenarioState,
       retrievedEvidenceScope
     ),
@@ -4094,4 +4210,10 @@ export function postProcessAIResponse(
     sourceMapFallbackTrace: groundedContext.sourceMapFallbackTrace,
     groundingEvidence: buildGroundingEvidenceTrace(groundedContext)
   };
+  if (rejectedProposal) {
+    // Keep the standard rejection and amount clarification without exposing rejected entries.
+    scenarioState.directGroups = rejectedProposal;
+    enforceAccountingResponseGuardrails(response, undefined, currentScenario);
+  }
+  return response;
 }

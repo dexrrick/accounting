@@ -1,5 +1,5 @@
 import type { AuthoritativeSourceRecord } from '../standards/unifiedSourceModel';
-import { evaluateSingaporeTaxPractical } from './singaporeTaxCalculator';
+import { evaluateSingaporeTaxPractical, formCriteriaCoverPeriod } from './singaporeTaxCalculator';
 
 export interface IrasApplicationConclusion {
   text: string;
@@ -22,7 +22,7 @@ export function evaluateIrasApplications(
 ): IrasApplicationConclusion[] {
   const conclusions: IrasApplicationConclusion[] = [];
   const formRule = admittedLocalRecord(eligibleRecords, 'IRAS_FORM_CS_LITE_CRITERIA', targetDate);
-  if (formRule && /\bform\s+c-s(?:\s*\(lite\)|\s+lite)?\b/i.test(query)) {
+  if (formRule && formCriteriaCoverPeriod(query, targetDate) && /\bform\s+c-s(?:\s*\(lite\)|\s+lite)?\b/i.test(query)) {
     const creditClaim = /\b(?:claims?|claiming|will claim|intends? to claim)\s+(?:a\s+)?foreign\s+tax\s+credit\b/i.exec(query);
     if (creditClaim) {
       const before = query.slice(Math.max(0, creditClaim.index - 35), creditClaim.index);

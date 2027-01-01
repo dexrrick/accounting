@@ -22,6 +22,7 @@ export interface GuardrailViolation {
     | 'OWN_EQUITY_ASSET_PROHIBITED'
     | 'UNJUSTIFIED_FX_CALCULATION'
     | 'FUNCTIONAL_CURRENCY_FX_PROHIBITED'
+    | 'INVALID_LINE'
     | 'DOUBLE_ENTRY_IMBALANCE'
     | 'MISSING_AUTHORITATIVE_EVIDENCE'
     | 'SEMANTIC_FACT_CONTRADICTION';
@@ -159,7 +160,9 @@ export class AccountingGuardrailValidator {
     // Journal Integrity: Account category classification and direction contradictions
     const integrityResult = validateJournalGroups(groups);
     for (const issue of integrityResult.issues) {
-      if (issue.code === 'CATEGORY_MISMATCH' || issue.code === 'DIRECTION_CONTRADICTION') {
+      if (issue.code === 'INVALID_LINE') {
+        violations.push({ code: issue.code, message: issue.message, severity: 'ERROR' });
+      } else if (issue.code === 'CATEGORY_MISMATCH' || issue.code === 'DIRECTION_CONTRADICTION') {
         violations.push({
           code: 'SEMANTIC_FACT_CONTRADICTION',
           message: issue.message,

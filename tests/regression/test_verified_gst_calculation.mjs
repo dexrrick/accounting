@@ -107,3 +107,35 @@ assert.equal(computeVerifiedStandardGst(tooLargeAmount, records), undefined,
 
 assert.ok(source2023.sourceText.includes('8%') && source2024.sourceText.includes('9%') && source2022.sourceText.includes('7%'));
 console.log('PASS | Verified source-driven standard GST calculation');
+
+// A practical gross/net split may rely on the admitted statutory rate
+// alone when the official guidance page is unavailable.
+const {evaluateSingaporeTaxPractical} = await import('../../src/services/singaporeTaxCalculator.ts');
+const gross = 'Singapore local sale SGD 2000 including 9% GST. Split net and tax.';
+const practical = (records, query = gross) => evaluateSingaporeTaxPractical(query,records);
+const split = practical([source2024])[0];
+assert.equal(split?.sourceRecordId, 'GST_RATE_9_PERCENT');
+assert.match(split.directAnswer, /165\.14/);
+assert.match(split.directAnswer, /1,?834\.86/);
+for (const bad of [
+  [], [source2023], [source2024,source2024],
+  [{...source2024,sourceText:'10% from and including 1 January 2024'}],
+  [{...source2024,groundingEligible:false}],
+  [{...source2024,lastVerifiedDate:'2020-01-01'}],
+  [{...source2024,validFrom:'2099-01-01'}]
+]) assert.deepEqual(practical(bad),[]);
+for(const extra of [' Must we register?', ' Exempt sale.', ' The supplier is not registered.', ' In June 2023.']) {
+  assert.deepEqual(practical([source2024],gross+extra),[]);
+}
+
+const { illustrativeAllocation } = await import('../../src/services/singaporeTaxCalculator.ts');
+const capExample = 'Staff medical expenses SGD 500 against SGD 12000 qualifying remuneration. Assume a 3% cap.';
+assert.match(illustrativeAllocation(capExample),/unverified.*360\.00.*140\.00/);
+const worksExample = 'Eligible renovation costs SGD 9600 within cap. Four-year write-off.';
+assert.match(illustrativeAllocation(worksExample),/unverified.*4 years.*2,400\.00/);
+for (const example of [
+  capExample.replace('3%', 'normal'),capExample.replace('3%', '1% or 3%'),
+  capExample.replace('3%', 'not 3%'),capExample.replace('SGD', 'USD'),
+  worksExample.replace('Four-year','Annual'),worksExample+' Another 2 years.',
+  worksExample.replace('9600','9600.01')
+]) assert.equal(illustrativeAllocation(example),undefined,example);

@@ -1,4 +1,6 @@
-import type { AccountingScenarioState, JournalEntryGroup, JournalLine, QueryDomain, ExplicitAssumption, MissingFieldInfo, JournalAuthorityStatus, TransactionFact } from '../types/accounting';
+import { economicSources } from './economicEvents';
+import { translateEquity } from './equityTranslation';
+import type { AccountingStandard, AccountingScenarioState, JournalEntryGroup, JournalLine, QueryDomain, ExplicitAssumption, MissingFieldInfo, JournalAuthorityStatus, TransactionFact } from '../types/accounting';
 import { getExchangeRate } from '../services/frankfurterService';
 import { getCitation } from '../standards/standardsKnowledge';
 import { 
@@ -672,7 +674,7 @@ function getScopedFxEvidenceForClarification(
   return evidence.evidenceText.replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
-function resolvePendingShareFxRate(query: string, scenario?: AccountingScenarioState | null): AccountingScenarioState | undefined {
+function resolvePendingShareFxRate(query: string, standard: AccountingStandard, scenario?: AccountingScenarioState | null): AccountingScenarioState | undefined {
   if (scenario?.scenarioType !== 'EQUITY_INVESTMENT_FX' || scenario.isComplete) return undefined;
   if (scenario.missingFields.some(field => field.fieldKey === 'purchaseEventScope' || field.fieldKey === 'saleEventScope')) {
     return scenario;
@@ -706,7 +708,7 @@ function resolvePendingShareFxRate(query: string, scenario?: AccountingScenarioS
     fxSource: [...fxSources, `${sourceLabel} provided by user`].join('; '),
     missingFields
   };
-  return missingFields.length > 0 ? updated : buildForeignEquityJournal(updated);
+  return missingFields.length > 0 ? updated : buildForeignEquityJournal(updated, standard);
 }
 
 function findShareFxEventStart(text: string, actionIndex: number): number {
@@ -727,9 +729,10 @@ export async function parseAccountingQuery(
   query: string,
   currentScenario?: AccountingScenarioState | null,
   questionUnderstanding?: SemanticQuestionUnderstanding,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  standard: AccountingStandard = 'SFRS_I'
 ): Promise<AccountingScenarioState> {
-  const parsed = await parseAccountingQueryCore(query, currentScenario, questionUnderstanding, signal);
+  const parsed = await parseAccountingQueryCore(query, currentScenario, questionUnderstanding, signal, standard);
   if (
     extractExplicitTransactionDate(query).invalid &&
     (parsed.isComplete || (parsed.directGroups?.length ?? 0) > 0)
@@ -779,15 +782,16 @@ async function parseAccountingQueryCore(
   query: string,
   currentScenario?: AccountingScenarioState | null,
   questionUnderstanding?: SemanticQuestionUnderstanding,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  standard: AccountingStandard = 'SFRS_I'
 ): Promise<AccountingScenarioState> {
   // Apply the boundary before any scenario-specific follow-up or missing-field
   // resolution, so a new narrative cannot satisfy an old workflow by accident.
   if (currentScenario && startsNewAccountingScenario(query, currentScenario)) {
-    return parseAccountingQuery(query, null, questionUnderstanding, signal);
+    return parseAccountingQuery(query, null, questionUnderstanding, signal, standard);
   }
 
-  const pendingShareFxRate = resolvePendingShareFxRate(query, currentScenario);
+  const pendingShareFxRate = resolvePendingShareFxRate(query, standard, currentScenario);
   if (pendingShareFxRate) return pendingShareFxRate;
 
   const basicOwnerDrawingsFollowUp = resolveBasicOwnerDrawingsFollowUp(query, currentScenario);
@@ -820,7 +824,7 @@ async function parseAccountingQueryCore(
       const completedQuery = previousDate.test(currentScenario.rawQuery)
         ? currentScenario.rawQuery.replace(previousDate, suppliedDate)
         : `${currentScenario.rawQuery} ${suppliedDate}`;
-      return parseAccountingQuery(completedQuery, { ...currentScenario, missingFields: [] });
+      return parseAccountingQuery(completedQuery, { ...currentScenario, missingFields: [] }, undefined, signal, standard);
     }
     return { ...currentScenario, directGroups: [], isComplete: false };
   }
@@ -832,7 +836,7 @@ async function parseAccountingQueryCore(
     if (saysUnpaid !== saysInKind) {
       const clarifiedPhrase = saysUnpaid ? 'no monetary payment has been made' : 'non-cash consideration was delivered';
       const originalQuery = currentScenario.rawQuery.replace(/\bnon\s+monetary\s+payment(?:\s+has\s+been\s+made)?\b/i, clarifiedPhrase);
-      return parseAccountingQuery(originalQuery, null);
+      return parseAccountingQuery(originalQuery, null, undefined, signal, standard);
     }
     return {
       ...currentScenario,
@@ -849,7 +853,7 @@ async function parseAccountingQueryCore(
       if (magnitude === 'k' || magnitude === 'thousand') amount *= 1000;
       if (magnitude === 'm' || magnitude === 'million') amount *= 1000000;
       if (Number.isFinite(amount) && amount > 0) {
-        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null);
+        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null, undefined, signal, standard);
       }
     }
     return { ...currentScenario, directGroups: [], isComplete: false };
@@ -859,7 +863,7 @@ async function parseAccountingQueryCore(
     const unpaid = /\b(unpaid|not\s+paid|no\s+(?:cash|monetary)\s+payment)\b/i.test(query);
     const paid = /\b(paid|received|transferred)\b/i.test(query) && !unpaid;
     if (unpaid !== paid) {
-      return parseAccountingQuery(`${currentScenario.rawQuery} ${unpaid ? 'unpaid' : 'paid by bank'}`, null);
+      return parseAccountingQuery(`${currentScenario.rawQuery} ${unpaid ? 'unpaid' : 'paid by bank'}`, null, undefined, signal, standard);
     }
     return { ...currentScenario, directGroups: [], isComplete: false };
   }
@@ -872,7 +876,7 @@ async function parseAccountingQueryCore(
       if (magnitude === 'k' || magnitude === 'thousand') amount *= 1000;
       if (magnitude === 'm' || magnitude === 'million') amount *= 1000000;
       if (Number.isFinite(amount) && amount > 0) {
-        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null);
+        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null, undefined, signal, standard);
       }
     }
     return { ...currentScenario, directGroups: [], isComplete: false };
@@ -889,7 +893,7 @@ async function parseAccountingQueryCore(
       if (magnitude === 'k' || magnitude === 'thousand') amount *= 1000;
       if (magnitude === 'm' || magnitude === 'million') amount *= 1000000;
       if (Number.isFinite(amount) && amount > 0) {
-        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null);
+        return parseAccountingQuery(`${currentScenario.rawQuery} SGD ${amount}`, null, undefined, signal, standard);
       }
     }
     return { ...currentScenario, directGroups: [], isComplete: false };
@@ -917,7 +921,7 @@ async function parseAccountingQueryCore(
       else if (pendingField === 'oldCost') replyClause = `Old machine original cost is ${normalizedMoney}`;
       else if (pendingField === 'tradeInValue') replyClause = `Agreed trade-in value is ${normalizedMoney}`;
     }
-    const merged = await parseAccountingQuery(`${currentScenario.rawQuery}. ${replyClause}`, null, questionUnderstanding);
+    const merged = await parseAccountingQuery(`${currentScenario.rawQuery}. ${replyClause}`, null, questionUnderstanding, signal, standard);
     return {
       ...merged,
       rawQuery: query
@@ -2225,15 +2229,21 @@ async function parseAccountingQueryCore(
   // =========================================================================
   // SCENARIO -1.25: OWN-EQUITY CONTRIBUTION IN CASH OR IN KIND
   // =========================================================================
-  const isOwnEquityContribution =
+  // A paid issue by the reporting entity is different from buying someone
+  // else's shares. Only admit a single, fully funded local issue here.
+  const fundedIssue = /^(?:(?:we|the company|our company)\s+)?issued ordinary shares\b.*\bpaid into (?:the |our )?bank\b|^(?:an? )?(?:investor|shareholder) wired us\b.*\bfor newly issued ordinary shares\b/i.test(query) &&
+    !/\b(?:part\w*|unpaid|not|if|fees?|costs?|premium|balance|pending|another|subsidiary|failed|reversed|treasury|repurchase|then|subsequently)\b/i.test(query)
+    ? expenseAmountCents(query) : undefined;
+  const isOwnEquityContribution = Boolean(fundedIssue) || (
     /\b(owner|shareholder|founder)\b/i.test(q) &&
     /\b(own company|his company|her company|share capital)\b/i.test(q) &&
-    /\b(invested|contributed|subscribed|injected)\b/i.test(q);
+    /\b(invested|contributed|subscribed|injected)\b/i.test(q));
 
   if (isOwnEquityContribution) {
     const amountMatch = query.match(/(?:sgd|\$)\s*([\d,]+(?:\.\d+)?)\s*(k|m|million|thousand)?/i);
     let contributionAmount: number | undefined;
-    if (amountMatch?.[1]) {
+    if (fundedIssue) contributionAmount = Number(fundedIssue) / 100;
+    else if (amountMatch?.[1]) {
       contributionAmount = Number(amountMatch[1].replace(/,/g, ''));
       const magnitude = amountMatch[2]?.toLowerCase();
       if (magnitude === 'k' || magnitude === 'thousand') contributionAmount *= 1000;
@@ -2273,7 +2283,7 @@ async function parseAccountingQueryCore(
     const explicitlyUnpaid = explicitlyNoMonetaryPayment || /\b(unpaid|not\s+paid|payment\s+pending)\b/i.test(q);
     // An explicit cash contribution establishes that consideration has been paid;
     // do not misclassify it as an unpaid subscription merely because “paid” is absent.
-    const explicitlyPaid = isInKind || /\b(cash|paid|payment has been made|settled|delivered)\b/i.test(q);
+    const explicitlyPaid = Boolean(fundedIssue) || isInKind || /\b(cash|paid|payment has been made|settled|delivered)\b/i.test(q);
     const paymentKnown = explicitlyUnpaid || explicitlyPaid;
     const isPaid = !explicitlyUnpaid && explicitlyPaid;
     const hasAmount = Boolean(contributionAmount && contributionAmount > 0);
@@ -4814,7 +4824,12 @@ async function parseAccountingQueryCore(
   const isBusinessEquipmentAcquisition =
     /\b(equipment|computer server|server|computer|laptops?|monitors?|printers?|machinery|plant|furniture|desks?|chairs?|workstations?|hardware)\b/i.test(query) &&
     /\b(incurred|purchased|bought|acquired|purchase)\b/i.test(query);
-  if (isBusinessEquipmentAcquisition) {
+  // The single-asset template can only represent one price. Leave distinct
+  // priced journal events together for the linked journal compiler.
+  const sequence = isBusinessEquipmentAcquisition && !currentScenario &&
+    (economicSources(query)?.length ?? 0) > 1 && classifyQuestion(query);
+  if (isBusinessEquipmentAcquisition && !(sequence && sequence.journalEntryRequired &&
+      !sequence.taxAnalysisRequired && !sequence.regulatoryAnalysisRequired)) {
     const equipmentClauseIndex = rawClauses.findIndex(clause =>
       /\b(equipment|computer server|server|computer|laptops?|monitors?|printers?|machinery|plant|furniture|desks?|chairs?|workstations?|hardware)\b/i.test(clause) &&
       /\b(incurred|purchased|bought|acquired|purchase)\b/i.test(clause)
@@ -5624,12 +5639,12 @@ async function parseAccountingQueryCore(
     ...(saleQuote?.eventScopeAmbiguous ? ['saleFxRate'] : [])
   ];
   return addShareFxEventDisambiguation(
-    missingFields.length > 0 ? scenario : buildForeignEquityJournal(scenario),
+    missingFields.length > 0 ? scenario : buildForeignEquityJournal(scenario, standard),
     ambiguousFxEventScopes
   );
 }
 
-function buildForeignEquityJournal(scenario: AccountingScenarioState): AccountingScenarioState {
+function buildForeignEquityJournal(scenario: AccountingScenarioState, standard: AccountingStandard): AccountingScenarioState {
   const { saleDate, saleAmountForeign, functionalCurrency, transactionCurrency, assetName, quantity, fxSource } = scenario;
   const purchaseAmount = scenario.purchaseAmountForeign!;
   const acquisitionRate = scenario.purchaseFxRate!;
@@ -5639,20 +5654,13 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
   const disposalRateEquation = disposalRate === undefined
     ? undefined
     : formatFxRateEquation(disposalRate, transactionCurrency, functionalCurrency);
-  const initialCostCents = Math.round((purchaseAmount * acquisitionRate + Number.EPSILON) * 100);
-  const proceedsCents = saleAmountForeign !== undefined && disposalRate !== undefined
-    ? Math.round((saleAmountForeign * disposalRate + Number.EPSILON) * 100)
-    : 0;
-  const stockGainCents = saleAmountForeign !== undefined && disposalRate !== undefined
-    ? Math.round(((saleAmountForeign - purchaseAmount) * disposalRate + Number.EPSILON) * 100)
-    : 0;
-  const fxGainCents = saleAmountForeign !== undefined && disposalRate !== undefined
-    ? proceedsCents - initialCostCents - stockGainCents
-    : 0;
-  const initialCost = initialCostCents / 100;
-  const proceeds = proceedsCents / 100;
-  const stockGain = stockGainCents / 100;
-  const fxGain = fxGainCents / 100;
+  const financialStandard = standard === 'IFRS' ? 'IFRS 9' : 'SFRS(I) 9';
+  const currencyStandard = standard === 'IFRS' ? 'IAS 21' : 'SFRS(I) 1-21';
+  const cents = translateEquity(purchaseAmount, acquisitionRate, saleAmountForeign, disposalRate);
+  const initialCost = Number(cents.initial) / 100;
+  const proceeds = Number(cents.proceeds) / 100;
+  const stockGain = Number(cents.stock) / 100;
+  const fxGain = Number(cents.fx) / 100;
 
   // Build direct groups to guarantee explicit FX gain/loss separation in journal table
   const directGroups: JournalEntryGroup[] = [
@@ -5672,7 +5680,7 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
           foreignCurrency: transactionCurrency,
           foreignDebit: purchaseAmount,
           exchangeRate: acquisitionRate,
-          lineExplanation: `Initial fair value recognition under SFRS(I) 9 §5.1.1 translated at spot rate of ${acquisitionRateEquation}.`
+          lineExplanation: `Initial fair value recognition under ${financialStandard} §5.1.1 translated at spot rate of ${acquisitionRateEquation}.`
         },
         {
           id: 'line-buy-cr',
@@ -5691,12 +5699,12 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       totalCredit: initialCost,
       isBalanced: true,
       citations: [
-        getCitation('IFRS9_INITIAL_MEASUREMENT', 'SFRS_I'),
-        getCitation('IAS21_INITIAL_FOREIGN_CURRENCY', 'SFRS_I')
+        getCitation('IFRS9_INITIAL_MEASUREMENT', standard),
+        getCitation('IAS21_INITIAL_FOREIGN_CURRENCY', standard)
       ],
       rationalePoints: [
-        `Under SFRS(I) 9 §5.1.1: Financial assets at FVTPL are initially recognized at fair value.`,
-        `Under SFRS(I) 1-21 §21: A foreign currency transaction is recorded on initial recognition in functional currency using the spot exchange rate (${acquisitionRateEquation}).`
+        `Under ${financialStandard} §5.1.1: Financial assets at FVTPL are initially recognized at fair value.`,
+        `Under ${currencyStandard} §21: A foreign currency transaction is recorded on initial recognition in functional currency using the spot exchange rate (${acquisitionRateEquation}).`
       ]
     }
   ];
@@ -5729,7 +5737,7 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       }
     ];
 
-    if (stockGainCents > 0) {
+    if (cents.stock > 0) {
       disposalLines.push({
         id: 'line-sell-stock-gain',
         accountCode: '4510',
@@ -5739,7 +5747,7 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
         credit: stockGain,
         lineExplanation: `Stock appreciation gain of ${transactionCurrency} ${(saleAmountForeign - purchaseAmount).toLocaleString()} translated at disposal spot rate of ${disposalRateEquation}.`
       });
-    } else if (stockGainCents < 0) {
+    } else if (cents.stock < 0) {
       disposalLines.push({
         id: 'line-sell-stock-loss',
         accountCode: '5510',
@@ -5751,21 +5759,21 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       });
     }
 
-    if (fxGainCents > 0) {
+    if (cents.fx > 0) {
       disposalLines.push({
         id: 'line-sell-fx-gain',
         accountCode: '4600',
-        accountName: `Realized Foreign Exchange Gain (${transactionCurrency}/${functionalCurrency}) [P&L / SFRS(I) 1-21]`,
+        accountName: `Realized Foreign Exchange Gain (${transactionCurrency}/${functionalCurrency}) [P&L / ${currencyStandard}]`,
         category: 'REVENUE',
         debit: 0,
         credit: fxGain,
         lineExplanation: `Realized foreign currency appreciation on original investment capital of ${transactionCurrency} ${purchaseAmount.toLocaleString()} from ${acquisitionRateEquation} to ${disposalRateEquation}.`
       });
-    } else if (fxGainCents < 0) {
+    } else if (cents.fx < 0) {
       disposalLines.push({
         id: 'line-sell-fx-loss',
         accountCode: '5600',
-        accountName: `Realized Foreign Exchange Loss (${transactionCurrency}/${functionalCurrency}) [P&L / SFRS(I) 1-21]`,
+        accountName: `Realized Foreign Exchange Loss (${transactionCurrency}/${functionalCurrency}) [P&L / ${currencyStandard}]`,
         category: 'EXPENSE',
         debit: Math.abs(fxGain),
         credit: 0,
@@ -5775,7 +5783,7 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       disposalLines.push({
         id: 'line-sell-fx-gain-zero',
         accountCode: '4600',
-        accountName: `Realized Foreign Exchange Gain/Loss (${transactionCurrency}/${functionalCurrency}) [P&L / SFRS(I) 1-21]`,
+        accountName: `Realized Foreign Exchange Gain/Loss (${transactionCurrency}/${functionalCurrency}) [P&L / ${currencyStandard}]`,
         category: 'REVENUE',
         debit: 0,
         credit: 0,
@@ -5785,8 +5793,8 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
 
     const disposalTotalDebit = Math.round(disposalLines.reduce((s, l) => s + l.debit, 0) * 100) / 100;
     const disposalTotalCredit = Math.round(disposalLines.reduce((s, l) => s + l.credit, 0) * 100) / 100;
-    const stockLabel = stockGainCents >= 0 ? 'stock price appreciation' : 'fair value loss';
-    const fxLabel = fxGainCents >= 0 ? 'realized currency exchange gain' : 'realized currency exchange loss';
+    const stockLabel = cents.stock >= 0 ? 'stock price appreciation' : 'fair value loss';
+    const fxLabel = cents.fx >= 0 ? 'realized currency exchange gain' : 'realized currency exchange loss';
 
     directGroups.push({
       id: 'grp-disposal',
@@ -5798,11 +5806,11 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       totalCredit: disposalTotalCredit,
       isBalanced: disposalTotalDebit === disposalTotalCredit,
       citations: [
-        getCitation('IFRS9_EQUITY_CLASSIFICATION', 'SFRS_I'),
-        getCitation('IAS21_NON_MONETARY_FVTPL_FX', 'SFRS_I')
+        getCitation('IFRS9_EQUITY_CLASSIFICATION', standard),
+        getCitation('IAS21_NON_MONETARY_FVTPL_FX', standard)
       ],
       rationalePoints: [
-        `Under SFRS(I) 1-21 §23(c) & §28: Exchange differences arising on the settlement of monetary balances are recognized in profit or loss in the period.`,
+        `Under ${currencyStandard} §23(c) & §30, the exchange component of changes in fair value follows the FVTPL gain or loss into profit or loss.`,
         `Bifurcation Mandate: ${stockLabel} (${functionalCurrency} ${Math.abs(stockGain).toLocaleString()}) and ${fxLabel} (${functionalCurrency} ${Math.abs(fxGain).toLocaleString()}) are strictly separated into distinct P&L lines.`
       ]
     });
@@ -5810,17 +5818,17 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
 
   directGroups.forEach(g => { g.authorityStatus = 'DETERMINISTIC'; });
 
-  const stockSummaryLabel = stockGainCents >= 0
+  const stockSummaryLabel = cents.stock >= 0
     ? `Fair Value Stock Appreciation (${functionalCurrency} ${stockGain.toLocaleString()})`
     : `Fair Value Loss (${functionalCurrency} ${Math.abs(stockGain).toLocaleString()})`;
-  const fxSummaryLabel = fxGainCents >= 0
+  const fxSummaryLabel = cents.fx >= 0
     ? `Realized Foreign Exchange Gain (${functionalCurrency} ${fxGain.toLocaleString()})`
     : `Realized Foreign Exchange Loss (${functionalCurrency} ${Math.abs(fxGain).toLocaleString()})`;
 
   return {
     ...scenario,
     authorityStatus: 'DETERMINISTIC',
-    accountingTreatmentSummary: `Under SFRS(I) 9 §5.1.1 and SFRS(I) 1-21 §21, foreign currency equity investments at FVTPL are recognized at transaction spot exchange rates.${saleAmountForeign !== undefined ? ` Upon derecognition, result is explicitly bifurcated into ${stockSummaryLabel} and ${fxSummaryLabel}.` : ''}`,
+    accountingTreatmentSummary: `Under ${financialStandard} §5.1.1 and ${currencyStandard} §21, foreign currency equity investments at FVTPL are recognized at transaction spot exchange rates.${saleAmountForeign !== undefined ? ` Upon derecognition, result is explicitly bifurcated into ${stockSummaryLabel} and ${fxSummaryLabel}.` : ''}`,
     effectiveDateOrTiming: fxSource,
     underlyingTransaction: {
       transactionId: 'tx-apple-shares-1',
@@ -5846,8 +5854,8 @@ function buildForeignEquityJournal(scenario: AccountingScenarioState): Accountin
       { label: 'Disposal Proceeds', value: saleAmountForeign !== undefined && disposalRate !== undefined
         ? `${transactionCurrency} ${saleAmountForeign.toLocaleString()} at ${disposalRateEquation} = ${functionalCurrency} ${proceeds.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
         : 'No disposal provided', badge: 'Derecognition' },
-      { label: 'Fair Value Stock Gain', value: `${functionalCurrency} ${stockGain.toLocaleString(undefined, { minimumFractionDigits: 2 })}`, badge: 'SFRS(I) 9' },
-      { label: 'Realized FX Gain', value: `${functionalCurrency} ${fxGain.toLocaleString(undefined, { minimumFractionDigits: 2 })}`, badge: 'SFRS(I) 1-21', highlight: true }
+      { label: stockGain < 0 ? 'Fair Value Stock Loss' : 'Fair Value Stock Gain', value: `${functionalCurrency} ${Math.abs(stockGain).toLocaleString(undefined, { minimumFractionDigits: 2 })}`, badge: financialStandard },
+      { label: fxGain < 0 ? 'Realized FX Loss' : 'Realized FX Gain', value: `${functionalCurrency} ${Math.abs(fxGain).toLocaleString(undefined, { minimumFractionDigits: 2 })}`, badge: currencyStandard, highlight: true }
     ],
     isComplete: true,
     missingFields: []

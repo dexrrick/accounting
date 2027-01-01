@@ -1,3 +1,4 @@
+import { fetchGroq } from './groqQuota';
 import { formatAccountingHistory } from './conversationAccountingState';
 import type { AccountingStandard, AccountingScenarioState, ChatMessage } from '../types/accounting';
 import { DEFAULT_PROVIDER_SETTINGS, getOpenAICompatibleConfig, type AzureConfig, type OpenAIConfig, type ProviderSettings } from '../types/provider';
@@ -180,7 +181,10 @@ async function fetchWithTransientRetry(
 
     let res: Response;
     try {
-      res = await fetch(url, { ...init, signal: controller.signal });
+      const request = { ...init, signal: controller.signal };
+      res = new URL(url).hostname === 'api.groq.com'
+        ? await fetchGroq(url, request, attemptTimeoutMs, true)
+        : await fetch(url, request);
     } catch (netErr: any) {
       cleanupRequest();
       throwIfRequestAborted(signal);

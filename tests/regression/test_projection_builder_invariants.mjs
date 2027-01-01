@@ -55,6 +55,35 @@ const investment = {
   console.log('✓ supported FVOCI projection is balanced and retains authoritative IDs');
 }
 
+// Half-cent acquisition, opposite movements, losses and unchanged prices.
+for (const [sale, buyRate, sellRate, stock, fx] of [
+  [2, 1.005, 1.004, 1, 0],
+  [1.5, 1.004, 1.004, 0.5, 0.01],
+  [0.5, 1.3, 1.2, -0.6, -0.1],
+  [0.5, 1.3, 1.4, -0.7, 0.1],
+  [2, 1.3, 1.2, 1.2, -0.1],
+  [1, 1.3, 1.3, 0, 0]
+]) {
+  for (const requestedBasis of ['FVTPL', 'FVOCI']) {
+    const result = buildAccountingMeasurementProjection({
+      committedContext: context({ ...investment, totalAmount: 1, disposalAmount: sale,
+        acquisitionFxRate: buyRate, disposalFxRate: sellRate }),
+      requestedBasis
+    });
+    assert.ok(result.success, result.explanation);
+    const [purchase, disposal] = result.projectedGroups;
+    if (buyRate === 1.005) assert.equal(purchase.totalDebit, 1.01);
+    assert.ok(validateJournalBalance(disposal).isBalanced);
+    const changes = disposal.lines.slice(2);
+    const expected = requestedBasis === 'FVTPL' ? [stock, fx] : [Math.round((stock + fx) * 100) / 100];
+    assert.deepEqual(changes.map(line => line.credit - line.debit), expected.filter(Boolean));
+    for (const line of changes) {
+      assert.ok(line.debit >= 0 && line.credit >= 0);
+      if (requestedBasis === 'FVTPL') assert.equal(line.category, line.debit ? 'EXPENSE' : 'REVENUE');
+    }
+  }
+}
+
 // No accounting facts are fabricated when the committed record is incomplete.
 for (const missingFact of ['transactionId', 'currency', 'functionalCurrency', 'acquisitionFxRate', 'totalAmount', 'disposalFxRate']) {
   const incomplete = { ...investment };

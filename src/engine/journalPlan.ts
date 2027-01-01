@@ -3,6 +3,7 @@ import type { AccountCategory, JournalEntryGroup, JournalLine } from '../types/a
 import type { ConversationAccountingContext, OutstandingAccountBalance } from '../types/conversationState';
 import {
   defaultTransactionUnderstandingService as transactions,
+  hasAffirmativeCompletedSettlement,
   hasForeignCurrencyMention,
   hasUnresolvedMonetaryAmount
 } from '../services/transactionUnderstandingService';
@@ -55,6 +56,7 @@ interface GstSpec {
 }
 
 interface Event {
+  reuseClearedAccount?: boolean;
   source: string;
   title: string;
   debit?: Account;
@@ -186,7 +188,7 @@ export function pricedEventSources(query: string): string[] | undefined {
   return starts.map((start, i) => query.slice(start, starts[i + 1]).trim());
 }
 
-const ECONOMIC_ACTION_CLAUSE_REGEX = /\b(?:paid|pay(?:s|ing)?|received?|collect(?:ed|s|ing)?|settl(?:ed?|es|ing)|bought|buy(?:s|ing)?|purchas(?:ed?|es|ing)|acquir(?:ed?|es|ing)|sold|sell(?:s|ing)?|invoic(?:ed?|es|ing)|bill(?:ed|s|ing)?|borrow(?:ed|s|ing)?|lent|lend(?:s|ing)?|loan(?:ed|s|ing)?|repa(?:id|y|ys|ying)|remit(?:ted|s|ting)?|transfer(?:red|s|ring)?|deposit(?:ed|s|ing)?|withdraw(?:n|s|ing)?|drew|amortis(?:ed?|es|ing)|amortiz(?:ed?|es|ing)|depreciat(?:ed?|es|ing)|revers(?:ed?|es|ing)|cancel(?:led|ed|s|ing)?|void(?:ed|s|ing)?|return(?:ed|s|ing)?|refund(?:ed|s|ing)?|dispos(?:ed?|es|ing)|incur(?:red|s|ring)?|accru(?:ed?|es|ing)|declar(?:ed?|es|ing)|issu(?:ed?|es|ing)|wrote\s+off|write\s+off|written\s+off|recognis(?:ed?|es|ing)|recogniz(?:ed?|es|ing)|cleared|paid\s+off|charged)\b/i;
+const ECONOMIC_ACTION_CLAUSE_REGEX = /\b(?:reimburs(?:ed|ement)|wired|paid|pay(?:s|ing)?|received?|collect(?:ed|s|ing)?|settl(?:ed?|es|ing)|bought|buy(?:s|ing)?|purchas(?:ed?|es|ing)|acquir(?:ed?|es|ing)|sold|sell(?:s|ing)?|invoic(?:ed?|es|ing)|bill(?:ed|s|ing)?|borrow(?:ed|s|ing)?|lent|lend(?:s|ing)?|loan(?:ed|s|ing)?|repa(?:id|y|ys|ying)|remit(?:ted|s|ting)?|transfer(?:red|s|ring)?|deposit(?:ed|s|ing)?|withdraw(?:n|s|ing)?|drew|amortis(?:ed?|es|ing)|amortiz(?:ed?|es|ing)|depreciat(?:ed?|es|ing)|revers(?:ed?|es|ing)|cancel(?:led|ed|s|ing)?|void(?:ed|s|ing)?|return(?:ed|s|ing)?|refund(?:ed|s|ing)?|dispos(?:ed?|es|ing)|incur(?:red|s|ring)?|accru(?:ed?|es|ing)|declar(?:ed?|es|ing)|issu(?:ed?|es|ing)|wrote\s+off|write\s+off|written\s+off|recognis(?:ed?|es|ing)|recogniz(?:ed?|es|ing)|cleared|paid\s+off|charged)\b/i;
 const EXCLUSION_CLAUSE_REGEX = /^(?:please\s+)?(?:ignore|exclude|disregard|omit|skip|without|assume\s+no|no)\s+(?:gst|tax|depreciation|amorti[sz]ation|interest|discount|fx|foreign\s+exchange)\b|^no\s+gst\.?$/i;
 const OUTPUT_ONLY_CLAUSE_REGEX = /^(?:please\s+)?(?:show|prepare|provide|present|give|record|post|draft|generate|output|list|state|explain|compute|calculate|summari[sz]e)\s+(?:the\s+|me\s+|all\s+)?(?:journal(?:\s+entr(?:y|ies))?|accounting\s+entr(?:y|ies)|double\s+entr(?:y|ies)|entr(?:y|ies)|treatment|impact|answer)\b/i;
 const PERIOD_OR_SETTLEMENT_CUE_REGEX = /\b(?:paid|received?|collected|settled|bought|sold|invoiced|billed|depreciation|amorti[sz]ation|month|year|day|half|quarter|remaining|balance)\b/i;
@@ -377,7 +379,7 @@ const WORD_NUMBERS: Record<string, number> = {
   sixty: 60
 };
 
-function extractDurationsInUnit(text: string, targetUnit: 'MONTH' | 'YEAR' | 'DAY'): Set<number> {
+export function extractDurationsInUnit(text: string, targetUnit: 'MONTH' | 'YEAR' | 'DAY'): Set<number> {
   const out = new Set<number>();
   const addDuration = (count: number, unit: 'MONTH' | 'YEAR' | 'DAY') => {
     if (!Number.isInteger(count) || count <= 0) return;
@@ -446,8 +448,20 @@ function corroborateFraction(fraction: FractionSpec, source: string): boolean {
   return false;
 }
 
+// Only an immediately linked, unpriced payment against the sole open
+// payable may inherit its amount. Never borrow a balance from another turn.
+function completedLinkedPayment(source: string, balances: Map<number, LedgerEntry>, target: LedgerEntry | undefined): boolean {
+  if (!target?.payable || target.kind !== 'PAYABLE' ||
+      [...balances.values()].filter(b => b.remaining > 0).length !== 1 ||
+      !hasAffirmativeCompletedSettlement(source)) return false;
+  const statement = source.split(/[.!?;]/, 1)[0].trim();
+  return /^(?:we\s+)?(?:paid|settled)\s+by\s+bank(?:\s+(?:a|one|the following|next)\s+(?:day|week|month)(?:\s+later)?)?$/i.test(statement) &&
+    !/\b(?:part\w*|deposit|instal\w*|tranche|half|failed|cancelled|reversed|pending|disputed|unpaid|not|another|instead)\b|%/i.test(source);
+}
+
 function corroborateFullRemaining(source: string): boolean {
-  if (!/\b(?:remaining|balance|in\s+full|full(?:\s+(?:amount|settlement|payment))?|settled\s+in\s+full|paid\s+off|cleared|rest\s+of)\b/i.test(source)) {
+  if (/\b(?:not|never|pending|failed|reversed|cancelled|disputed|unpaid)\b/i.test(source)) return false;
+  if (!/\b(?:remaining|remainder|balance|in\s+full|full(?:\s+(?:amount|settlement|payment))?|settled\s+in\s+full|paid\s+off|cleared|rest\s+of)\b/i.test(source)) {
     return false;
   }
   if (/\b(?:half|part\s+of|partial(?:ly)?|deposit|install?ment|tranche)\b|%/i.test(source)) {
@@ -588,7 +602,23 @@ export function compileJournalPlan(
   let used = 0;
   let usedPriorContext = false;
 
-  for (const event of events) {
+  for (const proposed of events) {
+    let event = proposed;
+    if (proposed?.reuseClearedAccount !== undefined) {
+      // Only an explicit link to this plan can supply the other side.
+      // Never overwrite a conflicting proposal or guess a prior balance.
+      if (proposed.reuseClearedAccount !== true || !proposed.clears || proposed.clearsPrior !== undefined ||
+          proposed.fx || proposed.allocation || proposed.gst || proposed.paidVia || proposed.reverses ||
+          proposed.debits || proposed.credits || typeof proposed.source !== 'string') return;
+      const entry = balances.get(proposed.clears);
+      if (!entry || entry.fx || entry.remaining <= 0 || !['PAYABLE','RECEIVABLE'].includes(entry.kind)) return;
+      const funds = entry.payable ? proposed.credit : proposed.debit;
+      const side = entry.payable ? 'debit' : 'credit';
+      if (proposed[side] !== undefined || !account(funds) || funds.category !== 'ASSET' ||
+          !/^(?:cash at bank|bank(?: account)?)$/i.test(funds.name.trim()) ||
+          !/\b(?:bank|wired)\b/i.test(proposed.source)) return;
+      event = { ...proposed, [side]: { name: entry.account.name, category: entry.account.category } };
+    }
     if (!event || !label(event.title) || typeof event.source !== 'string' || !event.source.trim()) return;
 
     const start = query.indexOf(event.source, offset);
@@ -1202,7 +1232,9 @@ export function compileJournalPlan(
           if (txFacts.length > 1) return;
           let settleCents: number;
           if (settlementBasis === 'FULL_REMAINING') {
-            if (!corroborateFullRemaining(event.source)) return;
+            if (!corroborateFullRemaining(event.source) &&
+                !(clears === id - 1 && txFacts.length === 0 && credit.category === 'ASSET' && /^(?:cash at bank|bank(?: account)?)$/i.test(credit.name.trim()) &&
+                  completedLinkedPayment(event.source, balances, priorLedgerEntry))) return;
             settleCents = priorRemainingCents;
             if (txFacts.length === 1 && txFacts[0].valueCents !== settleCents) return;
             provenanceKind = 'DERIVED_SETTLEMENT';

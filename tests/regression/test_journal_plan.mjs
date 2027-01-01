@@ -39,23 +39,33 @@ const interpretation = {schemaVersion:2,jurisdiction:['Singapore'],authorityCand
   factsExplicitlyProvided:['SGD 1800 invoice','SGD 700 receipt'],confidence:0.99,issues:[issue]};
 const original = globalThis.fetch;
 const calls=[];
+let proposedPlan=plan;
 try {
   globalThis.fetch = async (url,init) => {
     const body = JSON.parse(init.body);
     const prompt = JSON.stringify(body);
     const value = prompt.includes('Interpret this question:') ? interpretation :
-      {transactionNature:'Bill and collection',treatment:'Recognise revenue once. The receipt reduces the receivable.',journalEvents:plan};
+      {transactionNature:'Bill and collection',treatment:'Recognise revenue once. The receipt reduces the receivable.',journalEvents:proposedPlan};
     calls.push(value === interpretation ? 'interpret' : prompt.includes('journalEvents') ? 'journal' : 'other');
     const data = {candidates:[{content:{parts:[{text:JSON.stringify(value)}]}}]};
     return String(url).includes('streamGenerateContent') ? new Response('data: '+JSON.stringify(data)+'\n') : Response.json(data);
   };
   const response = await processAccountingQuery(query,null,'SFRS_I','synthetic-test-gemini');
-  assert.deepEqual(calls, ['interpret', 'journal']);
+  assert.deepEqual(calls, ['interpret']);
+  assert.equal(response.scenarioState.scenarioType,'PAYMENT_DRAFT');
   assert.deepEqual(response.scenarioState.directGroups.map(g=>g.totalDebit),[1800,700]);
   assert.match(response.messageText,/1,800\.00/);
   assert.match(response.messageText,/700\.00/);
   assert.equal(updateCommittedJournalScenario(null,response.scenarioState,'SFRS_I'),null);
   assert.doesNotMatch(formatAccountingHistory(response.scenarioState),/Trade receivables/);
+  // An opening outside the local compiler still requires a provider plan.
+  calls.length=0;
+  const alternate = query.replace('Billed','Issued an invoice for');
+  proposedPlan = plan.map(e=>({...e,source:e.source.replace('Billed','Issued an invoice for')}));
+  const proposed=await processAccountingQuery(alternate,null,'SFRS_I','synthetic-test-gemini');
+  assert.deepEqual(calls,['interpret','journal']);
+  assert.deepEqual(proposed.scenarioState.directGroups.map(g=>g.totalDebit),[1800,700]);
+  assert.equal(updateCommittedJournalScenario(null,proposed.scenarioState,'SFRS_I'),null);
 } finally { globalThis.fetch=original; }
 let state = await parseAccountingQuery('Borrowed SGD 5000 from bank and proceeds received in bank.');
 for (const n of [7000,7500]) {
@@ -87,6 +97,23 @@ const {withoutExcludedGst} = await import('../../src/engine/basicTransactions.ts
 assert.doesNotMatch(withoutExcludedGst('Show entries, ignoring GST.'), /GST/);
 for (const q of ['Do not ignore GST.', 'GST applies. Ignore GST.', 'Can we ignore GST?', 'Do not disregard GST.']) {
   assert.equal(withoutExcludedGst(q), q);
+}
+
+// The bank leg and a unique open event suffice for explicit account reuse.
+{
+  const receipt = { ...plan[1], credit: undefined, reuseClearedAccount: true };
+  const replay = compileJournalPlan([plan[0],receipt],query);
+  assert.deepEqual(replay[1].lines.map(l=>[l.accountName,l.debit,l.credit]),[['Bank',700,0],['Trade receivables',0,700]]);
+  for (const change of [{clears:2},{clears:undefined},{credit:sales},{debit:ar},{clearsPrior:'x'}]) {
+    assert.equal(compileJournalPlan([plan[0],{...receipt,...change}],query),undefined);
+  }
+  const bill = {source:'Received a bill for SGD 540 for repairs.', title:'Bill',
+    debit:{category:'EXPENSE',name:'Repairs'}, credit:payable};
+  const payment = {source:'Paid SGD 400 by bank.',title:'Payment',credit:bank,clears:1,reuseClearedAccount:true};
+  const settle = p=>compileJournalPlan([bill,p],bill.source+' '+p.source);
+  assert.equal(settle(payment)[1].lines[0].accountName,payable.name);
+  assert.equal(settle({...payment,source:'Paid SGD 600 by bank.'}),undefined);
+  assert.equal(settle({...payment,source:'Paid SGD 400 in cash.'}),undefined);
 }
 
 const tax = await processAccountingQuery('Does 100% business use let a Singapore consulting firm deduct running costs for its own S-plate private car for income tax?',null,'SFRS_I');

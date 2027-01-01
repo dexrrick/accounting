@@ -1,3 +1,4 @@
+import { pacedFetch } from './providerPacing.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -1451,7 +1452,11 @@ async function main() {
   const offlineBenchmark100 = await runOfflineBenchmark100();
   const unseenAndAdversarial = await runUnseenAndAdversarial();
   const simulatedLiveProviders = await runSimulatedLiveProviders();
-  const liveProviderProbes = await runLiveProviderProbes();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = pacedFetch(originalFetch);
+  let liveProviderProbes;
+  try { liveProviderProbes = await runLiveProviderProbes(); }
+  finally { globalThis.fetch = originalFetch; }
 
   const report = {
     offlineBenchmark100,

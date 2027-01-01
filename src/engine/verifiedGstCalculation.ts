@@ -112,7 +112,7 @@ function datesAreAligned(query: string, targetDate?: string): string | undefined
   return transactionDate;
 }
 
-function getSourceRatePercent(record: AuthoritativeSourceRecord): string | undefined {
+export function getSourceRatePercent(record: AuthoritativeSourceRecord): string | undefined {
   const matches = [...record.sourceText.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*%(?!\w)/g)];
   if (matches.length !== 1) return undefined;
   const percentage = Number(matches[0][1]);
@@ -135,6 +135,14 @@ function isEligibleSection16RateRecord(record: AuthoritativeSourceRecord): boole
   if (record.sourceStatus === 'HISTORICAL' && !record.validTo) return false;
   if (record.validTo && (!/^\d{4}-\d{2}-\d{2}$/.test(record.validTo) || record.validTo < record.validFrom)) return false;
   return true;
+}
+
+// The caller supplies only evidence admitted for the request. Never resolve
+// conflicting rates by whichever source happened to be retrieved first.
+export function admittedSection16Rate(records: AuthoritativeSourceRecord[], date: string) {
+  const matches = records.filter(record => isEligibleSection16RateRecord(record) &&
+    record.validFrom! <= date && (!record.validTo || date <= record.validTo));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function roundRatioToInteger(numerator: bigint, denominator: bigint): bigint {
@@ -196,14 +204,9 @@ export function computeVerifiedStandardGst(
   const netCents = parseTaxExclusiveSgdCents(text);
   if (!transactionDate || netCents === undefined) return undefined;
 
-  const applicableRecords = records.filter(record => {
-    if (!isEligibleSection16RateRecord(record)) return false;
-    return record.validFrom! <= transactionDate && (!record.validTo || transactionDate <= record.validTo);
-  });
-  if (applicableRecords.length !== 1) return undefined;
-  const sourceRecord = applicableRecords[0];
-  const percentageText = getSourceRatePercent(sourceRecord);
-  if (!percentageText) return undefined;
+  const sourceRecord = admittedSection16Rate(records, transactionDate);
+  if (!sourceRecord) return undefined;
+  const percentageText = getSourceRatePercent(sourceRecord)!;
   const outputTaxCents = calculateOutputTaxCents(netCents, percentageText);
   if (outputTaxCents === undefined) return undefined;
   const invoiceTotalCents = netCents + outputTaxCents;

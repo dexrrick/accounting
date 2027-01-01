@@ -1263,7 +1263,10 @@ export class DeterministicSemanticExtractor {
       if (currency.source === 'unknown') {
         factsMissing.push('Currency is not specified');
       }
-      if (paymentStatus === 'unknown') {
+      // Releasing a previously received customer advance is non-cash.
+      const deferredIncomeRelease = /\b(?:customer advance|deferred revenue|unearned revenue)\b/i.test(q) &&
+        /\b(?:out of contract liabilities|already recorded|release from)\b/i.test(q);
+      if (paymentStatus === 'unknown' && !deferredIncomeRelease) {
         factsMissing.push('Settlement/payment timing is unspecified');
       }
       if (amount === undefined) {
@@ -1453,8 +1456,12 @@ export class DeterministicSemanticExtractor {
       q.includes('director paid a company expense') ||
       q.includes('company expense was settled');
 
+    // First-person postings identify whose books are involved without
+    // asserting incorporation or another legal form.
+    const ownBooks = /\bwe\b[^.!?;]*\b(?:wired|paid|refunded|billed|invoiced|capitali[sz]ed|transferred)\b/i.test(q) ||
+      /^(?:refunded|capitalised|capitalized)\s+/i.test(q);
     const reportingEntity = {
-      type: (isCompany ? 'company' : 'unknown') as 'company' | 'individual' | 'other' | 'unknown',
+      type: (isCompany ? 'company' : ownBooks ? 'other' : 'unknown') as 'company' | 'individual' | 'other' | 'unknown',
       description: isCompany ? 'Reporting entity is the corporate business' : undefined
     };
 
@@ -1686,6 +1693,7 @@ export class DeterministicSemanticExtractor {
       q.includes('paid') ||
       q.includes('received money') ||
       q.includes('settled') ||
+      (/\bwired\b/i.test(q) && hasAffirmativeCompletedSettlement(q.replace(/\bwired\b/gi, 'transferred'))) ||
       q.includes('transfer on') ||
       q.includes('bank transfer')
     ) {

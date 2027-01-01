@@ -61,8 +61,8 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     ],
     canonicalUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/conditions-for-claiming-input-tax',
     supplementaryOfficialSources: [{
-      title: 'IRAS — Purchase and Sale of Motor Vehicles',
-      url: 'https://www.iras.gov.sg/taxes/goods-services-tax-%28gst%29/claiming-gst-%28input-tax%29/common-scenarios---do-i-claim-gst/purchase-and-sale-of-motor-vehicles',
+      title: 'IRAS — Motor Vehicles Expenses',
+      url: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses',
       authority: 'IRAS'
     }],
     tags: ['blocked input tax', 'regulation 26', 'regulation 27', 'gst car claim', 'medical insurance gst', 'club subscriptions'],
@@ -71,7 +71,8 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     evidenceTier: 'OFFICIAL_GUIDANCE',
     isVerbatimText: false,
     sourceStatus: 'VERIFIED',
-    lastVerifiedDate: '2026-09-26',
+    validFrom: '2026-09-26', // Earliest reviewed snapshot of this unchanged summary.
+    lastVerifiedDate: '2026-12-28',
     reviewAuditCycleDays: 90
   },
 
@@ -338,11 +339,11 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     sectionOrSchedule: 'First Schedule — Compulsory Registration Application Deadline & Effective Date',
     ruleTitle: 'Compulsory GST Registration Application Deadline and Effective Date (Retrospective & Prospective Bases)',
     category: 'TAX_GST',
-    principle: 'Under Singapore compulsory GST registration rules: (1) Retrospective basis — if a business\'s taxable turnover at the end of any calendar year (1 January to 31 December) exceeds SGD 1,000,000, it must apply to IRAS for GST registration within 30 days of the end of that calendar year (by 30 January of the following year), and its effective date of GST registration will be 1 March of that following year (the first day of the month after the month following the end of the calendar year), from which date it must charge and account for GST on standard-rated supplies; (2) Prospective basis — if at any time there are reasonable grounds to expect taxable turnover in the next 12 months to exceed SGD 1,000,000 (such as signed contracts or business agreements), the business must apply for GST registration within 30 days from the date of the forecast, and its effective date of GST registration will be the 31st day from the date of the forecast.',
-    application: 'Distinguish the calendar-year retrospective test (apply by 30 January of Year+1, effective 1 March of Year+1) from an earlier mid-year prospective trigger (apply within 30 days of forecast, effective on the 31st day).',
+    principle: 'Taxable turnover includes standard-rated and zero-rated supplies but excludes exempt supplies (including otherwise exempt financial services that are zero-rated as international services), out-of-scope supplies and sales of capital assets. Under Singapore compulsory GST registration rules: (1) Retrospective basis — if a business\'s taxable turnover at the end of any calendar year (1 January to 31 December) exceeds SGD 1,000,000, it must apply to IRAS for GST registration within 30 days of the end of that calendar year (by 30 January of the following year), and its effective date of GST registration will be 1 March of that following year (the first day of the month after the month following the end of the calendar year), from which date it must charge and account for GST on standard-rated supplies; (2) Prospective basis — if at any time there are reasonable grounds to expect taxable turnover in the next 12 months to exceed SGD 1,000,000 (such as signed contracts or business agreements), the business must apply for GST registration within 30 days from the date of the forecast, with the effective date depending on when liability arose. For forecasts before 1 July 2025, registration takes effect on the 31st day after the forecast. For forecasts on or after 1 July 2025, registration takes effect 2 months from the forecast date.',
+    application: 'Distinguish the calendar-year retrospective test (apply by 30 January of Year+1, effective 1 March of Year+1) from an earlier mid-year prospective trigger (apply within 30 days of forecast, check the applicable forecast date).',
     practicalRules: [
       'Retrospective Basis: If taxable turnover for a calendar year exceeds SGD 1,000,000, submit the GST registration application by 30 January of the following year; effective date of registration is 1 March of that following year.',
-      'Prospective Basis: If at any time taxable turnover in the next 12 months is reasonably expected to exceed SGD 1,000,000, apply within 30 days of the forecast date; effective date of registration is the 31st day from that forecast date.'
+      'Prospective Basis: If at any time taxable turnover in the next 12 months is reasonably expected to exceed SGD 1,000,000, apply within 30 days of the forecast date. For forecasts before 1 July 2025, registration takes effect on the 31st day after the forecast. For forecasts on or after 1 July 2025, registration takes effect 2 months from the forecast date.'
     ],
     canonicalUrl: 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/gst-registration-deregistration/do-i-need-to-register-for-gst',
     tags: ['compulsory gst registration', 'effective date of registration', '30 january', '1 march', 'retrospective gst registration', 'prospective gst registration', '1 million taxable turnover'],
@@ -352,7 +353,7 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     isVerbatimText: false,
     effectiveDate: '2019-01-01',
     validFrom: '2019-01-01',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -381,7 +382,7 @@ import type { SingaporeStatuteRule } from './types';export const GST_STATUTE_RUL
     isVerbatimText: false,
     effectiveDate: '2024-01-01',
     validFrom: '2024-01-01',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-28',
     reviewAuditCycleDays: 90
   }
 

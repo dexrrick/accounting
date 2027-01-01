@@ -140,7 +140,8 @@ assert.equal(SINGAPORE_STATUTORY_REPOSITORY.GST_REG26_BLOCKED_INPUT_TAX.sourceSt
 assert.equal(SINGAPORE_STATUTORY_REPOSITORY.GST_REG26_BLOCKED_INPUT_TAX.sourceType, 'CURATED_SUMMARY');
 assert.equal(SINGAPORE_STATUTORY_REPOSITORY.GST_REG26_BLOCKED_INPUT_TAX.isVerbatimText, false);
 assert.ok(SINGAPORE_STATUTORY_REPOSITORY.GST_REG26_BLOCKED_INPUT_TAX.supplementaryOfficialSources?.some(
-  source => source.title === 'IRAS — Purchase and Sale of Motor Vehicles'
+  source => source.title === 'IRAS — Motor Vehicles Expenses' &&
+    source.url === 'https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/claiming-gst-(input-tax)/common-scenarios---do-i-claim-gst/Motor-Vehicles-Expenses'
 ));
 assert.equal(blockedInputAdvisory.isGstClaimable, undefined, 'General blocked-input-tax guidance has exceptions and cannot decide every claim.');
 assert.match(blockedInputAdvisory.keyRules.join(' '), /From 1 January 2023.*third party.*may be claimed/i);

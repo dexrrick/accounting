@@ -1,6 +1,7 @@
 import { compileJournalPlan, describeJournalPlan, journalEventSource } from './journalPlan';
 import { formatFinancialStatementImpact } from './accountingEngine';
 import type {
+  MissingFieldInfo,
   AccountingStandard,
   AccountingScenarioState,
   JournalEntryGroup,
@@ -101,6 +102,40 @@ export type CompactAIDecision = CompactStatutoryDecision & CompactAccountingDeci
   uncertaintyDisclaimer?: string;
 };
 
+// Normalize only presentation differences. Missing directions and competing
+// representations cannot be resolved by the assembler.
+function normalizeDecision(decision: CompactAIDecision): CompactAIDecision {
+  const invalid = { missingFacts: ['Confirm the account names, categories and debit or credit directions for each entry.'] };
+  const arrays = [decision.requiredAccounts, decision.journalEvents, decision.directGroups];
+  if (arrays.some(value => value !== undefined && !Array.isArray(value)) ||
+      arrays.filter(value => Array.isArray(value) && value.length).length > 1) return invalid;
+  if (decision.missingFacts !== undefined && (!Array.isArray(decision.missingFacts) ||
+      decision.missingFacts.some(fact => typeof fact !== 'string'))) return invalid;
+  for (const items of [decision.assumptions, decision.citations, decision.statuteReferences]) {
+    if (items !== undefined && (!Array.isArray(items) ||
+        items.some(item => !item || typeof item !== 'object' || Array.isArray(item)))) return invalid;
+  }
+  if (decision.directGroups?.some(group => !group || !Array.isArray(group.lines) ||
+      group.lines.some((line: unknown) => !line || typeof line !== 'object'))) return invalid;
+  if (!decision.requiredAccounts?.length) return decision;
+  const accounts: NonNullable<CompactJournalDecision['requiredAccounts']> = [];
+  for (const item of decision.requiredAccounts) {
+    if (!item || typeof item.accountName !== 'string' || typeof item.category !== 'string' ||
+        typeof item.debitCredit !== 'string') return invalid;
+    const accountName = item.accountName.trim();
+    const category = item.category.trim().toUpperCase();
+    const side = item.debitCredit.trim().toUpperCase();
+    const debitCredit = side === 'DR' ? 'DEBIT' : side === 'CR' ? 'CREDIT' : side;
+    if (!accountName || /[<>\r\n]/.test(accountName) || accountName.length > 120 ||
+        (category !== 'ASSET' && category !== 'LIABILITY' && category !== 'EXPENSE' &&
+         category !== 'REVENUE' && category !== 'EQUITY') ||
+        (debitCredit !== 'DEBIT' && debitCredit !== 'CREDIT')) return invalid;
+    accounts.push({ accountName, category, debitCredit,
+      rationale: typeof item.rationale === 'string' ? item.rationale : undefined });
+  }
+  return { ...decision, requiredAccounts: accounts };
+}
+
 /**
  * Deterministic Response Assembler
  * Takes a compact AI decision + deterministic engine state and deterministically
@@ -115,10 +150,12 @@ export function assembleDeterministicResponse(
   standard: AccountingStandard
 ): {
   messageText: string;
+  clarifications?: MissingFieldInfo[];
   scenarioState: AccountingScenarioState;
   sourceMapFallbackTrace?: SourceMapFallbackTrace;
   groundingEvidence?: GroundingEvidenceTrace[];
 } {
+  compact = normalizeDecision(compact);
   const userInput = typeof userInputOrScenario === 'string'
     ? userInputOrScenario
     : (typeof currentScenarioOrInput === 'string' ? currentScenarioOrInput : (deterministicScenario?.rawQuery || ''));
@@ -292,6 +329,44 @@ export function assembleDeterministicResponse(
         }
       };
     }
+  }
+
+  // The model can identify a material gap and still suggest both accounts.
+  // For a fresh journal, ask for the facts before compiling a proposal.
+  const pendingJournal = queryMode === 'TRANSACTION' && !currentScenario &&
+    !isHypotheticalQuery && !isRecognizedDeterministicFixture && !groundedContext.evidenceQuality &&
+    !groundedContext.classification.taxAnalysisRequired && !groundedContext.classification.regulatoryAnalysisRequired &&
+    (groundedContext.classification.journalEntryRequired || Boolean(groundedContext.singlePayment));
+  const requestedFacts = pendingJournal ? [...new Set((compact.missingFacts || [])
+    .map(f => f.trim()).filter(Boolean))] : [];
+  if (requestedFacts.length) {
+    const fields: MissingFieldInfo[] = requestedFacts.filter(fact =>
+      fact.length <= 220 && !/[<>[\]{}\r\n]|https?:|www\.|\b(?:password|pin|secret|credentials?|token|api key|otp)\b/i.test(fact)
+    ).slice(0, 5).map((fact, i) => ({
+      fieldKey: 'journalFact' + (i + 1), fieldName: 'Transaction detail',
+      prompt: /\?$|^(?:please |confirm |provide |specify )/i.test(fact) ? fact :
+        'Please confirm the following detail — ' + fact.replace(/[.:]+$/, '') + '.',
+      whyNeeded: 'This information affects the journal entry.'
+    }));
+    if (!fields.length) fields.push({
+      fieldKey: 'journalFacts', fieldName: 'Transaction details',
+      prompt: 'What happened, what amount was involved, and how was it settled?',
+      whyNeeded: 'The transaction cannot be established from the available facts.'
+    });
+    return {
+      messageText: '### Details needed before posting\n\n' + fields.map(f => '- ' + f.prompt).join('\n') +
+        '\n\nNo journal entry has been created.',
+      clarifications: fields,
+      scenarioState: {
+        rawQuery: userInput, scenarioType: 'UNRECOGNIZED', queryIntent: 'TRANSACTION',
+        transactionTitle: 'Pending journal details', authorityStatus: 'CONDITIONAL',
+        functionalCurrency: deterministicScenario?.functionalCurrency || 'SGD',
+        transactionCurrency: groundedContext.semanticUnderstanding?.currency?.value || 'SGD',
+        missingFacts: fields.map(f => f.prompt), missingFields: fields, directGroups: [], isComplete: false
+      },
+      sourceMapFallbackTrace: groundedContext.sourceMapFallbackTrace,
+      groundingEvidence: buildResponseGroundingEvidenceTrace(groundedContext)
+    };
   }
 
   if (hasAuthoritativeDeterministicEntries && (!isSettlementFollowUp || !settlementDelta?.resultingAccountingEvent || deterministicAlreadyComputedSettlement)) {

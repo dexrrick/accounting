@@ -9,7 +9,16 @@ export function getGuardrailErrorViolations(
   semanticUnderstanding?: TransactionUnderstanding,
   functionalCurrency?: string
 ): GuardrailViolation[] {
-  if (!semanticUnderstanding || groups.length === 0) return [];
+  if (!groups.length) return [];
+  if (!semanticUnderstanding) {
+    return validateJournalGroups(groups).issues.map(issue => ({
+      code: issue.code === 'INVALID_LINE' ? 'INVALID_LINE'
+        : issue.code === 'CATEGORY_MISMATCH' || issue.code === 'DIRECTION_CONTRADICTION'
+          ? 'SEMANTIC_FACT_CONTRADICTION' : 'DOUBLE_ENTRY_IMBALANCE',
+      message: issue.message,
+      severity: 'ERROR'
+    }));
+  }
   const validation = defaultAccountingGuardrails.validate(semanticUnderstanding, groups, functionalCurrency);
   return validation.violations.filter((v) => v.severity === 'ERROR');
 }

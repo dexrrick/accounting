@@ -23,11 +23,16 @@ export function planAccountingRequest(original: string, history: ChatMessage[], 
   const scoped = candidate !== original;
   const projected = scoped ? classifyQuestion(candidate) : undefined;
   const excludeGst = projected && !projected.taxAnalysisRequired && !projected.regulatoryAnalysisRequired &&
-    !/\b(?:tax\w*|iras|gst|deduct\w*|allowances?|exempt\w*|claim\w*)\b/i.test(candidate);
+    !hasTaxCue(candidate);
   const query = excludeGst ? candidate : original;
   return {
     original, query, journal,
     history: excludeGst && current ? [{ ...current, text: query }] : history,
     classification: excludeGst ? projected : classifyQuestion(original)
   };
+}
+
+// A completed bank deduction describes settlement, not deductibility.
+export function hasTaxCue(candidate: string) {
+  return /\b(?:tax\w*|iras|gst|deduct\w*|allowances?|exempt\w*|claim\w*)\b/i.test(candidate.replace(/\bbank (?:automatically )?deducted\b/gi, 'bank debited'));
 }

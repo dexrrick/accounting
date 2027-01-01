@@ -1,3 +1,4 @@
+import './test_advisory_claim_scope.mjs';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { readFile } from 'node:fs/promises';

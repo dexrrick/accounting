@@ -292,7 +292,7 @@ export const STANDARDS_REPOSITORY: Record<string, StandardRule> = {
     ifrsCode: 'IFRS 15 B21-B25',
     standardTitle: 'Revenue - right of return',
     paragraph: 'B21-B25',
-    principle: 'Recognise revenue for products not expected to be returned, a refund liability for expected refunds, and an asset for the right to recover returned products measured by reference to their former carrying amount.',
+    principle: 'Recognise revenue only for the consideration expected to be retained. Measure the refund liability at the consideration expected to be refunded to customers. Recognise a separate asset for the right to recover returned products at their former carrying amount less expected recovery costs and any decrease in value. Update both estimates at each reporting date.',
     application: 'Separate expected returns from revenue and cost of sales when control transfers with a return right.',
     sourceAuthority: 'Accounting Standards Council Singapore & IASB'
   },
@@ -411,13 +411,13 @@ export const STANDARDS_REPOSITORY: Record<string, StandardRule> = {
     reviewAuditCycleDays: 365
   },
   SFRS_I_1_8_POLICIES_ESTIMATES_ERRORS: {
-    code: 'SFRS(I) 1-8 / IAS 8 §14, §19, §32 & §42',
-    sfrsCode: 'SFRS(I) 1-8 §14, §19, §32 & §42',
-    ifrsCode: 'IAS 8 §14, §19, §32 & §42',
+    code: 'SFRS(I) 1-8 / IAS 8 §14, §19, §32–38 & §42',
+    sfrsCode: 'SFRS(I) 1-8 §14, §19, §32–38 & §42',
+    ifrsCode: 'IAS 8 §14, §19, §32–38 & §42',
     standardTitle: 'Accounting Policies, Changes in Accounting Estimates and Errors',
-    paragraph: '§14, §19, §32 & §42',
-    principle: 'An entity shall change an accounting policy only if the change is required by an SFRS(I) or results in more reliable and relevant information (§14). Changes in accounting policy are accounted for retrospectively (§19). The effect of a change in an accounting estimate (e.g. useful life, residual value, bad debt allowance percentage) shall be recognized prospectively by including it in profit or loss in the period of change and future periods (§32). Material prior period errors must be corrected retrospectively in the first set of financial statements authorised for issue after their discovery by restating comparative amounts (§42).',
-    application: 'Revising straight-line depreciation useful life from 5 to 8 years is a prospective estimate change (§32). Uncovering unrecorded prior-year supplier invoices requires retrospective restatement of opening retained earnings (§42).',
+    paragraph: '§14, §19, §32–38 & §42',
+    principle: 'A revised useful life based on new information is a change in accounting estimate. Apply it prospectively in the current and future periods affected (§36–38). Depreciate the remaining carrying amount less revised residual value over the revised remaining useful life. Material prior-period errors generally require retrospective restatement (§42). For accounting policy changes, follow applicable transition provisions or generally apply the change retrospectively (§19).',
+    application: 'Revising straight-line depreciation useful life from 5 to 8 years is a prospective estimate change (§36–38). Uncovering unrecorded prior-year supplier invoices requires retrospective restatement of opening retained earnings (§42).',
     sourceAuthority: 'Accounting Standards Council Singapore & IASB',
     validFrom: '2018-01-01',
     lastVerifiedDate: '2026-09-01',

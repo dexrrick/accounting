@@ -1,3 +1,5 @@
+import { translateEquity } from './equityTranslation';
+import { validateJournalGroups } from '../verification/journalIntegrity';
 import type {
   JournalEntryGroup,
   JournalAuthorityStatus
@@ -200,13 +202,13 @@ export function buildAccountingMeasurementProjection(params: {
     ['acquisitionFxRate', tx.acquisitionFxRate],
     ['totalAmount', tx.totalAmount]
   ];
-  if (tx.disposalAmount !== undefined && tx.disposalAmount !== null && tx.disposalAmount > 0) {
-    requiredFacts.push(['disposalFxRate', tx.disposalFxRate]);
+  if (tx.disposalAmount !== undefined && tx.disposalAmount !== null && tx.disposalAmount !== 0) {
+    requiredFacts.push(['disposalAmount', tx.disposalAmount], ['disposalFxRate', tx.disposalFxRate]);
   }
   const missingFacts = requiredFacts
     .filter(([name, value]) =>
       value === undefined || value === null || value === '' ||
-      ((name === 'acquisitionFxRate' || name === 'disposalFxRate' || name === 'totalAmount') &&
+      ((name === 'acquisitionFxRate' || name === 'disposalFxRate' || name === 'totalAmount' || name === 'disposalAmount') &&
         (typeof value !== 'number' || !Number.isFinite(value) || value <= 0))
     )
     .map(([name]) => name);
@@ -232,8 +234,9 @@ export function buildAccountingMeasurementProjection(params: {
   const totalAmt = tx.totalAmount!;
   const dispAmt = tx.disposalAmount;
 
-  const initialCostSGD = Math.round(totalAmt * buyFx * 100) / 100;
-  const proceedsSGD = dispAmt && sellFx ? Math.round(dispAmt * sellFx * 100) / 100 : 0;
+  const cents = translateEquity(totalAmt, buyFx, dispAmt || undefined, sellFx);
+  const initialCostSGD = Number(cents.initial) / 100;
+  const proceedsSGD = Number(cents.proceeds) / 100;
 
   const priorCommittedGroups = (committedContext.priorJournals && committedContext.priorJournals.length > 0)
     ? committedContext.priorJournals.filter(g => !g.isHypothetical)
@@ -303,7 +306,7 @@ export function buildAccountingMeasurementProjection(params: {
       // reporting dates), cumulative OCI gain equals disposal proceeds minus initial carrying cost.
       // When intermediate remeasurement events exist in committed history, the disposal entry derecognizes
       // the asset at its latest carrying amount, with any residual derecognition delta taken to OCI.
-      const totalOciGain = Math.round((proceedsSGD - initialCostSGD) * 100) / 100;
+      const totalOciGain = Number(cents.proceeds - cents.initial) / 100;
       const isOciGain = totalOciGain >= 0;
 
       const sellLines = [
@@ -350,7 +353,7 @@ export function buildAccountingMeasurementProjection(params: {
         eventDate: formatSingaporeDate(tx.disposalDate || new Date()),
         title: `Hypothetical Disposal & Derecognition (FVOCI)`,
         summary: `Disposal of equity investment under FVOCI`,
-        lines: sellLines,
+        lines: sellLines.filter(line => line.debit || line.credit),
         totalDebit: proceedsSGD,
         totalCredit: proceedsSGD,
         isBalanced: true,
@@ -423,8 +426,8 @@ export function buildAccountingMeasurementProjection(params: {
 
     // 2. Disposal Group
     if (proceedsSGD > 0) {
-      const stockGainSGD = Math.round((dispAmt! - totalAmt) * sellFx! * 100) / 100;
-      const fxGainSGD = Math.round(totalAmt * (sellFx! - buyFx) * 100) / 100;
+      const stockGainSGD = Number(cents.stock) / 100;
+      const fxGainSGD = Number(cents.fx) / 100;
 
       const sellLines = [
         {
@@ -452,22 +455,22 @@ export function buildAccountingMeasurementProjection(params: {
           lineExplanation: `Derecognition of carrying cost at acquisition spot rate`
         },
         {
-          id: 'l-fvtpl-sell-stockgain',
-          accountCode: '4510',
-          accountName: `Fair Value Gain on Shares (${assetTitle}) [P&L]`,
-          category: 'REVENUE' as const,
-          debit: 0,
-          credit: stockGainSGD,
-          lineExplanation: `Stock appreciation gain recognized in P&L`
+          id: stockGainSGD < 0 ? 'l-fvtpl-sell-stockloss' : 'l-fvtpl-sell-stockgain',
+          accountCode: stockGainSGD < 0 ? '5510' : '4510',
+          accountName: `Fair Value ${stockGainSGD < 0 ? 'Loss' : 'Gain'} on Shares (${assetTitle}) [P&L]`,
+          category: stockGainSGD < 0 ? 'EXPENSE' as const : 'REVENUE' as const,
+          debit: Math.max(0, -stockGainSGD),
+          credit: Math.max(0, stockGainSGD),
+          lineExplanation: 'Share price change translated at the disposal spot rate.'
         },
         {
-          id: 'l-fvtpl-sell-fxgain',
-          accountCode: '4600',
-          accountName: 'Realized Foreign Exchange Gain (USD/SGD) [P&L / SFRS(I) 1-21]',
-          category: 'REVENUE' as const,
-          debit: 0,
-          credit: fxGainSGD,
-          lineExplanation: `Realized foreign currency translation gain recognized in P&L`
+          id: fxGainSGD < 0 ? 'l-fvtpl-sell-fxloss' : 'l-fvtpl-sell-fxgain',
+          accountCode: fxGainSGD < 0 ? '5600' : '4600',
+          accountName: `Realized Foreign Exchange ${fxGainSGD < 0 ? 'Loss' : 'Gain'} (${txCurr}/${funcCurr}) [P&L / SFRS(I) 1-21]`,
+          category: fxGainSGD < 0 ? 'EXPENSE' as const : 'REVENUE' as const,
+          debit: Math.max(0, -fxGainSGD),
+          credit: Math.max(0, fxGainSGD),
+          lineExplanation: 'Translation difference after the share price change, including rounding.'
         }
       ];
 
@@ -479,13 +482,13 @@ export function buildAccountingMeasurementProjection(params: {
         eventDate: formatSingaporeDate(tx.disposalDate || new Date()),
         title: `Hypothetical Disposal & Derecognition (FVTPL)`,
         summary: `Disposal of equity investment under FVTPL`,
-        lines: sellLines,
+        lines: sellLines.filter(line => line.debit || line.credit),
         totalDebit: proceedsSGD,
         totalCredit: proceedsSGD,
         isBalanced: true,
         citations: [],
         rationalePoints: [
-          `Under SFRS(I) 9 & SFRS(I) 1-21: Investment at FVTPL recognizes stock appreciation and foreign exchange difference in profit or loss upon derecognition.`
+          `Under SFRS(I) 9 & SFRS(I) 1-21: Investment at FVTPL recognizes share price changes and foreign exchange difference in profit or loss upon derecognition.`
         ],
         authorityStatus: 'DETERMINISTIC'
       };
@@ -512,7 +515,7 @@ export function buildAccountingMeasurementProjection(params: {
   // Validate every generated group before presentation
   for (const grp of groups) {
     const bal = validateJournalBalance(grp);
-    if (!bal.isBalanced) {
+    if (!bal.isBalanced || !validateJournalGroups([grp]).isValid) {
       return {
         success: false,
         isHypothetical: true,

@@ -30,6 +30,15 @@ const missingDisposalRateQuery =
 const explicitRatesQuery =
   'A company primary currency is SGD. It acquired USD 1,000 of Apple shares on 13/11/2099 at USD/SGD spot rate of 1.30, then sold 300 shares for USD 1,100 on 15/12/2099 at USD/SGD spot rate of 1.31. What are the double entries?';
 
+for (const mode of ['IFRS', 'SFRS_I']) {
+  const result = await parseAccountingQuery(explicitRatesQuery, null, undefined, undefined, mode);
+  assert.equal(result.directGroups.length, 2);
+  const citations = result.directGroups.flatMap(group => group.citations.map(citation => citation.standard));
+  assert.equal(citations.length, 4);
+  assert.ok(citations.every(name => (mode === 'IFRS' ? /^(IFRS 9|IAS 21)/ : /^SFRS\(I\)/).test(name)));
+  assert.match(result.accountingTreatmentSummary, mode === 'IFRS' ? /IFRS 9.*IAS 21/ : /SFRS\(I\) 9.*SFRS\(I\) 1-21/);
+}
+
 const explicitDirectionQuery =
   'Our functional currency is SGD. We acquired USD 1,000 of Apple shares on 13/11/2025 at USD/SGD spot rate of 1.30, meaning one USD equals SGD 1.30.';
 const rateReply = 'The disposal USD/SGD spot rate is 1.31.';

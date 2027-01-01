@@ -274,9 +274,21 @@ const fabricatedCitation = {
   ...validCandidateCitation,
   officialSourceUrl: 'https://www.iras.gov.sg/taxes/fabricated-universal-meal-deduction'
 };
+// An empty journal must fail validation before the citation checks run.
+const emptyMeal = postProcessAIResponse({
+  messageText: unsupportedTaxClaim,
+  directGroups: [{ id: 'empty-meal', title: 'GST meal query', lines: [], citations: [validCandidateCitation] }]
+}, null, mechanicsQuestion, legacyMealGuardContext);
+assert.deepEqual(emptyMeal.scenarioState.directGroups, []);
+assert.match(emptyMeal.messageText, /INVALID_LINE/);
+assert.ok(!emptyMeal.messageText.includes(unsupportedTaxClaim));
+
 const processed = postProcessAIResponse({
   messageText: unsupportedTaxClaim,
-  directGroups: [{ id: 'provisional-e2e', title: 'GST meal query', lines: [], citations: [validCandidateCitation, fabricatedCitation] }]
+  directGroups: [{ id: 'provisional-e2e', title: 'GST meal query', lines: [
+    { accountName: 'Meals Expense', category: 'EXPENSE', debit: 100, credit: 0 },
+    { accountName: 'Bank', category: 'ASSET', debit: 0, credit: 100 }
+  ], citations: [validCandidateCitation, fabricatedCitation] }]
 }, null, mechanicsQuestion, legacyMealGuardContext);
 const processedGroup = processed.scenarioState.directGroups?.[0];
 assert.ok(!processed.messageText.includes(unsupportedTaxClaim),

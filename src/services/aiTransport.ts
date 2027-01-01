@@ -1,3 +1,4 @@
+import { fetchGroq } from './groqQuota';
 /**
  * Decoupled AI Transport Layer
  *
@@ -431,13 +432,16 @@ async function executeStructuredLlmCallOnce(
           signal: controller.signal
         };
 
-        let res = await fetch(url, request);
+        const dispatch = () => compatible.id === 'groq'
+          ? fetchGroq(url, request, timeoutMs - (performance.now() - startedAt), true)
+          : fetch(url, request);
+        let res = await dispatch();
         let retried = false;
         if (compatible.id === 'groq' && res.status === 400 && !controller.signal.aborted) {
           const body = await res.json().catch(() => undefined);
           if (body?.error?.code === 'json_validate_failed' && !controller.signal.aborted &&
               performance.now() - startedAt < timeoutMs) {
-            res = await fetch(url, request).catch(() => { throw toSafeProviderError(compatible.label, 400); });
+            res = await dispatch().catch(() => { throw toSafeProviderError(compatible.label, 400); });
             retried = true;
           }
         }

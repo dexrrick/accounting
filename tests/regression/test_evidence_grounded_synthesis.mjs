@@ -163,8 +163,13 @@ const supportedRule = quote;
   assert.equal(result.verification.admittedClaimIds[0], 'rule-1');
   assert.ok(result.verification.providerElapsedMs >= 0);
   const generationPacket = packetFrom(scripted.calls[0].prompt);
-  assert.equal(createHash('sha256').update(scripted.calls[0].prompt).digest('hex'),
+  assert.equal(generationPacket.evidencePassages[0].validFrom, '2026-09-26');
+  const originalPrompt = scripted.calls[0].prompt.replace('"validFrom":"2026-09-26",', '');
+  assert.equal(createHash('sha256').update(originalPrompt).digest('hex'),
     '310e53eb0e634b29e1262475444ded7a9098e98983bc29fa80cab0c13e60c048',
+    'The reviewed start date is the only change to the original serialized prompt.');
+  assert.equal(createHash('sha256').update(scripted.calls[0].prompt).digest('hex'),
+    'd4357a720181a141f86fbf69ddc6fe2ae3ca8094b680378dcd3dcb88dc1d343a',
     'An under-budget prompt retains the original byte serialization.');
   assert.equal(scripted.calls[0].prompt.includes('bindingRef'), false,
     'An under-budget prompt keeps its original expanded passage format.');
