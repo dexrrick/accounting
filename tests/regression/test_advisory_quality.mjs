@@ -93,6 +93,10 @@ try {
     prior=response.scenarioState;
     assert.match(response.messageText,expected);
     assert.equal(calls,1);
+    assert.equal(response.answerPath,'VERIFIED_SOURCE_GUIDANCE');
+    assert.equal(response.synthesisVerification,undefined);
+    assert.equal(response.sourceFormattingVerification.providerCalls,0);
+    assert.ok(response.sourceFormattingVerification.claims[0].admittedPassageIds.length);
     assert.equal(prior.officialAnswerLinks.length,1);
     assert.equal(prior.directGroups?.length??0,0);
     history.push({sender:'assistant',text:response.messageText,id:String(history.length),timestamp:new Date()});

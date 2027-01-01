@@ -132,6 +132,7 @@ export interface GeminiResponse {
   applicationConclusions?: IrasApplicationConclusion[];
   /** Source and response checks, separate from journal validation and model reasoning. */
   synthesisVerification?: GroundedSynthesisVerification;
+  sourceFormattingVerification?: GroundedSynthesisVerification;
   /** Routing/retrieval trace only; this does not itself establish answer grounding. */
   sourceMapFallbackTrace?: SourceMapFallbackTrace;
 }
@@ -1036,9 +1037,16 @@ async function processAccountingQueryWithinDeadline(
       ...response,
       messageText: attached.finalMessageText,
       displayFullAnswer: true,
-      answerPath: 'AI_GROUNDED_SYNTHESIS',
-      providerStatus: 'SUCCEEDED',
-      synthesisVerification: synthesis.verification,
+      // Semantic routing can use a provider even when no claims were generated.
+      ...(synthesis.sourceFormatted ? {
+        answerPath: 'VERIFIED_SOURCE_GUIDANCE',
+        providerStatus: response.providerStatus,
+        sourceFormattingVerification: synthesis.verification
+      } : {
+        answerPath: 'AI_GROUNDED_SYNTHESIS',
+        providerStatus: 'SUCCEEDED' as const,
+        synthesisVerification: synthesis.verification
+      }),
       scenarioState: {
         ...response.scenarioState,
         ...(attached.hasTrustedDeterministicGroups && attached.responseEngineGroups.length === 0

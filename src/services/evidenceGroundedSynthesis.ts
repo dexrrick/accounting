@@ -121,6 +121,7 @@ export interface GroundedSynthesisVerification {
 }
 
 export interface GroundedSynthesisResult {
+  sourceFormatted?: true;
   messageText: string;
   officialAnswerLinks: Array<{ title: string; url: string }>;
   verification: GroundedSynthesisVerification;
@@ -2621,7 +2622,7 @@ function renderSynthesis(
       if (!passage.canonicalUrl || !claim.supportIds.includes(passage.id)) continue;
       officialAnswerLinks.set(passage.canonicalUrl, { title: `${passage.authority}: ${passage.sourceTitle}`, url: passage.canonicalUrl });
     }
-    const references = links.filter(link => !cited.has(link));
+    const references = claim.kind === 'LIMITATION' ? links.filter(link => !cited.has(link)) : links;
     references.forEach(link => cited.add(link));
     lines.push([claim.text, ...references].join(' '));
   }
@@ -2815,6 +2816,7 @@ export async function tryGenerateGroundedSynthesis(
       const title = p.authority + ': ' + p.sourceTitle;
       const id = 'verified-threshold-' + p.id;
       return {
+        sourceFormatted: true,
         messageText: guide + '\n\n[' + title + '](<' + p.canonicalUrl + '>)',
         officialAnswerLinks: [{title, url:p.canonicalUrl}],
         verification: { sourceAdmission:'EXISTING_PIPELINE_ADMITTED', claimValidation:'DETERMINISTIC_PACKET_CHECKS',
