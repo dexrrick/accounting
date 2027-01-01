@@ -26,3 +26,17 @@ assert.equal(unresolvedPostingFacts('Accrue SGD 350 overtime. Hours are unknown.
 const mixed='Explain service revenue and output GST.';
 assert.match(serviceRevenueNote(mixed,'SFRS_I','Evidence incomplete',true),/SFRS\(I\) 15/);
 assert.equal(serviceRevenueNote(mixed+' A refundable deposit was received.','IFRS','Evidence incomplete',true),undefined);
+
+// Stated credit and an inferred unpaid invoice must remain distinguishable.
+const {parseAccountingQuery} = await import('../../src/engine/scenarioParser.ts');
+const {updateCommittedJournalScenario} = await import('../../src/services/committedJournal.ts');
+const acquisition = 'We acquired office equipment for SGD 3250';
+for (const [terms, assumed] of [[' on supplier credit',false],['',true]]) {
+  const state = await parseAccountingQuery(acquisition+terms+'.',null);
+  const group = state.directGroups[0];
+  assert.equal(group.authorityStatus,'CONDITIONAL');
+  assert.equal(group.lines[1].credit,3250);
+  assert.equal(Boolean(group.lines[1].assumptionId),assumed);
+  assert.equal(Boolean(state.assumptions?.length),assumed);
+  assert.equal(updateCommittedJournalScenario(null,state,'SFRS_I'),null);
+}
