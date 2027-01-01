@@ -1557,8 +1557,8 @@ export class DeterministicSemanticExtractor {
     const isOwnEquity =
       !isExternalInvestment && (
         q.includes('own company share capital') ||
-        q.includes('own company') ||
-        q.includes('our company') ||
+        ((q.includes('own company') || q.includes('our company')) &&
+          /\b(?:share capital|own shares|issued (?:ordinary )?shares|share subscription)\b/.test(q)) ||
         q.includes('share capital was issued') ||
         q.includes('issued one dollar of ordinary shares') ||
         q.includes('issued shares to the founder') ||

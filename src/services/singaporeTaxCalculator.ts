@@ -1029,3 +1029,19 @@ export function filterRedundantPracticalMissingFacts(
     return true;
   });
 }
+
+// Compare a single labelled SGD figure to the limit in both admitted tests.
+// This computes a number comparison only. It cannot establish liability.
+export function compareTaxableTurnover(query: string, rule: string) {
+  const limits = getSanitizedSgdMentions(rule).mentions;
+  if (limits.length !== 2 || limits[0].cents !== limits[1].cents) return;
+  const {mentions, text} = getSanitizedSgdMentions(query);
+  if (hasForeignCurrency(query) || text !== query || mentions.length !== 1 || /\b(?:not|less|more|under|over|below|above|between|about|around|approximately|excluding|including)\b|%/i.test(text)) return;
+  const amount = mentions[0];
+  if (!/\btaxable (?:turnover|sales|supplies)\s*(?:is|was|of|reaches?|totals?|equals?|:|=)?\s*$/i.test(text.slice(0,amount.index)) ||
+      /^\s*(?:billion|bn|b|crore|lakh|per month|monthly|[-–]|to\s+\d)/i.test(text.slice(amount.end)) ||
+      /\.\d{3,}/.test(amount.rawText)) return;
+  const threshold = limits[0].cents;
+  return {amount: formatSgdFromCents(amount.cents), limit: formatSgdFromCents(threshold),
+    comparison: amount.cents > threshold ? 'exceeds' : amount.cents === threshold ? 'equals' : 'is below'};
+}

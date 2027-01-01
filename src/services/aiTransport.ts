@@ -195,6 +195,9 @@ export function normalizeAzureEndpointUrl(endpoint: string): string {
   return cleaned;
 }
 
+// Scope observations to one request, including its retry attempts.
+export const geminiAttemptObservers = new WeakMap<AbortSignal, (durationMs: number, retry: boolean) => void>();
+
 /**
  * Executes a structured prompt against the active AI provider and returns the raw response text.
  */
@@ -208,8 +211,14 @@ export async function executeStructuredLlmCall(
   const retryEnabled = isGemini
     ? Boolean(options.retryGeminiTransientFailures || options.retryTransientFailures)
     : Boolean(options.retryTransientFailures);
+  const observe = isGemini && options.signal ? geminiAttemptObservers.get(options.signal) : undefined;
+  const executeAttempt = (opts: StructuredLlmOptions, retry = false) => {
+    const start = performance.now();
+    const result = executeStructuredLlmCallOnce(prompt, systemInstruction, providerOrApiKey, opts);
+    return observe ? result.finally(() => observe(performance.now() - start, retry)) : result;
+  };
   if (!retryEnabled) {
-    return executeStructuredLlmCallOnce(prompt, systemInstruction, providerOrApiKey, options);
+    return executeAttempt(options);
   }
 
   const startedAt = Date.now();
@@ -261,13 +270,13 @@ export async function executeStructuredLlmCall(
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
-      const pending = executeStructuredLlmCallOnce(prompt, systemInstruction, providerOrApiKey, {
+      const pending = executeAttempt({
         ...options,
         timeoutMs: attemptTimeoutMs,
         signal: attemptController.signal,
         retryGeminiTransientFailures: false,
         retryTransientFailures: false
-      });
+      }, attempt > 1);
       const result = await raceWithAttemptAbort(pending, attemptController.signal, () => attemptTimedOut, providerLabel);
       recordAttempt({
         attempt,

@@ -1,3 +1,4 @@
+import { geminiAttemptObservers } from './aiTransport';
 import { addMixedRuleContext, supplementOutputGst, serviceRevenueNote, accountingReference, supplementAdvisoryFallback } from './advisoryReferences';
 import { buildLocalJournalDraft } from '../engine/localJournalDraft';
 import { measureAsset } from '../engine/assetMeasurement';
@@ -550,6 +551,10 @@ export async function processAccountingQuery(
       }
     }
     const profiler = new RequestProfiler(userInput, profiledModel);
+    geminiAttemptObservers.set(deadline.signal, (durationMs, retry) => {
+      profiler.recordGeminiCall({ durationMs });
+      if (retry) profiler.recordRetry();
+    });
     let capturedDeterministicScenario: AccountingScenarioState | undefined;
     const plan = planAccountingRequest(userInput, chatHistory, Boolean(currentScenario || journalRecallProposal), outputPreference);
     const operation = () => processAccountingQueryWithinDeadline(
@@ -2521,7 +2526,7 @@ async function processAccountingQueryCore(
       return attachAmendmentProvenance(renderIrasEvidenceResponse({}, localContext, userInput, null, standard, 'LOCAL'));
     }
   }
-  const questionUnderstandingStarted = performance.now();
+
   requestCompletenessContext = createRequestCompletenessContext(userInput);
   const semanticConversation = relevantChatHistory.length
     ? buildAdvisoryConversation(relevantChatHistory, userInput)
@@ -2546,9 +2551,7 @@ async function processAccountingQueryCore(
   const rawQuestionUnderstanding = selectedJournalOnly || scopeTaxFact
     ? scopeSelectedPaymentJournal(userInput, providerQuestionUnderstanding, scopeTaxFact ? journalClassification : deterministicClassification, scopeTaxFact)
     : providerQuestionUnderstanding;
-  if (!['NO_PROVIDER', 'QUERY_TOO_LONG'].includes(rawQuestionUnderstanding.failure || '')) {
-    profiler.recordGeminiCall({ durationMs: performance.now() - questionUnderstandingStarted });
-  }
+
   // Transport has already applied its retry policy. Do not spend additional
   // extraction, generation and synthesis calls against the same exhausted quota.
   if (rawQuestionUnderstanding.failure === 'RATE_LIMITED') {

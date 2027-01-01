@@ -147,6 +147,9 @@ export function isAiFirstAdvisoryEligible(
   const normalizedQuery = normalizeAdvisoryText(query);
   const classification = classifyQuestion(normalizedQuery);
   if (classification.journalEntryRequired || classification.calculationRequired) return false;
+  // An explicit request for an authority's guidance needs admitted sources.
+  if (/\b(?:iras|acra|cpf|mom|mas)\b/i.test(normalizedQuery) && /\b(?:section|sec\.?)\s*\d/i.test(normalizedQuery)) return false;
+  if (/\b(?:iras|acra|cpf(?: board)?|mom|mas)(?:'s)?\s+(?:guidance|guidelines|rules|requirements)\b/i.test(normalizedQuery)) return false;
   if (evaluateSingaporeTaxPractical(normalizedQuery).length > 0) return false;
   if (isDefinitiveApplicabilityQuestion(normalizedQuery)) return false;
   if (isCaseSpecificStatutoryOutcomeQuestion(normalizedQuery)) return false;

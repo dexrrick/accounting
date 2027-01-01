@@ -174,7 +174,7 @@ export class RequestProfiler {
     else if (stage === 'grounding') this.groundingMs = ms;
     else if (stage === 'gemini_request') {
       this.geminiCallCount++;
-      this.geminiRequestMs = ms;
+      this.geminiRequestMs += ms;
     } else if (stage === 'verification') {
       this.verificationMs = ms;
       this.postProcessingMs += ms;
@@ -234,6 +234,10 @@ export class RequestProfiler {
     const wallClock = Math.round((performance.now() - this.startTime) * 100) / 100;
     const stageSum = Math.round((this.classificationMs + this.retrievalMs + this.groundingMs + this.geminiRequestMs + this.postProcessingMs) * 100) / 100;
     const totalMs = Math.max(wallClock, stageSum);
+    const stages = this.llmUsage.filter(entry => entry.provider === 'gemini');
+    const tokens = (key: 'inputTokens' | 'outputTokens' | 'thinkingTokens', fallback: number) =>
+      stages.some(stage => stage[key] !== undefined)
+        ? stages.reduce((sum, stage) => sum + (stage[key] ?? 0), 0) : fallback;
     const telemetry: RequestTelemetry = {
       query: this.query,
       query_mode: this.queryMode,
@@ -243,11 +247,11 @@ export class RequestProfiler {
       classification_ms: Math.round(this.classificationMs * 100) / 100,
       retrieval_ms: Math.round(this.retrievalMs * 100) / 100,
       grounding_ms: Math.round(this.groundingMs * 100) / 100,
-      gemini_call_count: this.geminiCallCount,
+      gemini_call_count: Math.max(stages.length, this.geminiCallCount),
       gemini_request_ms: Math.round(this.geminiRequestMs * 100) / 100,
-      gemini_input_tokens: this.geminiInputTokens,
-      gemini_output_tokens: this.geminiOutputTokens,
-      thinking_tokens: this.thinkingTokens,
+      gemini_input_tokens: tokens('inputTokens', this.geminiInputTokens),
+      gemini_output_tokens: tokens('outputTokens', this.geminiOutputTokens),
+      thinking_tokens: tokens('thinkingTokens', this.thinkingTokens),
       ...(this.llmUsage.length ? { llm_usage: [...this.llmUsage] } : {}),
       retry_count: this.retryCount,
       timeout_count: this.timeoutCount,
