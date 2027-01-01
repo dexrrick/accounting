@@ -538,3 +538,27 @@ export class CitationVerifier {
 }
 
 export const defaultCitationVerifier = new CitationVerifier();
+
+// Keep framework, standard and paragraph together. A number alone is ambiguous.
+export function hasUnsupportedAccountingCitation(
+  text: string,
+  passages: readonly { instrument: string; sourceTitle: string; section: string; verifiedQuote: string }[]
+): boolean {
+  const references = /\b(?:SFRS\s*\(I\)|SFRS|IFRS|IAS|FRS)\s*\d+(?:\s*[-–]\s*\d+)?\b/gi;
+  const normalize = (value: string) => value.toUpperCase().replace(/\s/g, '').replace(/–/g, '-');
+  for (const match of text.matchAll(references)) {
+    const identity = normalize(match[0]);
+    const tail = text.slice(match.index + match[0].length);
+    const before = text.slice(0, match.index);
+    const locator = /^(?:\.|[\s,]+(?:para(?:graph)?\.?|¶)\s*)(\d+[a-z]?(?:\.\d+)*(?:\([a-z0-9]+\))*)/i.exec(tail)?.[1] ??
+      /(?:para(?:graph)?\.?|¶)\s*(\d+[a-z]?(?:\.\d+)*(?:\([a-z0-9]+\))*)\s+of\s*$/i.exec(before)?.[1];
+    if (!passages.some(p => {
+      const titles = [p.instrument, p.sourceTitle].flatMap(value => value.match(references) ?? []);
+      if (!titles.some(title => normalize(title) === identity)) return false;
+      if (!locator) return true;
+      const section = p.section.replace(references, '').replace(/^[\s.,:–-]*(?:para(?:graph)?\.?|¶)?\s*/i, '');
+      return normalize(section.split(/[\s,:;]/)[0]) === normalize(locator);
+    })) return true;
+  }
+  return false;
+}

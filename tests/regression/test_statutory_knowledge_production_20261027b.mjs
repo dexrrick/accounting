@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const temporary = mkdtempSync(path.join(tmpdir(), 'statutory-native-knowledge-'));
 try {
   const output = path.join(temporary, 'answers.json');
-  execFileSync(process.execPath, [path.join(root, 'node_modules/tsx/dist/cli.mjs'),
+  execFileSync(process.execPath, ['--import', 'tsx', '--import', new URL('./statutoryFixtureDate.mjs', import.meta.url).href,
     path.join(root, 'scripts/evaluate_statutory_natural_20261027.mjs'),
     `--corpus=${path.join(root, 'tests/evaluation/statutory_knowledge_development_20261027b.json')}`,
     `--source-manifests=${path.join(root, 'tests/fixtures/statutoryKnowledge20261027b')}`, `--out=${output}`],
@@ -47,7 +47,7 @@ try {
     subject: 'Employment Act annual leave eligibility, entitlement, and proration',
     expectedScope: 'GENERAL_WITH_MISSING_FACTS'
   }] }, null, 2));
-  execFileSync(process.execPath, [path.join(root, 'node_modules/tsx/dist/cli.mjs'),
+  execFileSync(process.execPath, ['--import', 'tsx', '--import', new URL('./statutoryFixtureDate.mjs', import.meta.url).href,
     path.join(root, 'scripts/evaluate_statutory_natural_20261027.mjs'),
     `--corpus=${momCorpusPath}`,
     `--source-manifests=${path.join(root, 'tests/fixtures/statutoryKnowledge20261027b')}`,

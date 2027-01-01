@@ -3,12 +3,40 @@ import type { ChatMessage } from '../types/accounting';
 import type { ConversationAccountingContext } from '../types/conversationState';
 import { isSingleMonthlySalaryAmendment, resolveFactAmendment } from './factAmendmentService';
 import { detectObligationIdentity } from './obligationIdentity';
+import { hasMonetaryEvidence } from '../verification/journalIntegrity';
 
 export type ConversationRelation = 'RELATED' | 'NEW' | 'AMBIGUOUS';
 
 /** A journal-display request reads an existing result and should not be routed as a transaction. */
 export function isJournalDisplayRequest(query: string): boolean {
   return /^\s*(?:(?:where(?:\s+is|\s*'s)|what(?:\s+is|\s*'s))\s+(?:your\s+|the\s+|last\s+)?(?:double\s+entry|journal(?:\s+entry)?)|(?:show|repeat|display|give(?:\s+me)?|provide)\s+(?:(?:me\s+)?|your\s+|the\s+|last\s+)?(?:double\s+entry|journal(?:\s+entry)?))\s*\?*\s*$/i.test(query);
+}
+
+const FINANCIAL_STATEMENT_TARGET_PATTERN =
+  /\b(?:financial\s+statements?|balance\s+sheet|statement\s+of\s+financial\s+position|income\s+statement|profit\s+(?:and|&|or)\s+loss|p\s*&\s*l|pnl|statement\s+of\s+comprehensive\s+income|cash\s+flow\s+statement|statement\s+of\s+cash\s+flows|statement\s+of\s+changes\s+in\s+equity|sofp|soci)\b/i;
+const FINANCIAL_STATEMENT_IMPACT_CUE_PATTERN =
+  /\b(?:impact|effect|effects|affect(?:s|ed|ing)?|implication(?:s)?|consequence(?:s)?|reflect(?:ed|s)?|report(?:ed|s)?|present(?:ed|ation)?|appear(?:s)?)\b/i;
+const FINANCIAL_STATEMENT_DISPLAY_OR_QUESTION_PATTERN =
+  /(?:\?|\b(?:what|how|which|where|show|display|give|provide|explain|outline|summari[sz]e|tell|can|could|would)\b)/i;
+const EXCLUDED_FS_IMPACT_TRANSACTION_PATTERN =
+  /\b(?:journal(?:\s+entr(?:y|ies))?|double\s+entr(?:y|ies)|accounting\s+entr(?:y|ies)|bookkeeping\s+entr(?:y|ies)|debit(?:s)?\s+and\s+credit(?:s)?|what\s+if|suppose|assuming|bought|purchased|acquired|sold|disposed|borrowed|took\s+out|hired|leased|invoiced|billed|issued|paid|settled|remitted|received|collected|new\s+(?:case|scenario|situation|question|transaction|analysis|example|company))\b/i;
+
+/** Recognizes a follow-up asking purely for the financial statement impact of the existing scenario. */
+export function isFinancialStatementImpactRequest(query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return false;
+  if (!FINANCIAL_STATEMENT_TARGET_PATTERN.test(trimmed) ||
+      !FINANCIAL_STATEMENT_IMPACT_CUE_PATTERN.test(trimmed) ||
+      !FINANCIAL_STATEMENT_DISPLAY_OR_QUESTION_PATTERN.test(trimmed)) {
+    return false;
+  }
+  const hasMoney = typeof hasMonetaryEvidence === 'function'
+    ? hasMonetaryEvidence(trimmed)
+    : /(?:s?\$|\b(?:sgd|usd|eur|gbp|aud)\b)\s*\d|\b\d[\d,]*(?:\.\d+)?\s*(?:sgd|usd|eur|gbp|aud|dollars?)\b/i.test(trimmed);
+  if (hasMoney) return false;
+  if (hasAffirmativeResetDirective(trimmed) || hasExplicitSeparateTopicLead(trimmed)) return false;
+  if (EXCLUDED_FS_IMPACT_TRANSACTION_PATTERN.test(trimmed)) return false;
+  return true;
 }
 
 const DISCOURSE_SUBJECT_NOUNS = '(?:facts?|details?|scenario|scenarios|situation|situations|case|cases|example|examples|calculation|calculations|journal|journals|entry|entries|answer|discussion|conversation|analysis)';
@@ -552,7 +580,11 @@ export function assessConversationRelation(
 
   if (explicitNewSignal) return 'NEW';
   if (hasConflictingPriorSubject(query, relationScenario)) return 'AMBIGUOUS';
-  if (isJournalDisplayRequest(query) || (!explicitNewSignal && matchesCompatibleExplicitPriorReference(query.trim(), relationScenario))) return 'RELATED';
+  if (
+    isJournalDisplayRequest(query) ||
+    isFinancialStatementImpactRequest(query) ||
+    (!explicitNewSignal && matchesCompatibleExplicitPriorReference(query.trim(), relationScenario))
+  ) return 'RELATED';
   const payrollScenario = currentScenario?.scenarioType === 'PAYROLL_CPF_SALARY'
     ? currentScenario
     : committedScenario?.scenarioType === 'PAYROLL_CPF_SALARY' ? committedScenario : null;

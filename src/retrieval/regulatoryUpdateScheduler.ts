@@ -26,7 +26,12 @@ export async function runDueRegulatoryChecks(now = Date.now()): Promise<Authorit
   const due = getDueAuthorities(lastChecks, now);
   if (due.length === 0) return [];
   const result = await defaultLiveRegulatoryFeedService.checkForUpdates(undefined, { authorities: due });
-  for (const authority of due) lastChecks[authority] = now;
+  // Retry incomplete checks on the next hourly tick, without refetching successful peers.
+  if (result.syncState === 'OFFLINE') return [];
+  const incomplete = result.incompleteAuthorities ?? (result.syncState === 'FETCH_FAILED' ? due : []);
+  for (const authority of due) {
+    if (!incomplete.includes(authority)) lastChecks[authority] = now;
+  }
   writeLastChecks(lastChecks);
   if (result.hasUpdates || result.syncState === 'FETCH_FAILED') {
     window.dispatchEvent(new CustomEvent('regulatory-update-actionable', { detail: result }));

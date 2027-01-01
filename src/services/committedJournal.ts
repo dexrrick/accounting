@@ -12,7 +12,7 @@ import {
 import { extractAccountingContext } from './conversationAccountingState';
 import { detectObligationIdentity, extractObligationReference } from './obligationIdentity';
 import { defaultTransactionUnderstandingService } from './transactionUnderstandingService';
-import { isPendingRentPayment, resolveBasicOwnerDrawingsFollowUp, resolveConfirmedRentExpense } from '../engine/basicTransactions';
+import { isPrincipalRepayment, unresolvedPostingFacts, isPendingRentPayment, resolveBasicOwnerDrawingsFollowUp, resolveConfirmedRentExpense } from '../engine/basicTransactions';
 
 export interface JournalValidationContext {
   rawQuery?: string;
@@ -248,6 +248,13 @@ export function updateCommittedJournalScenario(
 
   const groups = outputGroups;
   const effectiveRawQuery = validationContext?.rawQuery ?? candidate.rawQuery;
+  if (effectiveRawQuery && unresolvedPostingFacts(effectiveRawQuery)) return priorScenario;
+  // Balance alone cannot distinguish a repayment from a drawdown.
+  if (effectiveRawQuery && isPrincipalRepayment(effectiveRawQuery) && groups.length === 1) {
+    const lines = groups[0].lines;
+    if (!lines.some(line => line.category === 'LIABILITY' && line.debit > 0) ||
+        !lines.some(line => line.category === 'ASSET' && line.credit > 0)) return priorScenario;
+  }
   const sameTransactionPrior = !resetPrevious && hasSameTransactionPriorMonetaryEvidence(priorScenario, candidate, effectiveRawQuery);
   const hasImageEvidence = hasVerifiedImageMonetaryEvidence(candidate) ||
     (!resetPrevious && hasVerifiedImageMonetaryEvidence(priorScenario) && sameTransactionPrior);
@@ -337,4 +344,44 @@ export function selectAccountingScenarioForRequest(
       group.authorityStatus === 'DETERMINISTIC' && !group.isHypothetical
     ) && validateJournalGroups(activeGroups).isValid;
   return activeHasActualJournal ? activeScenario : committedScenario;
+}
+
+// A revised proposal must never inherit an actual event, old calculation,
+// foreign amount, or a committed balance from the previous response.
+export function reviseProposedAmount(query: string, previous: AccountingScenarioState, standard: AccountingStandard): AccountingScenarioState | undefined {
+  if (!previous.rawQuery || previous.committedDirectGroups?.length || previous.projectedGroups?.length ||
+      previous.isHypothetical || previous.functionalCurrency !== 'SGD' ||
+      (previous.transactionCurrency && previous.transactionCurrency !== 'SGD') ||
+      previous.actualEvents?.length || previous.accountingEvents?.length || unresolvedPostingFacts(previous.rawQuery)) return;
+  const extract = (text: string) => defaultTransactionUnderstandingService.extractExplicitMonetaryMentionsSync(text);
+  const original = extract(previous.rawQuery);
+  const replacement = extract(query);
+  if (original.length !== 1 || replacement.length !== 1 || original[0].currency !== 'SGD' ||
+      replacement[0].currency !== 'SGD' || replacement[0].valueCents <= 0) return;
+  const {start,end,valueCents} = replacement[0];
+  if (start < 0 || end <= start || !/^(?:correction(?: to the (?:previous|last) entry)?|actually|i meant)[,: ]+\s*(?:the )?(?:actual |corrected )?amount (?:is|was|should be)\s*$/i.test(query.slice(0,start)) ||
+      !/^[.!]?(?:\s*(?:replace the (?:original|previous) amount and )?(?:show|display|give) (?:only )?the (?:corrected|updated|revised) (?:journal|entry|journal entry)[.!]?)?(?:\s*no (?:second|new|additional) transaction[.!]?)?$/i.test(query.slice(end))) return;
+  const groups = getDisplayableUncommittedJournalGroups(previous,standard);
+  const paymentDraft = previous.scenarioType === 'PAYMENT_DRAFT' && previous.isComplete &&
+    previous.authorityStatus === 'CONDITIONAL' && groups[0]?.authorityStatus === 'CONDITIONAL';
+  if (groups.length !== 1 || groups[0].lines.length !== 2 ||
+      (!paymentDraft && groups[0].authorityStatus !== 'AI_PROPOSED') ||
+      Math.round(groups[0].totalDebit * 100) !== original[0].valueCents ||
+      groups[0].lines.some(line => line.foreignCurrency || line.foreignDebit || line.foreignCredit || line.exchangeRate)) return;
+  const amount = valueCents / 100;
+  const authorityStatus = paymentDraft ? 'CONDITIONAL' as const : 'AI_PROPOSED' as const;
+  const title = paymentDraft ? 'Revised payment draft for review' : 'Revised proposal for review';
+  const group = {
+    id: groups[0].id, eventDate: groups[0].eventDate, title, summary: title, totalDebit: amount, totalCredit: amount,
+    authorityStatus, isBalanced: true, citations: [], rationalePoints: [],
+    lines: groups[0].lines.map(line => ({...line, debit: line.debit ? amount : 0, credit: line.credit ? amount : 0, lineExplanation: ''}))
+  };
+  if (!validateJournalGroups([group],{rawQuery:query}).isValid) return;
+  return {
+    rawQuery: query, scenarioType: paymentDraft ? 'PAYMENT_DRAFT' : 'UNIVERSAL', authorityStatus, transactionTitle:title,
+    functionalCurrency:'SGD', transactionCurrency:'SGD', queryIntent:'TRANSACTION', amount, missingFields:[],
+    directGroups:[group], isComplete:true,
+    factAmendments:[{field:'amount',priorValue:groups[0].totalDebit,value:amount,evidence:query,
+      confidence:1,source:'deterministic',timestamp:new Date().toISOString()}]
+  };
 }

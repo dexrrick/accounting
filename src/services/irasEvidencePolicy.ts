@@ -20,7 +20,7 @@ import {
 } from '../verification/claimEvidenceVerifier';
 import { computeVerifiedStandardGst } from '../engine/verifiedGstCalculation';
 import { evaluateIrasApplications } from './irasApplicationEvaluator';
-import { evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
+import { illustrativeAllocation, evaluateSingaporeTaxPractical, filterRedundantPracticalMissingFacts } from './singaporeTaxCalculator';
 import { hasVerifiedSourceUrlProvenance } from '../standards/approvedSourceRegistry';
 import { createIrasEvidencePresentation } from '../utils/irasEvidencePresentation';
 import { getGstMotorCarInputTaxExceptionKinds, supportGeneralIrasRuleConcept } from '../retrieval/irasRuleConceptSupport';
@@ -53,7 +53,7 @@ export function usesIrasEvidencePolicy(classification: QuestionClassificationRes
 
   const explicitTaxQuestion = Boolean(query?.split(/(?<=[.!?;])|\n/).some(clause =>
     /\b(?:gst|tax|iras|ir21|ir8a|withholding|deduct\w*|claim\w*|capital allowances?|section\s+(?:13w|14n)|zero[ -]rated|out[ -]of[ -]scope)\b/i.test(clause) &&
-    (/\b(?:can|whether|what|how|when|which|should|does|do we|is (?:it|this|the)|are (?:we|these)|explain|advise|assess|determine|confirm|calculate|compute|work\s+out|eligib\w*)\b/i.test(clause) ||
+    (/\b(?:can|whether|what|how|when|which|should|does|do we|is (?:it|this|the)|are (?:we|these)|explain|advise|assess|determine|confirm|calculate|compute|split|work\s+out|eligib\w*)\b/i.test(clause) ||
       /^\s*(?:is|are|was|were)\b[^?]*\?\s*$/i.test(clause))
   ));
   if (!classification.authorities.includes('IRAS') && !explicitTaxQuestion) return false;
@@ -61,7 +61,10 @@ export function usesIrasEvidencePolicy(classification: QuestionClassificationRes
   // a new tax-law determination. Keep ordinary accounting/event paths intact.
   return explicitTaxQuestion || !query || (classification.taxAnalysisRequired &&
     !classification.accountingAnalysisRequired && !classification.journalEntryRequired &&
-    /\?|\b(?:explain|advise|assess|determine|report)\b/i.test(query));
+    (/\?|\b(?:explain|advise|assess|determine|report)\b/i.test(query) ||
+      // A supported calculation can be requested as an imperative. Its
+      // candidate routes to evidence review and cannot establish the answer.
+      (classification.intent === 'STATUTORY_ADVISORY' && evaluateSingaporeTaxPractical(query).length > 0)));
 }
 
 const FALLBACK_QUOTE_STOPWORDS = new Set([
@@ -1176,6 +1179,11 @@ export function renderIrasEvidenceResponse(
         ((quality.status !== 'LOCAL_SUFFICIENT' && quality.status !== 'RETRIEVED_SUFFICIENT') ||
           Boolean(effectivePresentationQuality.uncoveredConcepts?.length))))) {
     lines.push('The available verified evidence does not cover the full tax question. I cannot establish the tax treatment from it.');
+    if (!calculation && !practicalEvaluations.length && !context.classification.multiAuthority &&
+        !applicationConclusions.length && quality.status === 'INSUFFICIENT') {
+      const illustration = illustrativeAllocation(query);
+      if (illustration) lines.push(illustration);
+    }
   }
   if (generalRuleGapMessage) lines.push(generalRuleGapMessage);
   for (const conclusion of applicationConclusions) {

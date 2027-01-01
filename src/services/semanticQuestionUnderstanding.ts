@@ -1005,11 +1005,11 @@ Choose each issue's operation by the requested output:
 - EXPLAIN_RULE for general principles or conditions without applying them to a case, including responsibilities and pre-application facts. Assign fact-gathering to the authority whose rule makes the facts relevant. Asking which facts are needed does not ask for eligibility or calculation.
 - EXPLAIN_INTERACTION only for a requested relationship between rules; multiple issues alone are not interaction.
 - FILING_REQUIREMENT for filing, reporting, or notification procedures; a requested withholding amount is CALCULATE, while a separately requested procedure is FILING_REQUIREMENT.
-- PREPARE_JOURNAL for requested entries, COMPARE for requested alternatives, otherwise OTHER.
+- PREPARE_JOURNAL for requested entries only. Use DETERMINE_TREATMENT for explanations. Bookkeeping alone (including missing facts or sequences): ACCOUNTING with ACCOUNTING_STANDARDS. GST facts or exclusions alone do not request advice. Keep both issues for mixed requests. COMPARE for requested alternatives, otherwise OTHER.
 
-Do not emit a requiresUserSpecificFacts field: the application derives case specificity and per-issue evidence from the query, independently of fact counts or hints. CALCULATE, DETERMINE_TREATMENT, and PREPARE_JOURNAL are always case-specific. CHECK_ELIGIBILITY is so only for a specific claimant or transaction. General rules, generic/class eligibility and "who can claim/qualifies" stay source-only even with parties, claims, conditions or example amounts. Audience is not a case fact; specificity does not imply missing facts. Root specificity ORs issue specificity and root-operation requirements; keep mixed issues' evidence independent. evidenceRequirement follows domain, operation and specificity. factsExplicitlyProvided holds only user-supplied facts, excluding hypotheticals and general conditions.
+Do not emit a requiresUserSpecificFacts field: the application derives case specificity and per-issue evidence from the query. CALCULATE, DETERMINE_TREATMENT and PREPARE_JOURNAL are case-specific. CHECK_ELIGIBILITY is so only for a specific claimant or transaction. Generic eligibility and examples are source-only. Keep mixed issues' evidence independent. factsExplicitlyProvided excludes hypotheticals and general conditions.
 
-mappedTopicIds are optional hints. The application derives and retains independently recognized topics matching domain, population and authority. Leave uncertain hints empty and retain the issue. Describe questions without conclusions.
+mappedTopicIds are optional. If uncertain leave them empty and retain the issue. Describe questions without conclusions.
 
 Full V2 mixed journal-and-tax example: {"schemaVersion":2,"jurisdiction":["Singapore"],"authorityCandidates":["UNKNOWN"],"contextualAuthorities":[],"domain":"UNKNOWN","population":"UNKNOWN","primarySubject":"journal and tax deductibility","concepts":[{"concept":"expense accounting","role":"RELATED"},{"concept":"tax deductibility","role":"PRIMARY"}],"requestedOperation":"OTHER","factsExplicitlyProvided":[],"confidence":0.9,"issues":[{"subject":"expense journal","population":"COMPANY","domain":"ACCOUNTING","governingAuthorities":["ACCOUNTING_STANDARDS"],"contextualAuthorities":[],"operation":"PREPARE_JOURNAL","mappedTopicIds":[],"evidenceRequirement":"AUTHORITATIVE_SOURCE_AND_CASE_FACTS","confidence":0.9},{"subject":"company expense deduction eligibility","population":"COMPANY","domain":"IRAS_INCOME_TAX","governingAuthorities":["IRAS"],"contextualAuthorities":["ACCOUNTING_STANDARDS"],"operation":"CHECK_ELIGIBILITY","mappedTopicIds":[],"evidenceRequirement":"AUTHORITATIVE_SOURCE_AND_CASE_FACTS","confidence":0.9}]}`;
 
@@ -1161,6 +1161,7 @@ export async function interpretSemanticQuestion(
     temperature: 0,
     ...(callStructured === executeStructuredLlmCall ? {
       retryGeminiTransientFailures: true,
+      retryTransientFailures: typeof provider === 'object' && provider?.activeProvider === 'groq',
       captureTransportAttemptDiagnostics: transportAttempts,
       openAiStrictSchemaName: requiresFxEvidence ? 'semantic_question_fx_v2' : 'semantic_question_v2'
     } : {}),

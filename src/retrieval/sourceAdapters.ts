@@ -818,7 +818,8 @@ export interface IOfficialSourceAdapter {
 
   checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources?: AuthoritativeSourceRecord[]
+    currentSources?: AuthoritativeSourceRecord[],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null>;
 }
 
@@ -832,7 +833,8 @@ export class SSOUpdateAdapter implements IOfficialSourceAdapter {
 
   public async checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources: AuthoritativeSourceRecord[] = []
+    currentSources: AuthoritativeSourceRecord[] = [],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null> {
     const targetUrl = `${this.canonicalBaseUrl}/Act/COA1967`;
     const res = await retriever.fetchOfficialSource(targetUrl, {
@@ -841,6 +843,7 @@ export class SSOUpdateAdapter implements IOfficialSourceAdapter {
     });
 
     if (res.status !== 'SUCCESS' || !res.content) {
+      onIncomplete?.();
       return null;
     }
 
@@ -849,6 +852,7 @@ export class SSOUpdateAdapter implements IOfficialSourceAdapter {
 
     // Fail-closed: unextractable content cannot create an update
     if (extraction.extractionStatus !== 'EXACT') {
+      onIncomplete?.();
       return null;
     }
 
@@ -934,7 +938,8 @@ export class IRASUpdateAdapter implements IOfficialSourceAdapter {
 
   public async checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources: AuthoritativeSourceRecord[] = []
+    currentSources: AuthoritativeSourceRecord[] = [],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null> {
     const targetUrl = `${this.canonicalBaseUrl}/taxes/corporate-income-tax/basics-of-corporate-income-tax/corporate-income-tax-rate-and-rebates`;
     const res = await retriever.fetchOfficialSource(targetUrl, {
@@ -943,6 +948,7 @@ export class IRASUpdateAdapter implements IOfficialSourceAdapter {
     });
 
     if (res.status !== 'SUCCESS' || !res.content) {
+      onIncomplete?.();
       return null;
     }
 
@@ -950,6 +956,7 @@ export class IRASUpdateAdapter implements IOfficialSourceAdapter {
     const extraction = extractIRASProvision(res.content, 'Section 43');
 
     if (extraction.extractionStatus !== 'EXACT') {
+      onIncomplete?.();
       return null;
     }
 
@@ -1033,7 +1040,8 @@ export class ACRAUpdateAdapter implements IOfficialSourceAdapter {
 
   public async checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources: AuthoritativeSourceRecord[] = []
+    currentSources: AuthoritativeSourceRecord[] = [],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null> {
     const targetUrl = `${this.canonicalBaseUrl}/legislation/companies-act-1967`;
     const res = await retriever.fetchOfficialSource(targetUrl, {
@@ -1042,6 +1050,7 @@ export class ACRAUpdateAdapter implements IOfficialSourceAdapter {
     });
 
     if (res.status !== 'SUCCESS' || !res.content) {
+      onIncomplete?.();
       return null;
     }
 
@@ -1049,6 +1058,7 @@ export class ACRAUpdateAdapter implements IOfficialSourceAdapter {
     const extraction = extractACRAProvision(res.content, 'Thirteenth Schedule');
 
     if (extraction.extractionStatus !== 'EXACT') {
+      onIncomplete?.();
       return null;
     }
 
@@ -1132,7 +1142,8 @@ export class MOMUpdateAdapter implements IOfficialSourceAdapter {
 
   public async checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources: AuthoritativeSourceRecord[] = []
+    currentSources: AuthoritativeSourceRecord[] = [],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null> {
     const targetUrl = `${this.canonicalBaseUrl}/employment-practices/employment-act`;
     const res = await retriever.fetchOfficialSource(targetUrl, {
@@ -1141,6 +1152,7 @@ export class MOMUpdateAdapter implements IOfficialSourceAdapter {
     });
 
     if (res.status !== 'SUCCESS' || !res.content) {
+      onIncomplete?.();
       return null;
     }
 
@@ -1148,6 +1160,7 @@ export class MOMUpdateAdapter implements IOfficialSourceAdapter {
     const extraction = extractMOMProvision(res.content, 'Part IV');
 
     if (extraction.extractionStatus !== 'EXACT') {
+      onIncomplete?.();
       return null;
     }
 
@@ -1231,7 +1244,8 @@ export class CPFUpdateAdapter implements IOfficialSourceAdapter {
 
   public async checkForUpdates(
     retriever: ControlledWebRetriever,
-    currentSources: AuthoritativeSourceRecord[] = []
+    currentSources: AuthoritativeSourceRecord[] = [],
+    onIncomplete?: () => void
   ): Promise<RegulatoryUpdatePackage | null> {
     const targetUrl = `${this.canonicalBaseUrl}/employer/employer-obligations/cpf-contribution-rates`;
     const res = await retriever.fetchOfficialSource(targetUrl, {
@@ -1240,6 +1254,7 @@ export class CPFUpdateAdapter implements IOfficialSourceAdapter {
     });
 
     if (res.status !== 'SUCCESS' || !res.content) {
+      onIncomplete?.();
       return null;
     }
 
@@ -1247,6 +1262,7 @@ export class CPFUpdateAdapter implements IOfficialSourceAdapter {
     const extraction = extractCPFProvision(res.content, 'First Schedule');
 
     if (extraction.extractionStatus !== 'EXACT') {
+      onIncomplete?.();
       return null;
     }
 

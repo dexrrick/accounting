@@ -1,0 +1,90 @@
+{
+  "reviewDateUTC": "2026-12-27",
+  "method": "Manual review of public IRAS guidance and Singapore Statutes Online. Numbers refer to the source index. Hashes cover downloaded response bodies. Summaries remain curated and are not verbatim quotations.",
+  "sources": {
+    "1": {
+      "url": "https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P15-#pr15-",
+      "sha256": "2cfaf85c0caf01851a58088a8d6199ff1547478c9623a55ef4a93e237188b8a3",
+      "bytes": 2442473
+    },
+    "2": {
+      "url": "https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/business-expenses/tax-treatment-of-business-expenses-(m-r)",
+      "sha256": "15a455f95bbca10b818aae60cdf2812162c467b7b7253fc01ecde26c6d24fb3a",
+      "bytes": 305670
+    },
+    "4": {
+      "url": "https://www.iras.gov.sg/quick-links/tax-rates/corporate-income-tax-rates",
+      "sha256": "afeedef08747205e36b4450ecfceb7f9a50f27d9c31df7d9f442da27f2865cee",
+      "bytes": 293562
+    },
+    "5": {
+      "url": "https://www.iras.gov.sg/taxes/corporate-income-tax/form-c-s-form-c-s-(lite)-form-c-filing/overview-of-form-c-s-form-c-s-(lite)-form-c",
+      "sha256": "6a37f2b88ff8aaaf2f9fe2a2e02157132af0a3dd7de84a8b8d72d5198b6ef2d9",
+      "bytes": 269665
+    },
+    "8": {
+      "url": "https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/basic-guide-to-corporate-income-tax-for-companies",
+      "sha256": "52dee22fc300259de0ad62fd07b4cc2b355dd87d2764ab802998280a767dbd3e",
+      "bytes": 304376
+    },
+    "10": {
+      "url": "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/gst-registration-deregistration/do-i-need-to-register-for-gst",
+      "sha256": "7768580881c521a5b45ad721e79a1016352a3325f016909c615ba7f10ab07db9",
+      "bytes": 317688
+    },
+    "12": {
+      "url": "https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/corporate-income-tax-filing-season-2025",
+      "sha256": "d32a0d59fc033b6994718618c699792534de0a51e8d17b2304ac28103f0dcab5",
+      "bytes": 285096
+    },
+    "15": {
+      "url": "https://sso.agc.gov.sg/Act/ITA1947?ProvIds=P16-#pr19A-",
+      "sha256": "78f05051a8be2ba2b9eebe30661a05cdd616e6e2e543c17d527748b203e73f9e",
+      "bytes": 2187688
+    }
+  },
+  "review": {
+    "IRAS_GST_COMPULSORY_REGISTRATION_TIMELINE": [
+      [
+        10
+      ],
+      "Taxable turnover inclusions and exclusions, retrospective application by 30 January and registration 1 March. Prospective examples 2a and 2b distinguish the 31st day from two months at 1 July 2025."
+    ],
+    "ITA_SUTE_PTE_TAX_EXEMPTION": [
+      [
+        4
+      ],
+      "YA 2020 onwards tables, normal chargeable income bands, exclusions and direct shareholding throughout the basis period. The 20-shareholder ceiling applies in both branches."
+    ],
+    "ITA_SEC15_1_K_MOTOR_CAR": [
+      [
+        1,
+        2,
+        15
+      ],
+      "Business use of ordinary S-plated private cars does not remove the running expense restriction. Vehicle exceptions and capital allowances require separate checks."
+    ],
+    "ITA_SEC14N_RENOVATION_REFURBISHMENT": [
+      [
+        1,
+        2
+      ],
+      "Section 14N, three consecutive YAs, first fixed period YA 2025 to 2027, transitional cap and irrevocable one-year option."
+    ],
+    "ITA_SEC14_5_MEDICAL_EXPENSE_CAP": [
+      [
+        1,
+        2
+      ],
+      "Medical expenses and employee remuneration. Ordinary and portable caps, rider exclusions, and separate additional MediSave contribution relief."
+    ],
+    "IRAS_FORM_CS_LITE_CRITERIA": [
+      [
+        5,
+        8,
+        12
+      ],
+      "Current return types, thresholds, exclusions and filing date. The 2025 filing-season URL resolves to the 2026 page. No backdating."
+    ]
+  }
+}

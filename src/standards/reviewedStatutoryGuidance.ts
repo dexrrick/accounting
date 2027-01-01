@@ -37,7 +37,39 @@ function reviewedGuidance(
 // Visible excerpts and capture identity from the October 2026 reviews in
 // docs/evaluation/statutory-coverage-development-20261026/source-manifest.json.
 // The CPF enforcement excerpt was independently read; there is no retained raw-body hash.
-export const REVIEWED_STATUTORY_GUIDANCE = [
+// IRAS Quick Links > Calculators > Basic Corporate Income Tax Calculator.
+// Selected cells only. Keep each row with its column heading so that a
+// retrieval match cannot silently substitute another category of expense.
+export const YA2025_TRADING_EXPENSES = [
+  { row: 35, label: 'Depreciation', terms: ['depreciation'] },
+  { row: 39, label: 'Motor vehicle expenses applicable to S-plate cars', terms: ['s plate', 's plated'] },
+  { row: 40, label: 'Penalties and fines', terms: ['fine', 'fines', 'penalty', 'penalties'] }
+].map(item => ({ ...item, id: 'IRAS_BTC_YA2025_D' + item.row }));
+
+export const REVIEWED_STATUTORY_GUIDANCE: AuthoritativeSourceRecord[] = [
+  ...YA2025_TRADING_EXPENSES.map(({ id, row, label }): AuthoritativeSourceRecord => ({
+    ...reviewedGuidance(id, 'IRAS', 'IRAS_TAX',
+      'IRAS Basic Corporate Income Tax Calculator, Form C-S, YA 2025',
+      ['iras-cit-disallowed-expenses'],
+      'https://www.iras.gov.sg/docs/default-source/uploadedfiles/xls/btc-form-cs-ya2025.xlsm?sfvrsn=ff413a31_11',
+      'The BTC is to help trading companies prepare their tax computations for YA 2025.\nAdd: Non-Tax Deductible Expenses\n' + label,
+      '2026-12-30', { retrievedAt: '2026-12-30T00:48:24Z', documentHash: '1916373f2d234dd77c5c1c2103a8fb0bd3abbc6fe84aba27bca6120f1f49eee4' }),
+    paragraphOrSection: 'Introduction B31 and Tax Computation D34, D' + row,
+    sourceStatus: 'HISTORICAL', validFrom: '2025-01-01', validTo: '2025-12-31',
+    tags: ['iras-cit-disallowed-expenses', label, 'YA 2025']
+  })),
+  {
+    ...reviewedGuidance('IRAS_FORM_CS_REVENUE_YA2025', 'IRAS', 'IRAS_TAX',
+      'YA 2025 corporate income tax filing options, 16 October 2025',
+      ['iras-cit-returns'], 'https://www.iras.gov.sg/news-events/newsroom/corporate-income-tax-season--more-than-90--on-time-filing-rate-achieved-for-first-time-in-ya-2024',
+      `Form C-S: For companies with revenue of $5 million or below in financial year 2024, only earned income taxable at the CIT rate of 17%, and are not claiming specified reliefs;
+
+Form C-S (Lite) (comprising only six essential fields): For companies with revenue of $200,000 or below in financial year 2024;`,
+      '2026-12-28', { retrievedAt: '2026-12-28T06:31:52Z', documentHash: 'ca8288b44ada1f39de3003d8bfd2e758ce744202e49459000d58719b833218f8' }),
+    sourceStatus: 'HISTORICAL', validFrom: '2025-01-01', validTo: '2025-12-31',
+    tags: ['iras-cit-returns', 'form c-s', 'form c-s lite', 'annual revenue', 'YA 2025'],
+    supersededByRecordId: 'IRAS_FORM_CS_LITE_CRITERIA'
+  },
   reviewedGuidance("MOM_REVIEWED_SALARY_PAYMENT", "MOM", "MOM_EMPLOYMENT", "Paying Salary",
     ["mom-salary-payment"],
     "https://www.mom.gov.sg/employment-practices/salary/paying-salary",

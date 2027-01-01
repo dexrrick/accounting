@@ -74,7 +74,7 @@ export function resolveInvestmentEventSequence(text: string, standard: Accountin
       const fairValue = find(body, new RegExp(`\\bfair value of\\s+${cash}`, 'i'));
       if (fvociCarrying === undefined || !fairValue) { clarify(event, 'the linked FVOCI acquisition and independently determined fair value'); continue; }
       const change = cents(fairValue - fvociCarrying);
-      const lines = change >= 0 ? [line('1', `Financial Asset at FVOCI — ${investmentName}`, 'ASSET', change, 0), line('2', 'FVOCI Fair Value Reserve (OCI)', 'EQUITY', 0, change)] : [line('1', 'FVOCI Fair Value Reserve (OCI)', 'EQUITY', -change, 0), line('2', `Financial Asset at FVOCI — ${investmentName}`, 'ASSET', 0, -change)];
+      const lines = change >= 0 ? [line('1', `Financial Asset at FVOCI — ${investmentName}`, 'ASSET', change, 0), line('2', 'FVOCI Fair Value Reserve (OCI)', 'OTHER_COMPREHENSIVE_INCOME', 0, change)] : [line('1', 'FVOCI Fair Value Reserve (OCI)', 'OTHER_COMPREHENSIVE_INCOME', -change, 0), line('2', `Financial Asset at FVOCI — ${investmentName}`, 'ASSET', 0, -change)];
       if (change === 0) { clarify(event, 'whether a zero-change valuation entry is required'); continue; }
       post(event, 'Remeasure unquoted FVOCI equity investment', event.date!, lines, ['IFRS9_EQUITY_CLASSIFICATION']);
       fvociCarrying = fairValue;

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import cases from './cases.mjs';
+import {score} from './score.mjs';
+import oldJ from '../journalCases.mjs';
+import oldA from '../adviceCases.mjs';
+assert.equal(cases.length,100);
+assert.equal(new Set(cases.map(c=>c.query)).size,100);
+assert.equal(new Set(cases.map(c=>c.setup||c.query)).size,100);
+assert.ok(!cases.some(c=>[...oldJ,...oldA].some(x=>x.query===c.query||x.query===c.setup)));
+for(const kind of ['mixed','correction','ambiguous','posting'])assert.equal(cases.filter(x=>x.kind===kind).length,25);
+for(const c of cases)assert.ok(score(c,{}));
+const cash={events:[[['Postage','EXPENSE',48.35,0],['Petty Cash','ASSET',0,48.35]]]};
+assert.equal(score(cases[0],cash),null);
+assert.ok(score(cases[0],{events:[...cash.events,...cash.events]}));
+assert.ok(score(cases[0],{...cash,invalid:true}));
+assert.ok(score(cases[50],{...cash,answer:'Was it incoming?'}));
+assert.equal(score(cases[50],{answer:'Was this incoming or outgoing?'}),null);
+assert.ok(score(cases[75],{events:[[['Expense','EXPENSE',326,0],['Bank','ASSET',0,326]]]}));

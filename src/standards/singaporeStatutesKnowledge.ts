@@ -30,7 +30,7 @@ export function querySingaporeStatutes(query: string): SingaporeStatuteRule[] {
     if (rule.id === 'ACRA_VCC_STRUCTURE_AND_ONGOING_COMPLIANCE'
         && !/\b(?:vccs?|variable\s+capital\s+compan(?:y|ies))\b/i.test(query)) continue;
     let matchScore = 0;
-    for (const tag of rule.tags) if (q.includes(tag)) matchScore += 8;
+    for (const tag of rule.tags) if (new RegExp(`(?:^|[^a-z0-9])${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^a-z0-9])`, 'i').test(q)) matchScore += 8;
     if (q.includes(rule.sectionOrSchedule.toLowerCase())) matchScore += 10;
     if (rule.ruleTitle.toLowerCase().includes(q)) matchScore += 10;
     for (const word of queryWords) {

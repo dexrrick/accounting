@@ -1,3 +1,4 @@
+import { hasUnsupportedAccountingCitation } from '../verification/citationVerifier';
 import { authorityEvidenceGapText } from '../utils/authorityEvidencePresentation';
 import { hasUnqualifiedCorporateWhtRate, isIrasWhtCompanyRatePassage, selectIrasWhtDeadlineQuote } from '../retrieval/irasMasKnowledge20261027b';
 import type {
@@ -177,6 +178,8 @@ interface EvidencePassage {
 }
 
 interface TrustedOutput {
+  practicalId?: string;
+  deterministicGst?: boolean;
   id: string;
   kind: 'GST_CALCULATION' | 'APPLICATION_CONCLUSION' | 'VALIDATED_JOURNAL' | 'EVIDENCE_GAP' | 'PRACTICAL_TAX_EVALUATION';
   issueId?: string;
@@ -237,6 +240,7 @@ interface ClaimBundle {
 }
 
 const GENERATION_SYSTEM = `EVIDENCE_GROUNDED_SYNTHESIS
+Address only requested issues. Include a condition only when it changes the conclusion. Avoid invented examples, unrelated tax effects and unsupported standard numbers.
 Lead with the answer using only admitted passages, stated facts and deterministic outputs. Handle every requested issue separately. State verified conclusions confidently. For unsupported items, state what is needed. Do not expose internal diagnostics or invent obligations.
 When asked for practical next steps, give concrete actions in a separate concise APPLICATION or RULE with the same issueId. Use only admitted rules in supportIds and fact-current-question in factRefs.
 
@@ -247,7 +251,7 @@ Paraphrase faithfully. Preserve every statutory list item. Keep named exceptions
 Use RULE for general rules only. Put case-specific conclusions in separate APPLICATION claims. For each APPLICATION, cite admitted rules in supportIds and relevant user facts (e.g. fact-current-question) in factRefs. With UNRESOLVED applicationStatus, open factRequests or missing material facts, give only conditional applications, never a definitive yes/no.
 When applicability is unresolved or the user asks what facts are needed, keep verified general RULE claims and add a separate LIMITATION with the same issueId. Identify missing facts from owned factRequests or facts made material by that issue's admitted passages. Cite those passages in supportIds and relevant user facts in factRefs. Never cite gap-* IDs in RULE or APPLICATION. Gap IDs and UNRESOLVED status alone do not establish specific missing facts.
 
-Use accounting-standard passages or validated engine outputs for accounting claims. Tax sources cannot establish accounting treatment. Only the engine creates or amends journals, account lines and calculations. Split independent rules, subjects and numerical assertions into separately supported claims. A comparison can use separate claims.
+When both book and tax treatments are requested, address them separately. Explain recognition and timing, then the tax adjustment and timing. Identify unsupported parts as limitations. Use accounting-standard passages or validated engine outputs for accounting claims. Tax sources cannot establish accounting treatment. Only the engine creates or amends journals, account lines and calculations. Split independent rules, subjects and numerical assertions into separately supported claims. A comparison can use separate claims.
 
 Return only JSON with every substantive assertion in a claim. Use no Markdown or links in claim text. Use exactly one kind per claim (RULE, APPLICATION, ACCOUNTING, or LIMITATION). Never use a pipe-separated list.
 {"claims":[{"id":"c1","kind":"RULE","text":"One complete supportable paragraph.","supportIds":["passage or output IDs"],"factRefs":["user fact IDs"],"issueId":"exact issue ID when scoped"}]}`;
@@ -545,6 +549,29 @@ function buildWorkstreamPassages(
   return { verifiedPassages, admittedDocumentPassages: documentPassages };
 }
 
+/** Retain an independently calculated result when the narrative is unavailable.
+ * Never use unverified document passages or infer that missing facts were supplied. */
+export function admittedTaxCalculation(query: string, workstreams: AuthorityWorkstreamsResult) {
+  if (workstreams.query !== query || !workstreams.workstreams.length ||
+      workstreams.workstreams.some(stream => stream.authority !== 'IRAS')) return;
+  const { verifiedPassages } = buildWorkstreamPassages(workstreams, query, undefined, undefined);
+  const records = workstreams.workstreams.flatMap(stream => stream.issues.flatMap(issue =>
+    issue.sources.filter(record => verifiedPassages.some(p =>
+      p.issueId === issue.issueId && p.sourceRecordId === record.id && p.canonicalUrl))));
+  if (!records.length) return;
+  const dates = new Set(verifiedPassages.map(p => p.targetDate).filter(Boolean));
+  if (dates.size > 1) return;
+  const results = evaluateSingaporeTaxPractical(query, records, [...dates][0]);
+  if (results.length !== 1) return;
+  const [result] = results;
+  if (!['PRACTICAL_SUTE_EXEMPTION', 'PRACTICAL_GST_COMPULSORY_TIMELINE', 'PRACTICAL_FORM_CS_INELIGIBLE'].includes(result.id)) return;
+  const passage = verifiedPassages.find(p => p.sourceRecordId === result.sourceRecordId && p.canonicalUrl);
+  if (!passage || !records.some(record => record.id === result.sourceRecordId)) return;
+  const heading = result.certainty === 'CONDITIONAL' ? 'Conditional calculation' : 'Filing requirement';
+  return '### ' + heading + '\n\n' + result.directAnswer + '\n\n' +
+    result.conditionsAndAssumptions.join('\n\n') + '\n\n[IRAS guidance](<' + passage.canonicalUrl + '>)';
+}
+
 function buildClaimVerificationPassages(
   claims: unknown[],
   records: AuthoritativeSourceRecord[],
@@ -744,6 +771,22 @@ function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
   for (const record of input.context?.evidenceQuality?.eligibleRecords || []) {
     if (!eligibleRecordMap.has(record.id)) eligibleRecordMap.set(record.id, record);
   }
+  // Authority-only questions may have no whole-query retrieval context.
+  // Bind historical filing criteria to a verified passage on this request.
+  if (input.workstreams?.query === input.query) {
+    for (const stream of input.workstreams.workstreams) {
+      if (stream.authority !== 'IRAS') continue;
+      for (const issue of stream.issues) {
+        for (const record of issue.sources) {
+          if (record.id === 'IRAS_FORM_CS_REVENUE_YA2025' && passages.some(p =>
+            p.issueId === issue.issueId && p.sourceRecordId === record.id &&
+            (!p.targetDate || p.targetDate.startsWith('2025-')))) {
+            eligibleRecordMap.set(record.id, record);
+          }
+        }
+      }
+    }
+  }
   const eligibleRecords = [...eligibleRecordMap.values()];
   const targetDate = input.response.evidenceQuality?.targetDate || input.context?.evidenceQuality?.targetDate;
   const practicalTaxResults = evaluateSingaporeTaxPractical(input.query, eligibleRecords, targetDate);
@@ -753,6 +796,9 @@ function buildTrustedOutputs(input: GroundedSynthesisInput, derived: {
     outputs.push({
       id: `calc-practical-${result.id.toLowerCase()}`,
       kind: 'PRACTICAL_TAX_EVALUATION',
+      practicalId: result.id,
+      deterministicGst: result.certainty === 'DETERMINISTIC' &&
+        ['PRACTICAL_GST_STANDARD_INCLUSIVE', 'PRACTICAL_GST_STANDARD_EXCLUSIVE'].includes(result.id),
       issueId: matchingPassage.issueId,
       authority: 'IRAS',
       subject: matchingPassage.subject,
@@ -777,7 +823,9 @@ function normalizeGapKey(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
 }
 
-function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
+const GST_CASE_CHECKLIST = 'Nature and business purpose of the purchase or supply, parties’ GST status, and supporting tax invoice where relevant.';
+
+function buildGapEntries(input: GroundedSynthesisInput, outputs: TrustedOutput[], requests: RequestedIssue[]): PacketGap[] {
   const entries: PacketGap[] = [];
   const add = (
     text: string, issueId?: string, promptText?: string,
@@ -881,7 +929,7 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
     else add(text, undefined, undefined, 'FACT_REQUEST');
   };
 
-  const practicalIds = evaluateSingaporeTaxPractical(input.query).map(item => item.id);
+  const practicalIds = outputs.flatMap(output => output.practicalId ? [output.practicalId] : []);
   const qualityMissingFacts = filterRedundantPracticalMissingFacts(
     input.response.evidenceQuality?.missingFacts || input.context?.evidenceQuality?.missingFacts || [],
     practicalIds
@@ -894,7 +942,13 @@ function buildGapEntries(input: GroundedSynthesisInput): PacketGap[] {
     addContextualFact(fact);
   }
   for (const field of input.response.scenarioState.missingFields || []) addContextualFact(field.prompt);
-  return entries.slice(0, 32);
+  // Only the generic GST checklist is redundant for a fully specified calculation.
+  // Keep all concrete missing facts and all gaps for mixed requests.
+  const sole = requests.length === 1 ? requests[0] : undefined;
+  const calculated = sole?.operation === 'CALCULATE' && !sole.scopeConflict &&
+    !classification?.multiAuthority && outputs.some(o => o.deterministicGst && o.issueId === sole.id);
+  return entries.filter(entry => !(calculated && (!entry.issueId || entry.issueId === sole?.id) &&
+    entry.renderAs === 'FACT_REQUEST' && entry.text === GST_CASE_CHECKLIST)).slice(0, 32);
 }
 
 function gapDetailsForPrompt(gaps: PacketGap[]): string[] {
@@ -1040,7 +1094,7 @@ function buildPacket(input: GroundedSynthesisInput, conversation: AdvisoryConver
   );
   const facts = factsForInput(input, conversation);
   const trustedOutputs = buildTrustedOutputs(input, derived, passages);
-  const gapEntries = buildGapEntries(input);
+  const gapEntries = buildGapEntries(input, trustedOutputs, issueList);
   const issueGaps = Object.fromEntries(gapEntries.filter(gap => gap.issueId).map(gap => [
     gap.issueId!, [...new Set(gapEntries.filter(candidate => candidate.issueId === gap.issueId).map(candidate => candidate.text))]
   ]));
@@ -1992,10 +2046,11 @@ function supportsProvisionReference(reference: string, sourceReferences: Set<str
 }
 
 function unsupportedNumericAssertion(claim: SynthesisClaim, packet: ReturnType<typeof buildPacket>): boolean {
+  const citedPassages = packet.passages.filter(passage => claim.supportIds.includes(passage.id));
+  if (hasUnsupportedAccountingCitation(claim.text, citedPassages)) return true;
   if (hasIncompleteCurrencyAmount(claim.text)) return true;
   const claimedClauses = numericClauses(claim.text);
   if (!claimedClauses.length) return false;
-  const citedPassages = packet.passages.filter(passage => claim.supportIds.includes(passage.id));
   const citedPassageTexts = citedPassages.map(passage => passage.verifiedQuote);
   const citedOutputRecords = packet.trustedOutputs.filter(output => claim.supportIds.includes(output.id) && output.kind !== 'EVIDENCE_GAP');
   const citedFactTexts = claim.kind === 'LIMITATION' &&
@@ -2327,6 +2382,9 @@ async function callForJson(
     raw = await call(prompt, system, provider, {
       jsonMode: true, temperature: 0.2, model: providerModel(provider), signal: dependencies.signal,
       ...(geminiGeneration ? { responseJsonSchema: GEMINI_SYNTHESIS_RESPONSE_SCHEMA } : {}),
+      ...(geminiGeneration && !dependencies.call ? { geminiRetryBudget: 'EXTENDED' as const } : {}),
+      ...(!dependencies.call && (typeof provider === 'string' || provider.activeProvider === 'gemini' || (typeof provider === 'object' && provider.activeProvider === 'groq'))
+        ? { retryTransientFailures: true } : {}),
       ...(onLlmUsage ? { onUsage: usage => onLlmUsage(usageStage, usage) } : {}),
       timeoutMs: dependencies.signal ? getRequestTimeoutMs(dependencies.signal, 45_000) : 45_000
     });
@@ -2674,7 +2732,7 @@ function hasPrimaryPracticalResultClaim(
   }
   if (output.id === 'calc-practical-practical_form_cs_ftc_disqualifier' ||
       output.id === 'calc-practical-practical_form_cs_ineligible') {
-    return /\bform\s+c\b/i.test(combinedLower) && /\b(?:cannot|does\s+not\s+qualify|must\s+be\s+filed|required)\b/i.test(combinedLower);
+    return /\bform\s+c\b(?![\s-]*s\b)/i.test(combinedLower) && /\b(?:cannot|does\s+not\s+qualify|must\s+be\s+filed|required)\b/i.test(combinedLower);
   }
   if (output.id === 'calc-practical-practical_form_cs_eligible' ||
       output.id === 'calc-practical-practical_form_cs_lite_eligible') {
@@ -2694,7 +2752,14 @@ function retainMissingPracticalTaxClaims(
     const retainedId = `verified-practical-${output.id}`;
     if (finalClaims.some(claim => claim.id === retainedId)) continue;
     const issueClaims = finalClaims.filter(claim => applicationIssueId(claim, packet) === output.issueId);
-    if (hasPrimaryPracticalResultClaim(output, issueClaims)) continue;
+    if (output.deterministicGst) {
+      // Use the exact engine result, including net/gross and any remaining balance.
+      // A model claim can mention the correct tax while reversing the other amounts.
+      for (const claim of issueClaims) {
+        if (claim.supportIds.includes(output.id)) finalClaims.splice(finalClaims.indexOf(claim), 1);
+      }
+      if (finalClaims.some(claim => claim.text === retainedText && claim.supportIds.includes(output.matchingPassageId!))) continue;
+    } else if (hasPrimaryPracticalResultClaim(output, issueClaims)) continue;
     finalClaims.push({
       id: retainedId,
       kind: 'RULE',

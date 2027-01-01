@@ -52,7 +52,8 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sourceType: 'CURATED_SUMMARY',
     evidenceTier: 'CURATED_SUMMARY',
     isVerbatimText: false,
-    lastVerifiedDate: '2026-09-26',
+    validFrom: '2026-09-26', // Earliest reviewed snapshot of this unchanged summary.
+    lastVerifiedDate: '2026-12-28',
     reviewAuditCycleDays: 90
   },
 
@@ -88,7 +89,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sourceType: 'CURATED_SUMMARY',
     evidenceTier: 'OFFICIAL_GUIDANCE',
     isVerbatimText: false,
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -138,13 +139,13 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sectionOrSchedule: 'Section 43 & Tax Exemption Schemes',
     ruleTitle: 'Corporate Income Tax (CIT) Rate & Tax Exemption Schemes (SUTE & PTE)',
     category: 'TAX_INCOME',
-    principle: 'The headline corporate income tax rate in Singapore is a flat 17% on chargeable income. Under the Start-Up Tax Exemption (SUTE) scheme for qualifying new Singapore-incorporated tax-resident companies in each of their first 3 consecutive Years of Assessment (YAs), 75% of the first SGD 100,000 of normal chargeable income and 50% of the next SGD 100,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 125,000 per YA; investment holding and property development companies for sale/investment are excluded, and shareholding conditions require no more than 20 individual shareholders or at least one individual holding at least 10% of issued ordinary shares). Under the Partial Tax Exemption (PTE) scheme for all other companies from YA 2020 onwards, 75% of the first SGD 10,000 and 50% of the next SGD 190,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 102,500 per YA).',
+    principle: 'The headline corporate income tax rate in Singapore is a flat 17% on chargeable income. Under the Start-Up Tax Exemption (SUTE) scheme for qualifying new Singapore-incorporated tax-resident companies in each of their first 3 consecutive Years of Assessment (YAs), 75% of the first SGD 100,000 of normal chargeable income and 50% of the next SGD 100,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 125,000 per YA; investment holding and property development companies for sale/investment are excluded, and shareholding conditions require direct beneficial ownership throughout the basis period by no more than 20 shareholders, all individuals or including at least one individual holding at least 10% of issued ordinary shares). Under the Partial Tax Exemption (PTE) scheme for all other companies from YA 2020 onwards, 75% of the first SGD 10,000 and 50% of the next SGD 190,000 of normal chargeable income are exempt from tax (maximum exemption of SGD 102,500 per YA).',
     application: 'Reduces effective corporate tax significantly below 17%.',
     practicalRules: [
       'Headline Corporate Tax Rate: 17% on chargeable income.',
       'Start-Up Tax Exemption (SUTE) for qualifying new companies (first 3 consecutive YAs):\n  - 75% exemption on the first SGD 100,000 of normal chargeable income\n  - 50% exemption on the next SGD 100,000\n  - Maximum tax exemption of SGD 125,000 (Effective tax on first SGD 200k = ~8.92%).',
       'Partial Tax Exemption (PTE) for all other companies:\n  - 75% exemption on the first SGD 10,000\n  - 50% exemption on the next SGD 190,000\n  - Maximum tax exemption of SGD 102,500.',
-      'SUTE Qualifying Conditions: Incorporated in Singapore, tax resident in Singapore, max 20 individual shareholders (or at least 1 individual holding $\\ge 10\\%$ of ordinary shares).'
+      'SUTE Qualifying Conditions: Incorporated and tax resident in Singapore, direct beneficial ownership throughout the basis period by no more than 20 shareholders, all individuals or including at least one individual holding at least 10% of issued ordinary shares.',
     ],
     canonicalUrl: 'https://www.iras.gov.sg/quick-links/tax-rates/corporate-income-tax-rates',
     tags: ['tax rate', 'sute', 'pte', 'corporate tax', 'tax exemption', '17%'],
@@ -154,7 +155,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     isVerbatimText: false,
     effectiveDate: '2020-01-01',
     validFrom: '2020-01-01',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -184,7 +185,8 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     isVerbatimText: false,
     effectiveDate: '2026-01-01',
     validFrom: '2026-01-01',
-    lastVerifiedDate: '2026-09-26',
+    historicalPredecessorRecordId: 'IRAS_FORM_CS_REVENUE_YA2025',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -449,7 +451,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     effectiveDate: '2025-01-01',
     validFrom: '2025-01-01',
     historicalPredecessorRecordId: 'ITA_SEC14N_RENOVATION_REFURBISHMENT_PRE2025',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -488,11 +490,11 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     sectionOrSchedule: 'Section 14(5) — Medical Expenses Cap',
     ruleTitle: 'Corporate Income Tax Deduction Cap on Employee Medical Expenses (1% vs 2% of Remuneration)',
     category: 'TAX_INCOME',
-    principle: 'Under Section 14(5) of the Income Tax Act 1947 and IRAS business-expense guidance, employee medical expenses incurred by an employer are generally tax-deductible up to a cap of 1% of total employee remuneration accrued for the basis period. The deduction cap increases to 2% of total employee remuneration only if the employer implements the Portable Medical Benefits Scheme (PMBS), the Transferable Medical Insurance Scheme (TMIS), or provides inpatient medical insurance benefits in the form of portable medical shield plans. Total employee remuneration includes employees\' salaries, allowances, bonuses, directors\' remuneration, and employer CPF contributions, excluding directors\' fees, medical expenses, skills development levy, and benefits-in-kind. Any medical expense exceeding the applicable 1% or 2% remuneration cap is non-deductible and must be added back in the corporate tax computation.',
+    principle: 'Under Section 14(5) of the Income Tax Act 1947 and IRAS business-expense guidance, employee medical expenses incurred by an employer are generally tax-deductible up to a cap of 1% of total employee remuneration accrued for the basis period. The deduction cap increases to 2% of total employee remuneration if the employer implements the Portable Medical Benefits Scheme (PMBS), the Transferable Medical Insurance Scheme (TMIS), or provides inpatient medical insurance benefits in the form of portable medical shield plans. The additional deduction excludes rider premiums covering deductibles and co-payments. Qualifying ad-hoc contributions under the Additional MediSave Contribution Scheme can also receive additional deduction beyond 1% up to the overall 2% limit even without portable benefits, subject to per-employee limits. Total employee remuneration includes employees\' salaries, allowances, bonuses, directors\' remuneration, and employer CPF contributions, excluding directors\' fees, medical expenses, skills development levy, and benefits-in-kind. Any medical expense exceeding the applicable 1% or 2% remuneration cap is non-deductible and must be added back in the corporate tax computation.',
     application: 'Compute 1% (or 2% if qualifying portable medical benefits apply) of total qualifying employee remuneration for the year; deduct medical expenses up to that cap and disallow any excess.',
     practicalRules: [
       'Default Cap (1%): Medical expenses are capped at 1% of total qualifying employee remuneration accrued for the basis period.',
-      'Enhanced Cap (2%): Cap increases to 2% only where the employer implements PMBS, TMIS, or qualifying portable inpatient medical shield plans.',
+      'Enhanced Cap (2%): Cap increases to 2% where the employer implements PMBS, TMIS, or qualifying portable inpatient medical shield plans. Check rider exclusions and the separate additional MediSave contribution rules.',
       'Excess Add-Back: Medical expenses exceeding the applicable 1% or 2% remuneration cap are non-deductible and must be added back in the corporate tax computation.'
     ],
     canonicalUrl: 'https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/business-expenses/tax-treatment-of-business-expenses-(m-r)',
@@ -503,7 +505,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     isVerbatimText: false,
     effectiveDate: '2004-04-01',
     validFrom: '2004-04-01',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-27',
     reviewAuditCycleDays: 90
   },
 
@@ -533,7 +535,7 @@ import type { SingaporeStatuteRule } from './types';export const IRAS_STATUTE_RU
     isVerbatimText: false,
     effectiveDate: '2000-01-01',
     validFrom: '2000-01-01',
-    lastVerifiedDate: '2026-09-26',
+    lastVerifiedDate: '2026-12-28',
     reviewAuditCycleDays: 90
   }
 };

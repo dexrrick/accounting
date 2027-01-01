@@ -1,3 +1,4 @@
+import { isReceivableAccount } from '../engine/accountRoles';
 import type { AccountingScenarioState, JournalEntryGroup, JournalLine } from '../types/accounting';
 import type {
   AccountingEvent,
@@ -51,7 +52,7 @@ export function deriveAccountingStateFromEvents(
   recognizedEquityTotal: number;
 } {
   const balancesMap = new Map<string, OutstandingAccountBalance>();
-  let recognizedEquityTotal = 0;
+  let recognizedEquityCents = 0;
 
   for (const ev of events) {
     const lines = ev.journalLines || [];
@@ -66,16 +67,14 @@ export function deriveAccountingStateFromEvents(
       if (
         line.category === 'ASSET' &&
         line.debit > 0 &&
-        (nameLower.includes('due from') ||
-         nameLower.includes('receivable') ||
-         nameLower.includes('debtor') ||
-         nameLower.includes('unpaid'))
+        isReceivableAccount(line.accountName)
       ) {
         const role = nameLower.includes('shareholder') ? 'shareholder' :
                      nameLower.includes('director') ? 'director' :
                      (nameLower.includes('customer') || nameLower.includes('trade receivable')) ? 'customer' : 'other';
         const txId = ev.transactionId || ev.id || 'default';
         const key = generateBalanceKey(line.accountCode, line.accountName, role, txId);
+        const debitCents = Math.round(line.debit * 100);
 
         if (!balancesMap.has(key)) {
           balancesMap.set(key, {
@@ -87,15 +86,15 @@ export function deriveAccountingStateFromEvents(
             counterpartyRole: role,
             transactionId: txId,
             documentReference,
-            originalAmount: line.debit,
+            originalAmount: debitCents / 100,
             settledAmount: 0,
-            remainingAmount: line.debit,
+            remainingAmount: debitCents / 100,
             currency: eventCurrency
           });
         } else {
           const existing = balancesMap.get(key)!;
-          existing.originalAmount += line.debit;
-          existing.remainingAmount += line.debit;
+          existing.originalAmount = (Math.round(existing.originalAmount * 100) + debitCents) / 100;
+          existing.remainingAmount = (Math.round(existing.remainingAmount * 100) + debitCents) / 100;
         }
       }
 
@@ -113,6 +112,7 @@ export function deriveAccountingStateFromEvents(
                      (nameLower.includes('supplier') || nameLower.includes('trade payable')) ? 'supplier' : 'other';
         const txId = ev.transactionId || ev.id || 'default';
         const key = generateBalanceKey(line.accountCode, line.accountName, role, txId);
+        const creditCents = Math.round(line.credit * 100);
 
         if (!balancesMap.has(key)) {
           balancesMap.set(key, {
@@ -124,21 +124,21 @@ export function deriveAccountingStateFromEvents(
             counterpartyRole: role,
             transactionId: txId,
             documentReference,
-            originalAmount: line.credit,
+            originalAmount: creditCents / 100,
             settledAmount: 0,
-            remainingAmount: line.credit,
+            remainingAmount: creditCents / 100,
             currency: eventCurrency
           });
         } else {
           const existing = balancesMap.get(key)!;
-          existing.originalAmount += line.credit;
-          existing.remainingAmount += line.credit;
+          existing.originalAmount = (Math.round(existing.originalAmount * 100) + creditCents) / 100;
+          existing.remainingAmount = (Math.round(existing.remainingAmount * 100) + creditCents) / 100;
         }
       }
 
       // 3. Track Recognized Equity (Credit to Share Capital)
       if (line.category === 'EQUITY' && line.credit > 0 && nameLower.includes('share capital')) {
-        recognizedEquityTotal += line.credit;
+        recognizedEquityCents += Math.round(line.credit * 100);
       }
     }
 
@@ -160,17 +160,20 @@ export function deriveAccountingStateFromEvents(
       }
 
       if (targetBal) {
-        const settleAmt = ev.amount ?? 0;
-        const effectiveReduction = Math.min(targetBal.remainingAmount, settleAmt);
-        targetBal.settledAmount += effectiveReduction;
-        targetBal.remainingAmount = Math.max(0, Math.round((targetBal.remainingAmount - effectiveReduction) * 100) / 100);
+        const settleCents = BigInt(Math.round((ev.amount ?? 0) * 100));
+        const remCents = BigInt(Math.round(targetBal.remainingAmount * 100));
+        const effectiveCents = settleCents < remCents ? settleCents : remCents;
+        const nextSettledCents = BigInt(Math.round(targetBal.settledAmount * 100)) + (effectiveCents > 0n ? effectiveCents : 0n);
+        const nextRemCents = remCents - (effectiveCents > 0n ? effectiveCents : 0n);
+        targetBal.settledAmount = Number(nextSettledCents) / 100;
+        targetBal.remainingAmount = Number(nextRemCents > 0n ? nextRemCents : 0n) / 100;
       }
     }
   }
 
   return {
     outstandingBalances: Array.from(balancesMap.values()),
-    recognizedEquityTotal: Math.round(recognizedEquityTotal * 100) / 100
+    recognizedEquityTotal: recognizedEquityCents / 100
   };
 }
 
@@ -605,9 +608,12 @@ export function calculateAccountingDelta(
       return null;
     }
 
-    const initialCostSGD = Math.round(tx.totalAmount * tx.acquisitionFxRate * 100) / 100;
-    const proceedsSGD = tx.disposalAmount ? Math.round(tx.disposalAmount * tx.disposalFxRate! * 100) / 100 : 0;
-    const totalOciGain = proceedsSGD ? Math.round((proceedsSGD - initialCostSGD) * 100) / 100 : 0;
+    const funcCurr = tx.functionalCurrency || currency || 'SGD';
+    const initialCostCents = Math.round(tx.totalAmount * tx.acquisitionFxRate * 100);
+    const initialCostFunc = initialCostCents / 100;
+    const proceedsCents = tx.disposalAmount ? Math.round(tx.disposalAmount * tx.disposalFxRate! * 100) : 0;
+    const proceedsFunc = proceedsCents / 100;
+    const totalOciGainCents = proceedsCents > 0 ? proceedsCents - initialCostCents : 0;
     const assetTitle = tx.assetName || 'Equity Investments';
     const txCurr = tx.currency;
 
@@ -620,7 +626,7 @@ export function calculateAccountingDelta(
           accountCode: '1220',
           accountName: `Financial Asset at FVOCI (${assetTitle})`,
           category: 'ASSET',
-          debit: initialCostSGD,
+          debit: initialCostFunc,
           credit: 0,
           foreignCurrency: txCurr,
           foreignDebit: tx.totalAmount,
@@ -633,7 +639,7 @@ export function calculateAccountingDelta(
           accountName: `Cash at Bank (${txCurr} Account)`,
           category: 'ASSET',
           debit: 0,
-          credit: initialCostSGD,
+          credit: initialCostFunc,
           foreignCurrency: txCurr,
           foreignCredit: tx.totalAmount,
           exchangeRate: tx.acquisitionFxRate,
@@ -642,14 +648,14 @@ export function calculateAccountingDelta(
       );
 
       // Group 2: Disposal
-      if (proceedsSGD > 0) {
+      if (proceedsCents > 0) {
         lines.push(
           {
             id: 'l-fvoci-sell-bank',
             accountCode: '1010',
             accountName: `Cash at Bank (${txCurr} Account)`,
             category: 'ASSET',
-            debit: proceedsSGD,
+            debit: proceedsFunc,
             credit: 0,
             foreignCurrency: txCurr,
             foreignDebit: tx.disposalAmount,
@@ -662,28 +668,38 @@ export function calculateAccountingDelta(
             accountName: `Financial Asset at FVOCI (${assetTitle})`,
             category: 'ASSET',
             debit: 0,
-            credit: initialCostSGD,
+            credit: initialCostFunc,
             foreignCurrency: txCurr,
             foreignCredit: tx.totalAmount,
             exchangeRate: tx.acquisitionFxRate,
             lineExplanation: `Derecognition of original carrying cost at acquisition spot rate`
-          },
-          {
+          }
+        );
+        if (totalOciGainCents > 0) {
+          lines.push({
             id: 'l-fvoci-sell-reserve',
             accountCode: '3120',
             accountName: 'Fair Value Reserve - FVOCI (Equity / OCI)',
             category: 'EQUITY',
             debit: 0,
-            credit: totalOciGain,
+            credit: totalOciGainCents / 100,
             lineExplanation: `Cumulative fair value and foreign exchange gain recognized in OCI under SFRS(I) 9 §5.7.5 & SFRS(I) 1-21 §30 (P&L recycling = 0)`
-          }
-        );
+          });
+        } else if (totalOciGainCents < 0) {
+          lines.push({
+            id: 'l-fvoci-sell-reserve',
+            accountCode: '3120',
+            accountName: 'Fair Value Reserve - FVOCI (Equity / OCI)',
+            category: 'OTHER_COMPREHENSIVE_INCOME',
+            debit: -totalOciGainCents / 100,
+            credit: 0,
+            lineExplanation: `Cumulative fair value and foreign exchange loss recognized in OCI under SFRS(I) 9 §5.7.5 & SFRS(I) 1-21 §30 (P&L recycling = 0)`
+          });
+        }
       }
     } else if (targetBasis === 'FVTPL') {
-      const stockGainSGD = tx.disposalAmount ? Math.round((tx.disposalAmount - tx.totalAmount) * tx.disposalFxRate! * 100) / 100 : 0;
-      const fxGainSGD = (tx.disposalAmount && tx.acquisitionFxRate && tx.disposalFxRate)
-        ? Math.round(tx.totalAmount * (tx.disposalFxRate - tx.acquisitionFxRate) * 100) / 100
-        : 0;
+      const stockGainCents = tx.disposalAmount ? Math.round((tx.disposalAmount - tx.totalAmount) * tx.disposalFxRate! * 100) : 0;
+      const fxGainCents = proceedsCents > 0 ? proceedsCents - initialCostCents - stockGainCents : 0;
 
       lines.push(
         {
@@ -691,7 +707,7 @@ export function calculateAccountingDelta(
           accountCode: '1210',
           accountName: `Financial Asset at FVTPL (${assetTitle})`,
           category: 'ASSET',
-          debit: initialCostSGD,
+          debit: initialCostFunc,
           credit: 0,
           foreignCurrency: txCurr,
           foreignDebit: tx.totalAmount,
@@ -704,7 +720,7 @@ export function calculateAccountingDelta(
           accountName: `Cash at Bank (${txCurr} Account)`,
           category: 'ASSET',
           debit: 0,
-          credit: initialCostSGD,
+          credit: initialCostFunc,
           foreignCurrency: txCurr,
           foreignCredit: tx.totalAmount,
           exchangeRate: tx.acquisitionFxRate,
@@ -712,14 +728,14 @@ export function calculateAccountingDelta(
         }
       );
 
-      if (proceedsSGD > 0) {
+      if (proceedsCents > 0) {
         lines.push(
           {
             id: 'l-fvtpl-sell-bank',
             accountCode: '1010',
             accountName: `Cash at Bank (${txCurr} Account)`,
             category: 'ASSET',
-            debit: proceedsSGD,
+            debit: proceedsFunc,
             credit: 0,
             foreignCurrency: txCurr,
             foreignDebit: tx.disposalAmount,
@@ -732,39 +748,63 @@ export function calculateAccountingDelta(
             accountName: `Financial Asset at FVTPL (${assetTitle})`,
             category: 'ASSET',
             debit: 0,
-            credit: initialCostSGD,
+            credit: initialCostFunc,
             foreignCurrency: txCurr,
             foreignCredit: tx.totalAmount,
             exchangeRate: tx.acquisitionFxRate,
             lineExplanation: `Derecognition of carrying cost at acquisition spot rate`
-          },
-          {
+          }
+        );
+        if (stockGainCents > 0) {
+          lines.push({
             id: 'l-fvtpl-sell-stockgain',
             accountCode: '4510',
             accountName: `Fair Value Gain on Shares (${assetTitle}) [P&L]`,
             category: 'REVENUE',
             debit: 0,
-            credit: stockGainSGD,
+            credit: stockGainCents / 100,
             lineExplanation: `Stock appreciation gain recognized in P&L`
-          },
-          {
+          });
+        } else if (stockGainCents < 0) {
+          lines.push({
+            id: 'l-fvtpl-sell-stockgain',
+            accountCode: '5510',
+            accountName: `Fair Value Loss on Shares (${assetTitle}) [P&L]`,
+            category: 'EXPENSE',
+            debit: -stockGainCents / 100,
+            credit: 0,
+            lineExplanation: `Stock fair value loss recognized in P&L`
+          });
+        }
+        if (fxGainCents > 0) {
+          lines.push({
             id: 'l-fvtpl-sell-fxgain',
             accountCode: '4600',
-            accountName: 'Realized Foreign Exchange Gain (USD/SGD) [P&L / SFRS(I) 1-21]',
+            accountName: `Realized Foreign Exchange Gain (${txCurr}/${funcCurr}) [P&L / SFRS(I) 1-21]`,
             category: 'REVENUE',
             debit: 0,
-            credit: fxGainSGD,
+            credit: fxGainCents / 100,
             lineExplanation: `Realized foreign currency translation gain recognized in P&L`
-          }
-        );
+          });
+        } else if (fxGainCents < 0) {
+          lines.push({
+            id: 'l-fvtpl-sell-fxgain',
+            accountCode: '5600',
+            accountName: `Realized Foreign Exchange Loss (${txCurr}/${funcCurr}) [P&L / SFRS(I) 1-21]`,
+            category: 'EXPENSE',
+            debit: -fxGainCents / 100,
+            credit: 0,
+            lineExplanation: `Realized foreign currency translation loss recognized in P&L`
+          });
+        }
       }
     }
 
     return {
       eventType: eventAnalysis.eventType,
       journalLines: lines,
-      amount: proceedsSGD || initialCostSGD,
-      currency: tx.functionalCurrency || currency,
+      amount: proceedsFunc || initialCostFunc,
+      currency: funcCurr,
       balanceUpdates: [],
       isHypothetical: true,
       targetBalanceKey: undefined,
@@ -774,8 +814,8 @@ export function calculateAccountingDelta(
         targetTransactionId: tx.transactionId,
         type: 'hypothetical_branch',
         description: `Hypothetical ${targetBasis} measurement projection`,
-        amount: proceedsSGD || initialCostSGD,
-        currency: tx.functionalCurrency || currency,
+        amount: proceedsFunc || initialCostFunc,
+        currency: funcCurr,
         journalLines: lines,
         eventDate: formatSingaporeDate(new Date()),
         isHypothetical: true
@@ -790,10 +830,16 @@ export function calculateAccountingDelta(
   const targetAcc = (eventAnalysis.targetOutstandingAccount || '').toLowerCase();
   const expl = (eventAnalysis.explanation || '').toLowerCase();
 
+  const extendedAnalysis = eventAnalysis as FollowUpEventAnalysis & {
+    settlementDirection?: string;
+    fraction?: { numerator: number; denominator: number };
+    settlementFraction?: number | { numerator: number; denominator: number };
+  };
+
   if (targetAcc.includes('shareholder') || expl.includes('shareholder')) queryTokens.push('shareholder');
   if (targetAcc.includes('director') || expl.includes('director')) queryTokens.push('director');
-  if (targetAcc.includes('customer') || expl.includes('customer')) queryTokens.push('customer');
-  if (targetAcc.includes('supplier') || expl.includes('supplier')) queryTokens.push('supplier');
+  if (targetAcc.includes('customer') || expl.includes('customer') || targetAcc.includes('client') || expl.includes('client')) queryTokens.push('customer');
+  if (targetAcc.includes('supplier') || expl.includes('supplier') || targetAcc.includes('vendor') || expl.includes('vendor')) queryTokens.push('supplier');
   if (targetAcc.includes('lender') || expl.includes('lender') || expl.includes('loan') || expl.includes('debt')) queryTokens.push('lender');
 
   const counterpartyRole = eventAnalysis.targetCriteria?.counterpartyRole ||
@@ -803,10 +849,55 @@ export function calculateAccountingDelta(
                             queryTokens.includes('supplier') ? 'supplier' :
                             queryTokens.includes('lender') ? 'lender' : undefined);
 
+  const normalizeBalanceNature = (b: OutstandingAccountBalance): 'RECEIVABLE' | 'PAYABLE' | undefined => {
+    const raw = String(b.nature || '').toUpperCase();
+    if (raw === 'RECEIVABLE' || raw === 'ASSET' || (!raw && b.category === 'ASSET')) return 'RECEIVABLE';
+    if (raw === 'PAYABLE' || raw === 'LIABILITY' || (!raw && b.category === 'LIABILITY')) return 'PAYABLE';
+    return undefined;
+  };
+  const openBalances = (context.outstandingBalances || []).filter(b => b.remainingAmount > 0);
+  const getUniqueNature = (balances: OutstandingAccountBalance[]): 'RECEIVABLE' | 'PAYABLE' | undefined => {
+    const natures = new Set(balances.map(normalizeBalanceNature).filter((n): n is 'RECEIVABLE' | 'PAYABLE' => Boolean(n)));
+    return natures.size === 1 ? [...natures][0] : undefined;
+  };
+
+  // Infer target nature without ever hard-defaulting open payables to RECEIVABLE.
+  let inferredNature: TargetResolutionCriteria['nature'] = eventAnalysis.targetCriteria?.nature;
+  if (!inferredNature && counterpartyRole) {
+    const roleLower = counterpartyRole.toLowerCase().trim();
+    if (roleLower === 'supplier' || roleLower === 'vendor' || roleLower === 'lender') {
+      inferredNature = 'PAYABLE';
+    } else if (roleLower === 'customer' || roleLower === 'client') {
+      inferredNature = 'RECEIVABLE';
+    } else if (roleLower === 'director' || roleLower === 'shareholder') {
+      const roleBalances = openBalances.filter(b =>
+        b.counterpartyRole?.toLowerCase() === roleLower || b.accountName.toLowerCase().includes(roleLower)
+      );
+      inferredNature = getUniqueNature(roleBalances);
+    }
+  }
+  if (!inferredNature) {
+    const dir = (extendedAnalysis.settlementDirection || '').toLowerCase().trim();
+    if (dir === 'payable' || dir === 'outgoing' || dir === 'outflow' || dir === 'payment') {
+      inferredNature = 'PAYABLE';
+    } else if (dir === 'receivable' || dir === 'incoming' || dir === 'inflow' || dir === 'receipt') {
+      inferredNature = 'RECEIVABLE';
+    } else {
+      const combinedText = `${targetAcc} ${expl}`;
+      const signalsPayable = /\b(?:paid\s+(?:the\s+)?(?:supplier|vendor)|repaid|repayment|payable|due\s+to|owed\s+to|reimburs(?:e|ed|ing|ement)|creditor|loan\s+repayment|settled\s+(?:the\s+)?(?:supplier|vendor|bill|payable|liability|loan))\b/i.test(combinedText);
+      const signalsReceivable = /\b(?:collected|received\s+from\s+(?:the\s+)?(?:customer|client|shareholder|debtor)|receivable|due\s+from|owed\s+by|debtor)\b/i.test(combinedText);
+      if (signalsPayable && !signalsReceivable) inferredNature = 'PAYABLE';
+      else if (signalsReceivable && !signalsPayable) inferredNature = 'RECEIVABLE';
+    }
+  }
+  // If still unspecified and open balances are mixed (both PAYABLE & RECEIVABLE), keep undefined
+  // so resolveSettlementTarget returns AMBIGUOUS instead of guessing. When only one nature exists,
+  // leaving undefined lets resolveSettlementTarget resolve unambiguous payables and receivables cleanly.
+
   const criteria: TargetResolutionCriteria = {
     accountName: eventAnalysis.targetOutstandingAccount,
     counterpartyRole,
-    nature: eventAnalysis.targetCriteria?.nature || 'RECEIVABLE',
+    nature: inferredNature,
     transactionId: eventAnalysis.targetTransactionId || eventAnalysis.targetCriteria?.transactionId,
     documentReference: eventAnalysis.targetCriteria?.documentReference,
     queryTokens,
@@ -822,23 +913,65 @@ export function calculateAccountingDelta(
   }
 
   const targetBalance = resolution.targetBalance;
-  if (eventAnalysis.settlementAmount !== undefined && eventAnalysis.settlementAmount <= 0) {
-    return null;
-  }
-  const settlementAmount = Math.round(
-    (eventAnalysis.settlementAmount !== undefined && eventAnalysis.settlementAmount > 0
-      ? eventAnalysis.settlementAmount
-      : targetBalance.remainingAmount) * 100
-  ) / 100;
+  const previousCents = BigInt(Math.round(targetBalance.remainingAmount * 100));
+  if (previousCents <= 0n) return null;
 
-  const previousBalance = targetBalance.remainingAmount;
-  // The excess could be an advance, prepayment, or payment error. Do not
-  // choose its account without an authoritative fact from the user.
-  if (settlementAmount > previousBalance) return null;
-  const isPartial = settlementAmount < previousBalance;
+  let settlementCents: bigint | undefined;
+  if (eventAnalysis.settlementAmount !== undefined) {
+    if (!Number.isFinite(eventAnalysis.settlementAmount) || eventAnalysis.settlementAmount <= 0) {
+      return null;
+    }
+    settlementCents = BigInt(Math.round(eventAnalysis.settlementAmount * 100));
+  } else {
+    const rawFraction = extendedAnalysis.fraction ??
+      (typeof extendedAnalysis.settlementFraction === 'object' ? extendedAnalysis.settlementFraction : undefined);
+    const multiplyHalfUp = (cents: bigint, num: bigint, den: bigint): bigint =>
+      (cents * num + den / 2n) / den;
+
+    if (rawFraction) {
+      if (!Number.isInteger(rawFraction.numerator) || !Number.isInteger(rawFraction.denominator) ||
+          rawFraction.numerator <= 0 || rawFraction.denominator <= 0) {
+        return null;
+      }
+      settlementCents = multiplyHalfUp(previousCents, BigInt(rawFraction.numerator), BigInt(rawFraction.denominator));
+    } else if (typeof extendedAnalysis.settlementFraction === 'number') {
+      if (!Number.isFinite(extendedAnalysis.settlementFraction) ||
+          extendedAnalysis.settlementFraction <= 0 || extendedAnalysis.settlementFraction > 1) {
+        return null;
+      }
+      const scaledNum = BigInt(Math.round(extendedAnalysis.settlementFraction * 1_000_000));
+      settlementCents = multiplyHalfUp(previousCents, scaledNum, 1_000_000n);
+    } else {
+      let num: bigint | undefined;
+      let den: bigint | undefined;
+      if (/\btwo[- ]?thirds?\b/i.test(expl)) {
+        num = 2n; den = 3n;
+      } else if (/(?:\bthree[- ]?quarters?\b|\b75\s*%)/i.test(expl)) {
+        num = 3n; den = 4n;
+      } else if (/(?:\bhalf\b|\b50\s*%)/i.test(expl) && !/\b(?:first|second)\s+half\b|\bhalf[- ]?year\b/i.test(expl)) {
+        num = 1n; den = 2n;
+      } else if (/(?:\b(?:one[- ]?)?quarter\b|\b25\s*%)/i.test(expl) && !/\b(?:first|second|third|fourth|last|next|this)\s+quarter\b/i.test(expl)) {
+        num = 1n; den = 4n;
+      } else if (/\b(?:one[- ]?)?third\b/i.test(expl) && !/\bthird[- ]?(?:party|quarter|month|year)\b/i.test(expl)) {
+        num = 1n; den = 3n;
+      }
+      settlementCents = num !== undefined && den !== undefined
+        ? multiplyHalfUp(previousCents, num, den)
+        : previousCents;
+    }
+  }
+
+  // Reject zero/negative amounts and overpayments strictly.
+  // The excess could be an advance, prepayment, or payment error; do not choose its account without user confirmation.
+  if (settlementCents <= 0n || settlementCents > previousCents) return null;
+
+  const resultingCents = previousCents - settlementCents;
+  const settlementAmount = Number(settlementCents) / 100;
+  const previousBalance = Number(previousCents) / 100;
+  const isPartial = settlementCents < previousCents;
   const resolvedEventType: AccountingEventType = isPartial ? 'partial_settlement' : 'settlement';
   const effectiveSettledOnReceivable = settlementAmount;
-  const resultingBalance = Math.max(0, Math.round((previousBalance - settlementAmount) * 100) / 100);
+  const resultingBalance = Number(resultingCents) / 100;
 
   const isCashOnHand = eventAnalysis.settlementAccount === 'cash_on_hand';
   const isReceivable = targetBalance.nature === 'RECEIVABLE' || targetBalance.category === 'ASSET';
@@ -956,7 +1089,7 @@ export function validateAccountingStateTransition(
     }
   }
 
-  // Guardrail C: Settlement must credit the correct outstanding account
+  // Guardrail C: Settlement must clear the appropriate outstanding receivable or payable account
   if (eventType === 'settlement' || eventType === 'partial_settlement') {
     const hasReceivableCredit = proposedLines.some(
       l => l.credit > 0 &&
@@ -964,7 +1097,16 @@ export function validateAccountingStateTransition(
        l.accountName.toLowerCase().includes('receivable') ||
        l.accountName.toLowerCase().includes('debtor'))
     );
-    if (!hasReceivableCredit && context.outstandingBalances.some(b => b.nature === 'RECEIVABLE')) {
+    const hasOpenReceivable = context.outstandingBalances.some(b => b.nature === 'RECEIVABLE' && b.remainingAmount > 0);
+    const hasOpenPayable = context.outstandingBalances.some(b => b.nature === 'PAYABLE' && b.remainingAmount > 0);
+    const hasPayableDebit = proposedLines.some(
+      l => l.debit > 0 && l.category === 'LIABILITY' &&
+      (l.accountName.toLowerCase().includes('due to') ||
+       l.accountName.toLowerCase().includes('payable') ||
+       l.accountName.toLowerCase().includes('creditor') ||
+       l.accountName.toLowerCase().includes('liability'))
+    );
+    if (!hasReceivableCredit && !(hasOpenPayable && hasPayableDebit) && hasOpenReceivable) {
       violations.push(
         'GUARDRAIL_VIOLATION_SETTLEMENT_TARGET: Settlement payment must credit the outstanding receivable account.'
       );
@@ -1027,4 +1169,29 @@ export function commitAccountingEvent(
   }
 
   return [...committedList, eventToCommit];
+}
+
+/** Provider-neutral view of prior facts. Drafts and projections cannot become
+ * opening balances merely because they were displayed on the previous turn. */
+export function formatAccountingHistory(scenario: AccountingScenarioState | null, evidenceOnly = false): string {
+  if (!scenario) return '';
+  const currency = scenario.functionalCurrency || 'SGD';
+  const context = extractAccountingContext(scenario);
+  const latest = new Map((scenario.factAmendments || []).map(a => [a.field, a.value]));
+  const committed = getCommittedAccountingGroups(scenario).filter(group =>
+    !group.isHypothetical && group.authorityStatus === 'DETERMINISTIC' && group.isBalanced);
+  const history = {
+    currency,
+    title: scenario.transactionTitle,
+    parameters: evidenceOnly || latest.size || scenario.isHypothetical ? [] : scenario.keyParameters,
+    corrections: Object.fromEntries(latest),
+    committed: committed.map(group => ({
+      id: group.id, date: group.eventDate, title: group.title,
+      lines: group.lines.map(l => [l.accountName, l.debit, l.credit])
+    })),
+    outstanding: committed.length ? context.outstandingBalances.filter(b => b.remainingAmount > 0) : [],
+    priorWasHypothetical: !!scenario.isHypothetical
+  };
+  return '\n[CURRENT ACTIVE TRANSACTION CONTEXT]\n' + JSON.stringify(history) +
+    '\nLines are [account, debit, credit]. Use the latest correction for each fact. The current request overrides history. Never repost a prior event or treat a projection as completed.\n';
 }

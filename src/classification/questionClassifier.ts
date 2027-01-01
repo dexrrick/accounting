@@ -95,8 +95,8 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:tax(?:able|ability|ed)?|income\s+tax|perquisites?|benefits?\s+in\s+kind)\b/i.test(query);
   const corporateMedicalExpenseCapContext =
     /\bmedical(?:\s+expenses?|\s+costs?|\s+bills?)?\b/i.test(query) &&
-    /\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?)\b/i.test(query) &&
-    /\b(?:deduct\w*|add[- ]back|cap|1%|2%|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b/i.test(query) &&
+    /(?:\b(?:company|companies|corporation|corporate|employer|business|pte\.?\s*ltd\.?|qualifying\s+(?:employee\s+)?remuneration)\b|\bstaff\s+medical\b)/i.test(query) &&
+    /(?:\b(?:deduct\w*|disallowed|add[- ]back|cap|remuneration|salaries|salary|portable\s+medical|section\s*14\(5\)|corporate\s+(?:income\s+)?tax)\b|\b[12]%)/i.test(query) &&
     !/\b(?:taxable\s+(?:to|for|on)\s+(?:the\s+)?employee|employee['’]s\s+taxable\s+income|benefit[- ]in[- ]kind|ir8a|ais)\b/i.test(query);
   const individualTaxContext = !corporateMedicalExpenseCapContext && (
     /\b(?:individual|personally|my (?:income|salary|tax)|i (?:earn|receive)|singapore tax resident|tax resident in singapore|employee|employment income|salary|wages|secondment|overseas posting|non[ -]resident individual|non[ -]resident employee)\b/i.test(query) ||
@@ -137,7 +137,12 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:basis\s+period|year\s+of\s+assessment|\bya\b)\b/i.test(query) &&
     /\b(?:first\s+(?:set\s+of\s+)?(?:financial\s+statements|accounts)|newly\s+incorporated|incorporation)\b/i.test(query) &&
     !/\b(?:acra|agm|annual[- ]returns?|xbrl|audit\s+exemption|companies\s+act|section\s*(?:175|197|201|205c)|journal|bookkeeping|double\s+entr\w*|debit|credit|sfrs|ifrs|ias\s*\d+|recognition|accounting\s+(?:treatment|entr\w*|standard\w*))\b/i.test(entryIntentQuery);
+  // The title of IAS 1 / SFRS(I) 1-1 alone does not request Companies Act advice.
+  const withoutStandardTitle = q.replace(/\bpresentation of financial statements\b/g, '');
+  const standardTitleOnly = withoutStandardTitle !== q &&
+    !/\b(?:financial statements|presentation of accounts|true and fair view|acra|companies act|section 201|filing|file|lodge|statutory)\b/.test(withoutStandardTitle);
   const topicMetadata = allTopicMetadata.filter(topic =>
+    !(standardTitleOnly && topic.id === 'acra_financial_statements') &&
     !(foreignTaxOnlyContext && topic.domainId.startsWith('IRAS_')) &&
     !(individualTaxContext && !corporateTaxContext && topic.domainId === 'IRAS_CORPORATE_TAX') &&
     !(corporateTaxContext && !individualTaxContext && topic.domainId === 'IRAS_INDIVIDUAL_TAX') &&
@@ -220,6 +225,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:income tax|corporate tax|company tax|personal tax|individual tax|foreign[- ]sourced income|employment income|salary|wages|branch profits?|business income|company profits?|company income|tax residenc\w*|tax resident|foreign tax credit|double tax(?:ation)? relief|double tax agreement)\b/i.test(q);
 
   const hasTax = !foreignTaxOnlyContext && (
+    corporateMedicalExpenseCapContext ||
     employeeBenefitsTaxContext ||
     q.includes('tax deduct') ||
     q.includes('deductib') ||
@@ -232,7 +238,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     q.includes('capital allowance') ||
     /\bsute\b/i.test(q) ||
     q.includes('partial tax exempt') ||
-    q.includes('form c') ||
+    /\bform\s+c\b/i.test(q) ||
     /\beis\b/i.test(q) ||
     q.includes('enterprise innovation') ||
     q.includes('add-back') ||
@@ -263,6 +269,12 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:investee|associate|subsidiary)\b/i.test(q) &&
     /\b(?:control|significant influence|relevant operating decisions|policy decisions)\b/i.test(q);
 
+  // A director may simply be the counterparty to a payment or a ledger balance.
+  const directorFunding = /\b(?:director (?:lent|loaned)|(?:borrowed|loan) from (?:a |the |our )?director)\b/i.test(q) &&
+    /\b(?:journal|entries|bookkeeping)\b/i.test(q);
+  const directorBookkeeping = (directorFunding || /\b(?:counterparty|paid|paying|payment|reimburs\w*|prepaid|payable|receivable|due (?:to|from)|owes?|current account|liability|credited?|debited?)\b/i.test(q)) &&
+    !/\b(?:law|legal\w*|dut(?:y|ies)|disclos\w*|must|required?|prohibit\w*|appoint\w*|resign\w*|approval|conflict|statutory|section|regulation\w*)\b/i.test(q);
+
   const hasCorporate =
     q.includes('acra') ||
     q.includes('companies act') ||
@@ -272,7 +284,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     q.includes('section 201') ||
     q.includes('annual return') ||
     /\bagm\b/i.test(q) ||
-    (q.includes('director') && !hasInvesteeAccountingGovernanceContext && !employmentTaxAssessmentContext) ||
+    (/\bdirectors?\b/i.test(q) && !directorBookkeeping && !hasInvesteeAccountingGovernanceContext && !employmentTaxAssessmentContext) ||
     q.includes('share capital') ||
     topicMetadata.some(topic => topic.domainId.startsWith('ACRA_'));
 
@@ -467,6 +479,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
 
   const isConceptualOrAdvisoryQuery = (value: string) =>
     /^(what is|what are|explain|define|definition|describe|overview|difference between|how does|summarise|summarize|can i|can we|do we qualify|does it qualify|is it allowed|is it deductible|is it claimable|must we|must i|guidance on|requirements for|criteria for)\b/i.test(value.trim()) ||
+    /[.?!]\s*(?:must|should) (?:we|i) (?:book|recognise|recognize) (?:a |the )?provision\b/i.test(value) ||
     value.includes('do we qualify') ||
     value.includes('is it deductible') ||
     value.includes('is it claimable') ||
@@ -554,7 +567,9 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
     /\b(?:as\s+a\s+general\s+rule|general\s+(?:rules?|criteria|conditions|test|restriction|eligibility)|generally\s+(?:claimable|allowed|eligible|qualif\w*))\b/i.test(query);
 
   // Capitalisation missing facts (only for scenario/transactional evaluation, not pure conceptual definitions)
-  if (!isPureConceptualQuery && (q.includes('capitalis') || q.includes('capitaliz') || q.includes('development cost') || q.includes('r&d'))) {
+  const tangiblePurchase = /\b(?:machin(?:e|ery)|equipment|vehicles?|furniture|plant|ppe)\b/i.test(q) &&
+    !/\b(?:research|development|software|intangible|r&d)\b/i.test(q);
+  if (!isPureConceptualQuery && !tangiblePurchase && (q.includes('capitalis') || q.includes('capitaliz') || q.includes('development cost') || q.includes('r&d'))) {
     if (!q.includes('research') && !q.includes('development')) {
       missingFacts.push('Separation between research phase (expensed) and development phase');
     }
@@ -746,7 +761,7 @@ export function classifyQuestion(query: string): QuestionClassificationResult {
   }
 
   // Lease missing facts (only for active lease scenarios, not conceptual questions like "What is a lease under SFRS(I) 16?")
-  if (!isPureConceptualQuery && (q.includes('rental agreement') || q.includes('lease agreement') || q.includes('renting') || q.includes('paying') || (q.includes('lease') && (/\d+/.test(q) || q.includes('term') || asksForEntries)))) {
+  if (!isPureConceptualQuery && (q.includes('rental agreement') || q.includes('lease agreement') || /\brenting\b/i.test(q) || (/\bleases?\b/i.test(q) && (/\d+/.test(q) || q.includes('term') || asksForEntries)))) {
     if (!q.includes('discount rate') && !q.includes('borrowing rate') && !q.includes('interest rate') && !q.includes('%')) {
       missingFacts.push('Incremental borrowing rate (IBR) or rate implicit in lease under SFRS(I) 16 §26');
     }
