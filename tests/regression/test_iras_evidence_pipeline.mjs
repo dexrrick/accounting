@@ -1401,7 +1401,7 @@ try {
     'The lower panel detail is limited to specific facts to confirm.');
   assert.doesNotMatch(panelMarkup, /APPLICATION STATUS|Application status:/i,
     'The panel does not repeat a generic application-status label.');
-  assert.doesNotMatch(panelMarkup, /Evidence Incomplete — Review Required/,
+  assert.doesNotMatch(panelMarkup, /Evidence Incomplete — Review Required|Some guidance remains unconfirmed/,
     'Conditional application facts do not get mislabeled as incomplete evidence.');
   assert.doesNotMatch(panelMarkup, /Answer \/ treatment/,
     'The evidence panel does not label source-review instructions as the answer.');
@@ -1428,9 +1428,10 @@ try {
     citations: [], advisories: [], standard: 'SFRS_I', primaryDomain: 'IRAS_TAX', rawQuery: dtrQuestion,
     irasEvidencePresentation: privateDtrResponse.scenarioState.irasEvidencePresentation
   }));
-  assert.equal(insufficientPanelMarkup.split('Evidence Incomplete — Review Required').length - 1, 1,
+  assert.equal(insufficientPanelMarkup.split('Some guidance remains unconfirmed').length - 1, 1,
     'Insufficient evidence is labeled once in the top badge.');
-  assert.match(insufficientPanelMarkup, /Evidence gap/);
+  assert.match(insufficientPanelMarkup, /What to confirm<\/h4><p[^>]*>[^<]+<\/p>/);
+  assert.doesNotMatch(insufficientPanelMarkup, /Evidence gap|Evidence Incomplete — Review Required/);
   assert.doesNotMatch(insufficientPanelMarkup, /APPLICATION STATUS|Application status:/i);
 
   const syntheticTopicRecordId = 'LIVE_TOPIC_SECONDMENT_SUMMARY';
@@ -1646,7 +1647,7 @@ try {
     irasEvidencePresentation: createIrasEvidencePresentation(coveredWithoutCalculation)
   }));
   assert.match(verifiedPanelMarkup, /Verified Evidence/);
-  assert.doesNotMatch(verifiedPanelMarkup, /Facts to confirm|Evidence gap|APPLICATION STATUS|Application status:/i,
+  assert.doesNotMatch(verifiedPanelMarkup, /Facts to confirm|What to confirm|Some guidance remains unconfirmed|Evidence gap|APPLICATION STATUS|Application status:/i,
     'Verified evidence has no redundant bottom status detail.');
   const qualityFactPresentation = createIrasEvidencePresentation({
     ...coveredWithoutCalculation,
