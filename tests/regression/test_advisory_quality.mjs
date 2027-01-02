@@ -42,6 +42,31 @@ const fallback = renderToStaticMarkup(React.createElement(SafeChatAnswer,{
 }));
 assert.doesNotMatch(fallback,/taxonomy|requested issue/);
 assert.equal(fallback.match(/Salary/g)?.length,1);
+const url = 'https://www.mom.gov.sg/employment-practices';
+const link = '[Employment practices](' + url + ')';
+const renderChat = text => renderToStaticMarkup(React.createElement(SafeChatAnswer,{
+  text, trustedLinks:[{title:'Employment practices',url}]
+}));
+const sourceLines = [
+  '### Statutory Compliance & Legal Authority','','**Whole-question status:** General guidance.',
+  '#### MOM — Employment','**Source:** Employment practices (live external)',
+  '- **Verified official source excerpt** (supports leave): First passage',
+  '- **Verified official source excerpt** (supports overtime): Second passage',
+  '- Official source: ' + link,
+  '**Applicability limitation:** Check coverage before calculating pay.'
+];
+const grouped = renderChat(sourceLines.join('\n'));
+assert.doesNotMatch(grouped,/verified official source excerpt/i);
+assert.match(grouped,/First passage.*href=.*<details.*Second passage.*<\/details>.*Check coverage/);
+assert.doesNotMatch(grouped,/<details open/);
+const explained = renderChat([...sourceLines.slice(0,4),'- **MOM rule explanation:** Rule text '+link,...sourceLines.slice(4)].join('\n'));
+assert.match(explained,/Rule text.*<details.*First passage.*Second passage/);
+const exclusions = renderChat(['The definition does not include —','(a) First','(b) Second','(c) Third '+link,
+  '### Conditions and unresolved points','- Confirm the total.'].join('\n\n'));
+assert.match(exclusions,/Check the 3 exclusions.*Third.*<\/details>.*href=.*What to confirm.*Confirm the total/);
+assert.doesNotMatch(renderChat('(a) One\n(b) Two\n(c) Three'),/<details/);
+assert.doesNotMatch(renderChat(sourceLines.join('\n').replace(url,'https://evil.example/')),/href=/);
+
 const extractor = new DeterministicSemanticExtractor();
 assert.notEqual(extractor.extract(question+'SGD 2 million?').transactionType,'share_capital_issuance');
 assert.equal(extractor.extract('Our company issued ordinary shares').transactionType,'share_capital_issuance');

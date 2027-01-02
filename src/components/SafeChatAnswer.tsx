@@ -43,7 +43,12 @@ function plainContent(text: string, key: string): ReactNode[] {
 export const SafeChatAnswer: React.FC<{ text: string; trustedLinks: OfficialAnswerLink[] }> = ({ text, trustedLinks }) => {
   const blocks: ReactNode[] = [];
   // Keep diagnostic wording in the raw response for review.
+  const fallback = text.startsWith('### Statutory Compliance & Legal Authority\n');
   const lines = advisoryDisplay(text).map(line => line
+    .replace(/^Verified evidence has not been established for (.+) under (.+)\.$/, 'I couldn’t confirm the $2 rules for $1.')
+    .replace(/^- The available admitted evidence does not establish whether (.+) applies to your circumstances; a supported case-specific application was not established\.$/, '- I couldn’t confirm whether $1 applies to you.')
+    .replace(/^- A supported accounting assessment of (.+) was not established from the available facts and deterministic outputs\.$/, '- I couldn’t confirm the accounting treatment for $1.')
+    .replace(/^- The general rule is supported above; for (.+), a supported case-specific application was not established\.$/, '- I couldn’t confirm how the rule applies to $1 in your case.')
     .replace(/^\*\*Whole-question gaps:\*\*$/, '**What remains unclear**')
     .replace(/^- (.+): (?:A taxonomy topic remained unresolved because no validated requested issue claimed it|A material concept without a reviewed topic was not assigned to a uniquely matching requested issue|A requested issue was not assigned to a supported topic)\.?$/,
       '- I couldn’t confirm which guidance applies to $1.')
@@ -63,6 +68,63 @@ export const SafeChatAnswer: React.FC<{ text: string; trustedLinks: OfficialAnsw
   for (let index = 0; index < lines.length;) {
     const line = lines[index].trim();
     if (!line) { index += 1; continue; }
+    // Keep links visible and fold only explicit source passages. If the
+    // passage is the only guidance, leave the first one readable.
+    if (fallback && line.startsWith('**Source:** ')) {
+      const passages: string[] = [];
+      let next = index + 1;
+      while (next < lines.length && /^- \*\*(?:Verified official source excerpt|Verified IRAS excerpt for non-resident companies|Reviewed local summary)\*\* \(supports .+?\): /.test(lines[next])) {
+        passages.push(lines[next].replace(/^- \*\*Verified official source excerpt\*\* \(supports (.+?)\): /, '**$1** · '));
+        next++;
+      }
+      if (passages.length) {
+        const link = lines[next]?.startsWith('- Official source: ') ? lines[next++].slice('- Official source: '.length) : '';
+        let sectionStart = index;
+        while (sectionStart > 0 && !lines[sectionStart].startsWith('#### ')) sectionStart--;
+        const hasRule = lines.slice(sectionStart,index).some(row =>
+          /^- \*\*.+ rule explanation:\*\*/.test(row) && link && row.includes(link));
+        const visible = hasRule ? undefined : passages.shift();
+        blocks.push(<section key={index} className="space-y-2 border-l-2 border-slate-300 pl-3 dark:border-slate-600">
+          <p className="text-sm">{inlineContent(line.slice('**Source:** '.length), trustedLinks)}</p>
+          {visible && <p>{inlineContent(visible, trustedLinks)}</p>}
+          {link && <p>{inlineContent(link, trustedLinks)}</p>}
+          {passages.length > 0 && <details className="space-y-2">
+            <summary className="cursor-pointer py-2 text-sm font-medium">Source details ({passages.length})</summary>
+            {passages.map((passage,i) => <p key={i}>{inlineContent(passage, trustedLinks)}</p>)}
+          </details>}
+        </section>);
+        index = next;
+        continue;
+      }
+    }
+    // Keep the definition and exception cue visible. Do not fold ordinary
+    // lists of instructions, or any text following the lettered exclusions.
+    if (/does not include\s*[—–:-]$/i.test(line)) {
+      const exceptions: string[] = [];
+      let next = index + 1;
+      while (next < lines.length) {
+        const item = lines[next].trim();
+        if (!item) { next++; continue; }
+        if (!item.startsWith('(' + String.fromCharCode(97 + exceptions.length) + ') ')) break;
+        exceptions.push(item);
+        next++;
+      }
+      if (exceptions.length >= 3) {
+        const last = exceptions.length - 1;
+        const citation = exceptions[last].match(/ (\[[^\]]+\]\(<?https:\/\/[^\s]+>?\))$/)?.[1];
+        if (citation) exceptions[last] = exceptions[last].slice(0, -citation.length).trimEnd();
+        blocks.push(<div key={index}>
+          <p>{inlineContent(line, trustedLinks)}</p>
+          <details className="space-y-2">
+            <summary className="cursor-pointer py-3 font-medium">Check the {exceptions.length} exclusions</summary>
+            {exceptions.map((item,i) => <p key={i}>{inlineContent(item, trustedLinks)}</p>)}
+          </details>
+          {citation && <p className="text-sm">{inlineContent(citation, trustedLinks)}</p>}
+        </div>);
+        index = next;
+        continue;
+      }
+    }
     const header = cells(line);
     const divider = cells(lines[index + 1]);
     if (header.length >= 2 && divider.length === header.length && divider.every(cell => /^:?-{3,}:?$/.test(cell))) {

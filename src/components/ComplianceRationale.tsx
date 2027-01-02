@@ -281,7 +281,8 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
                     </a>
                   )}
                 </div>
-                <div className="space-y-3">
+                <details className="space-y-3">
+                  <summary className="cursor-pointer py-2 text-xs font-medium text-blue-700 dark:text-blue-300">Source details</summary>
                   {visiblePassages(group).map((passage, index) => (
                     <div key={`${group.key}-${index}`} className="min-w-0 border-l-2 border-slate-300 dark:border-workspace-border pl-3 py-1">
                       <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-slate-800 dark:text-workspace-secondary">{passage.text}</p>
@@ -298,7 +299,7 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
                       {!group.canonicalUrl && <p className="mt-1 break-words [overflow-wrap:anywhere] text-[10px] text-workspace-muted dark:text-workspace-muted">No independently verified page URL is available for this passage.</p>}
                     </div>
                   ))}
-                </div>
+                </details>
               </article>
             ))}
           </div>

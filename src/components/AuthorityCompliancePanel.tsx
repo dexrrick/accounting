@@ -32,6 +32,12 @@ function workstreamStatus(stream: AuthorityPresentedWorkstream, staleBinding: bo
   return stream.applicationStatus === 'UNRESOLVED' ? 'General guidance' : 'Evidence verified';
 }
 
+function passageLabel(claim: AuthorityPresentedClaim, current?: boolean) {
+  if (current === false) return 'Historical official source excerpt · no longer current';
+  if (claim.supportKind !== 'EXACT_SOURCE_QUOTE') return claim.sourceBinding ? 'Current reviewed summary' : 'Reviewed local summary';
+  return claim.sourceBinding ? 'Current verified official source excerpt' : 'Official wording';
+}
+
 function bindingStatus(claim: AuthorityPresentedClaim, sourceRetriever: ISourceRetriever): { current: boolean; status: string } | undefined {
   const binding = claim.sourceBinding;
   if (!binding) return undefined;
@@ -158,42 +164,46 @@ export const AuthorityCompliancePanel: React.FC<AuthorityCompliancePanelProps> =
                         </a>
                       )}
                     </div>
-                    <div className="border-t border-slate-200 dark:border-[#2B374E] divide-y divide-slate-200 dark:divide-[#2B374E]">
-                      {source.claims.map((claim, index) => {
-                        const issueNames = claim.issueIds.map(id => stream.issues.find(issue => issue.id === id)?.subject || id);
-                        const claimBindingStatus = claimStatuses.get(claim);
-                        return (
-                          <div key={`${source.key}-${index}`} className="p-3 space-y-2">
-                            <span className="inline-flex text-[9px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                              {claimBindingStatus && !claimBindingStatus.current
-                                ? 'Historical official source excerpt · no longer current'
-                                : claim.sourceBinding
-                                  ? (claim.supportKind === 'EXACT_SOURCE_QUOTE' ? 'Current verified official source excerpt' : 'Current reviewed summary')
-                                  : claim.supportKind === 'EXACT_SOURCE_QUOTE' ? 'Verified official source excerpt' : 'Reviewed local summary'}
-                            </span>
-                            <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">{claim.text}</p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400">Supports: {issueNames.join('; ')}</p>
-                            {(claim.validFrom || claim.validTo) && <p className="text-[9px] text-slate-400 dark:text-slate-500">Evidence period: {claim.validFrom ? `from ${formatSingaporeDate(claim.validFrom)}` : ''}{claim.validTo ? ` through ${formatSingaporeDate(claim.validTo)}` : ''}</p>}
-                            {claim.sourceBinding && claimBindingStatus && (
-                              <details className="rounded border border-slate-200 dark:border-[#2B374E] p-2">
-                                <summary className="cursor-pointer text-[9px] font-semibold text-slate-600 dark:text-slate-300">
-                                  {claimBindingStatus.current ? 'Current document version binding' : 'Historical document binding · no longer current'} · {claimBindingStatus.status}
-                                </summary>
-                                <div className="mt-2 space-y-1 text-[9px] text-slate-500 dark:text-slate-400">
-                                  <p>Record: <span className="font-mono">{claim.sourceBinding.recordId}</span></p>
-                                  <p>Bound version: <span className="font-mono break-all">{claim.sourceBinding.versionId}</span></p>
-                                  <p>Document SHA-256: <span className="font-mono break-all">{claim.sourceBinding.documentHash}</span></p>
-                                  <p>Provision SHA-256: <span className="font-mono break-all">{claim.sourceBinding.provisionHash}</span></p>
-                                  <p>Bound locator:</p>
-                                  <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 dark:bg-[#111827] p-2 text-[9px]">{JSON.stringify(claim.sourceBinding.sourceLocator, null, 2)}</pre>
-                                  {!claimBindingStatus.current && <p>This answer preserves the version used at answer time; it is not evidence that this version remains active.</p>}
-                                </div>
-                              </details>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <details>
+                      <summary className="cursor-pointer px-3 py-3 text-xs font-medium text-blue-700 dark:text-blue-300">
+                        Source details ({source.claims.length})
+                      </summary>
+                      <div className="border-t border-slate-200 dark:border-[#2B374E] divide-y divide-slate-200 dark:divide-[#2B374E]">
+                        {source.claims.map((claim, index) => {
+                          const issueNames = claim.issueIds.map(id => stream.issues.find(issue => issue.id === id)?.subject || id);
+                          const claimBindingStatus = claimStatuses.get(claim);
+                          const label = passageLabel(claim, claimBindingStatus?.current);
+                          const previous = source.claims[index - 1];
+                          const previousLabel = previous && passageLabel(previous, claimStatuses.get(previous)?.current);
+                          return (
+                            <div key={`${source.key}-${index}`} className="p-3 space-y-2">
+                              {label && label !== previousLabel && (
+                                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">{label}</p>
+                              )}
+                              <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">{claim.text}</p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">Supports: {issueNames.join('; ')}</p>
+                              {(claim.validFrom || claim.validTo) && <p className="text-[9px] text-slate-400 dark:text-slate-500">Evidence period: {claim.validFrom ? `from ${formatSingaporeDate(claim.validFrom)}` : ''}{claim.validTo ? ` through ${formatSingaporeDate(claim.validTo)}` : ''}</p>}
+                              {claim.sourceBinding && claimBindingStatus && (
+                                <details className="rounded border border-slate-200 dark:border-[#2B374E] p-2">
+                                  <summary className="cursor-pointer text-[9px] font-semibold text-slate-600 dark:text-slate-300">
+                                    {claimBindingStatus.current ? 'Current document version binding' : 'Historical document binding · no longer current'} · {claimBindingStatus.status}
+                                  </summary>
+                                  <div className="mt-2 space-y-1 text-[9px] text-slate-500 dark:text-slate-400">
+                                    <p>Record: <span className="font-mono">{claim.sourceBinding.recordId}</span></p>
+                                    <p>Bound version: <span className="font-mono break-all">{claim.sourceBinding.versionId}</span></p>
+                                    <p>Document SHA-256: <span className="font-mono break-all">{claim.sourceBinding.documentHash}</span></p>
+                                    <p>Provision SHA-256: <span className="font-mono break-all">{claim.sourceBinding.provisionHash}</span></p>
+                                    <p>Bound locator:</p>
+                                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 dark:bg-[#111827] p-2 text-[9px]">{JSON.stringify(claim.sourceBinding.sourceLocator, null, 2)}</pre>
+                                    {!claimBindingStatus.current && <p>This answer preserves the version used at answer time; it is not evidence that this version remains active.</p>}
+                                  </div>
+                                </details>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </details>
                   </section>
                 ))}
               </div>

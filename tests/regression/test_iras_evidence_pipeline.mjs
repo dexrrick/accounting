@@ -1409,11 +1409,14 @@ try {
     'The FTC source title is shown once instead of repeated claim cards.');
   const visibleEvidenceSection = panelMarkup.match(/<section[^>]*aria-label="IRAS verified evidence presentation"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '';
   assert.ok(visibleEvidenceSection, 'The IRAS source groups are rendered in the evidence panel.');
-  assert.doesNotMatch(visibleEvidenceSection, /<details|Show evidence|Expand a section|expand to inspect/i,
-    'Admitted passages are immediately visible and no longer carry collapsed-evidence instructions.');
+  const collapsed = visibleEvidenceSection.replace(/<details\b[\s\S]*?<\/details>/g, '');
+  assert.equal((visibleEvidenceSection.match(/<summary[^>]*>Source details<\/summary>/g) || []).length, 3);
+  assert.doesNotMatch(visibleEvidenceSection, /<details[^>]*\bopen\b/);
+  assert.ok([overseasQuote, ftcQuote, individualDtaQuote].every(quote => !collapsed.includes(quote)),
+    'The source list starts compact, with passages available on demand.');
   assert.ok(visibleEvidenceSection.includes(overseasQuote) && visibleEvidenceSection.includes(ftcQuote) && visibleEvidenceSection.includes(individualDtaQuote),
-    'Each admitted passage is visible exactly as provided by the presentation projection.');
-  assert.ok([secondmentUrl, ftcUrl, individualDtaUrl].every(url => visibleEvidenceSection.includes(url)),
+    'Each admitted passage expands exactly as provided by the presentation projection.');
+  assert.ok([secondmentUrl, ftcUrl, individualDtaUrl].every(url => collapsed.includes(url)),
     'Each canonical source group keeps its official source link.');
   assert.equal((visibleEvidenceSection.match(/Official source/g) || []).length, 3,
     'Each canonical source group has one official-source link.');
