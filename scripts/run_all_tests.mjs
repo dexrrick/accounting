@@ -219,6 +219,7 @@ const testSuites = [
   { name: 'Sidequest Correction Pass', file: 'test_sidequest_correction.mjs', layer: 'accounting-invariants', tier: 'full' },
   { name: 'Fast-Path Grounding', file: 'test_sidequest_1_1.mjs', layer: 'retrieval-evidence', tier: 'full' },
   { name: 'Advisory quality', file: 'test_advisory_quality.mjs', layer: 'ux-resilience', tier: 'full' },
+  { name: 'Registry review and public guidance', file: 'test_registry_review.mjs', layer: 'ux-resilience', tier: 'full' },
   { name: 'Performance Architecture & Telemetry', file: 'test_performance_architecture.mjs', layer: 'ux-resilience', tier: 'full' },
   { name: 'Grounded Reasoning & Citations', file: 'test_grounded_reasoning.mjs', layer: 'retrieval-evidence', tier: 'full' },
   { name: 'Source-Backed Foundation', file: 'test_source_backed_architecture.mjs', layer: 'retrieval-evidence', tier: 'full' },

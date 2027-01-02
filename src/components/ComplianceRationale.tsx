@@ -42,7 +42,7 @@ function irasStatusDetail(presentation: IrasEvidencePresentation | undefined): {
     const reason = presentation.applicationStatus
       .replace(/^Evidence Incomplete\s*[—-]\s*Review Required\.?\s*/i, '')
       .trim();
-    return { title: 'Evidence gap', text: reason || 'The available verified sources do not cover every required topic.' };
+    return { title: 'What to confirm', text: reason || 'The available verified sources do not cover every required topic.' };
   }
   return undefined;
 }
@@ -180,8 +180,8 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
           </span>
         )}
         {evidenceIncomplete && (
-          <span className="text-[10px] px-2.5 py-1 rounded-md font-semibold border bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800">
-            ! Evidence Incomplete — Review Required
+          <span className="text-[10px] px-2.5 py-1 rounded-md font-semibold border bg-slate-50 text-slate-800 border-slate-200 dark:bg-slate-950/60 dark:text-slate-300 dark:border-slate-800">
+            Some guidance remains unconfirmed
           </span>
         )}
       </div>
@@ -503,9 +503,9 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
                               )}
 
                               {/* Temporal Freshness Indicators */}
-                              {freshness === 'ACTIVE_CURRENT' && (
+                              {freshness === 'ACTIVE_CURRENT' && matched?.sourceStatus === 'VERIFIED' && (
                                 <span className="text-[9px] px-1.5 py-0.5 rounded font-medium border bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800">
-                                  🟢 Active / In Force
+                                  Within review interval
                                 </span>
                               )}
                               {freshness === 'HISTORICAL_SUPERSEDED' && (
@@ -519,8 +519,8 @@ export const ComplianceRationale: React.FC<ComplianceRationaleProps> = ({
                                 </span>
                               )}
                               {freshness === 'AUDIT_OVERDUE' && (
-                                <span className="text-[9px] px-1.5 py-0.5 rounded font-medium border bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800">
-                                  ⚠️ Verification Review Due
+                                <span className="text-[9px] px-1.5 py-0.5 rounded font-medium border bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-950/60 dark:text-slate-300 dark:border-slate-800">
+                                  Check the latest official version
                                 </span>
                               )}
                             </>

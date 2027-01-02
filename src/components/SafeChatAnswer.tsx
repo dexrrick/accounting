@@ -1,3 +1,4 @@
+import { advisoryDisplay } from '../utils/advisoryDisplay';
 import React, { type ReactNode } from 'react';
 import type { OfficialAnswerLink } from '../utils/chatPresentation';
 
@@ -42,7 +43,7 @@ function plainContent(text: string, key: string): ReactNode[] {
 export const SafeChatAnswer: React.FC<{ text: string; trustedLinks: OfficialAnswerLink[] }> = ({ text, trustedLinks }) => {
   const blocks: ReactNode[] = [];
   // Keep diagnostic wording in the raw response for review.
-  const lines = text.split('\n').map(line => line
+  const lines = advisoryDisplay(text).map(line => line
     .replace(/^\*\*Whole-question gaps:\*\*$/, '**What remains unclear**')
     .replace(/^- (.+): (?:A taxonomy topic remained unresolved because no validated requested issue claimed it|A material concept without a reviewed topic was not assigned to a uniquely matching requested issue|A requested issue was not assigned to a supported topic)\.?$/,
       '- I couldn’t confirm which guidance applies to $1.')

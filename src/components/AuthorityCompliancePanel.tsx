@@ -24,13 +24,12 @@ function statusLabel(status: AuthorityEvidencePresentation['status'], requestCom
 
 function statusStyle(status: AuthorityEvidencePresentation['status']): string {
   if (status === 'VERIFIED') return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
-  if (status === 'CONDITIONAL') return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800';
-  return 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800';
+  return 'bg-slate-50 text-slate-800 border-slate-200 dark:bg-slate-950/50 dark:text-slate-300 dark:border-slate-800';
 }
 
 function workstreamStatus(stream: AuthorityPresentedWorkstream, staleBinding: boolean): string {
-  if (staleBinding || stream.evidenceStatus === 'INSUFFICIENT') return 'Evidence incomplete';
-  return stream.applicationStatus === 'UNRESOLVED' ? 'Application unresolved' : 'Evidence verified';
+  if (staleBinding || stream.evidenceStatus === 'INSUFFICIENT') return 'Partial guidance';
+  return stream.applicationStatus === 'UNRESOLVED' ? 'General guidance' : 'Evidence verified';
 }
 
 function bindingStatus(claim: AuthorityPresentedClaim, sourceRetriever: ISourceRetriever): { current: boolean; status: string } | undefined {
@@ -83,14 +82,17 @@ export const AuthorityCompliancePanel: React.FC<AuthorityCompliancePanelProps> =
         </div>
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">Statutory Compliance &amp; Legal Authority</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Whole-question evidence is grouped by governing authority, topic, and the party in scope.</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Sources and effective dates for this answer.</p>
         </div>
       </div>
-      <span className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-md font-semibold border ${statusStyle(displayedStatus)}`}>
+      <details><summary className="cursor-pointer text-xs">Verification details</summary>
+        <span className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-md font-semibold border ${statusStyle(displayedStatus)}`}>
         {(displayedStatus === 'INSUFFICIENT' || hasInvalidatedBinding) && <AlertTriangle className="w-3 h-3" />}
         {hasInvalidatedBinding ? 'Source version changed; review required' : statusLabel(displayedStatus, requestComplete, presentation.evidenceStatus === 'VERIFIED', presentation.applicationStatus === 'UNRESOLVED')}
-      </span>
+      </span></details>
     </header>
+    {hasInvalidatedBinding ? <p className="p-3 text-amber-800 dark:text-amber-300">Source version changed. Check the current official guidance before relying on this answer.</p>
+      : displayedStatus !== 'VERIFIED' && <p className="p-3 text-xs">Some points still need confirmation. Check the topics below before applying this guidance.</p>}
 
     <div className="p-4 sm:p-5 space-y-4">
       {renderedStreams.map(({ stream, claimStatuses, hasStaleBinding }) => (
@@ -124,11 +126,11 @@ export const AuthorityCompliancePanel: React.FC<AuthorityCompliancePanelProps> =
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">Party in scope: {issue.population}</p>
                     </div>
                     <span className={`text-[9px] px-2 py-0.5 rounded border font-semibold ${statusStyle(issueInsufficient ? 'INSUFFICIENT' : issue.applicationStatus === 'UNRESOLVED' ? 'CONDITIONAL' : 'VERIFIED')}`}>
-                      {issueHasStaleBinding ? 'Source version changed' : issue.evidenceStatus === 'INSUFFICIENT' ? 'Evidence gap' : issue.applicationStatus === 'UNRESOLVED' ? 'Facts / application unresolved' : 'Covered'}
+                      {issueHasStaleBinding ? 'Source version changed' : issue.evidenceStatus === 'INSUFFICIENT' ? 'Guidance unconfirmed' : issue.applicationStatus === 'UNRESOLVED' ? 'Check your circumstances' : 'Covered'}
                     </span>
                   </div>
-                  {issue.applicationReason && <p className="text-xs text-amber-800 dark:text-amber-300 mt-2">{issue.applicationReason}</p>}
-                  {issue.gaps.length > 0 && <ul className="text-xs text-rose-800 dark:text-rose-300 mt-2 list-disc pl-4 space-y-1">{issue.gaps.map((gap, index) => <li key={`${issue.id}-gap-${index}`}>{gap}</li>)}</ul>}
+                  {issue.applicationReason && <p className="text-xs text-slate-800 dark:text-slate-300 mt-2">{issue.applicationReason}</p>}
+                  {issue.gaps.length > 0 && <details><summary className="cursor-pointer text-xs">Source details</summary><ul className="text-xs text-slate-800 dark:text-slate-300 mt-2 list-disc pl-4 space-y-1">{issue.gaps.map((gap, index) => <li key={`${issue.id}-gap-${index}`}>{gap}</li>)}</ul></details>}
                       </>
                     );
                   })()}
@@ -198,17 +200,17 @@ export const AuthorityCompliancePanel: React.FC<AuthorityCompliancePanelProps> =
             )}
 
             {stream.gaps.length > 0 && (
-              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 p-3">
-                <h5 className="text-[10px] uppercase tracking-wider font-bold text-rose-800 dark:text-rose-300">Open evidence gaps</h5>
-                <ul className="text-xs text-rose-800 dark:text-rose-300 mt-2 list-disc pl-4 space-y-1">{stream.gaps.map((gap, index) => <li key={`${stream.id}-gap-${index}`}>{gap}</li>)}</ul>
-              </div>
+              <details className="rounded-lg border border-slate-200 dark:border-slate-900/70 bg-slate-50/70 dark:bg-slate-950/30 p-3">
+                <summary className="text-[10px] uppercase tracking-wider font-bold text-slate-800 dark:text-slate-300">Source limitations</summary>
+                <ul className="text-xs text-slate-800 dark:text-slate-300 mt-2 list-disc pl-4 space-y-1">{stream.gaps.map((gap, index) => <li key={`${stream.id}-gap-${index}`}>{gap}</li>)}</ul>
+              </details>
             )}
           </div>
         </article>
       ))}
 
       {presentation.workstreams.length === 0 && <p className="text-sm text-slate-600 dark:text-slate-300">No material workstreams were resolved from this question.</p>}
-      {presentation.gaps.length > 0 && <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 p-3"><h4 className="text-[10px] uppercase tracking-wider font-bold text-rose-800 dark:text-rose-300">Whole-question gaps</h4><ul className="text-xs text-rose-800 dark:text-rose-300 mt-2 list-disc pl-4 space-y-1">{presentation.gaps.map((gap, index) => <li key={`whole-gap-${index}`}>{gap}</li>)}</ul></div>}
+      {presentation.gaps.length > 0 && <details className="rounded-lg border border-slate-200 dark:border-slate-900/70 bg-slate-50/70 dark:bg-slate-950/30 p-3"><summary className="text-[10px] uppercase tracking-wider font-bold text-slate-800 dark:text-slate-300">What remains unconfirmed</summary><p className="mt-2 text-xs font-medium">Whole-question gaps</p><ul className="text-xs text-slate-800 dark:text-slate-300 mt-2 list-disc pl-4 space-y-1">{presentation.gaps.map((gap, index) => <li key={`whole-gap-${index}`}>{gap}</li>)}</ul></details>}
     </div>
   </section>
   );

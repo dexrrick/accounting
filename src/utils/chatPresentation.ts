@@ -142,22 +142,22 @@ export function createChatPreview(
 
   if (currentAuthorityPresentation) {
     if (scenario.queryIntent === 'HYBRID' && hasBalancedGroup) {
-      return `${journalPreview()} The whole-question evidence review and any open gaps are in Supporting Official Guidance.`;
+      return `${journalPreview()} See Supporting Official Guidance for the evidence review and any points to confirm.`;
     }
     const authorityClarification = clarifications?.[0] || scenario.missingFields?.[0];
     if (authorityClarification && !scenario.isComplete) {
-      return `I need one detail to continue: ${authorityClarification.prompt} The whole-question evidence review is in Supporting Official Guidance.`;
+      return `I need one detail to continue: ${authorityClarification.prompt} See Supporting Official Guidance for the sources.`;
     }
     if (currentAuthorityPresentation.status === 'INSUFFICIENT') {
-      return 'The whole-question evidence is incomplete for one or more material workstreams; see Supporting Official Guidance for issue-level sources and gaps.';
+      return 'I couldn’t confirm every part of your question. See Supporting Official Guidance for the sources and remaining questions.';
     }
     if (!hasCompleteRequestRepresentation(currentAuthorityPresentation) && currentAuthorityPresentation.evidenceStatus === 'VERIFIED') {
       return `Evidence verified for mapped issues; full request coverage unconfirmed${currentAuthorityPresentation.applicationStatus === 'UNRESOLVED' ? ', and application remains unresolved' : ''}; see Supporting Official Guidance.`;
     }
     if (currentAuthorityPresentation.status === 'CONDITIONAL') {
-      return 'Verified source coverage is available, but application remains unresolved for one or more workstreams; see Supporting Official Guidance.';
+      return 'See Supporting Official Guidance for the rules and the facts needed to apply them.';
     }
-    return 'Verified evidence covers the resolved material workstreams; see Supporting Official Guidance for issue scopes and source excerpts.';
+    return 'See Supporting Official Guidance for the relevant rules and source excerpts.';
   }
 
   if (currentIrasPresentation && !(scenario.queryIntent === 'HYBRID' && hasBalancedGroup)) {

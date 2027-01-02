@@ -21,7 +21,8 @@ import {
 } from 'lucide-react';
 import { FREE_PROVIDER_OPTIONS, getOpenAICompatibleConfig, isFreeProvider, type ProviderSettings, type AIProviderType } from '../types/provider';
 import { defaultLiveRegulatoryFeedService, type LiveSyncState, type RegulatoryUpdatePackage } from '../retrieval/liveRegulatoryFeed';
-import { defaultSourceVersioningManager } from '../standards/sourceVersioning';
+import { checkLocalIntegrity, reviewQueue } from '../standards/registryReview';
+import { RegistryReview } from './RegistryReview';
 import { getAllAuthoritativeSources } from '../standards/unifiedSourceModel';
 
 const ManualMasReviewPanel = lazy(() => import('./ManualMasReviewPanel')
@@ -51,7 +52,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [showSettings, setShowSettings] = useState(false);
   const [showRegistryModal, setShowRegistryModal] = useState(false);
   const [liveSyncState, setLiveSyncState] = useState<LiveSyncState>(defaultLiveRegulatoryFeedService.getSyncState());
-  const [integrityStatus, setIntegrityStatus] = useState<'IDLE' | 'PASS' | 'FAIL'>('IDLE');
+  const [integrityStatus, setIntegrityStatus] = useState<'IDLE' | 'PASS' | 'FAIL' | 'PARTIAL'>('IDLE');
   const [integrityDetails, setIntegrityDetails] = useState<string>('');
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<string>('');
@@ -122,16 +123,21 @@ export const Header: React.FC<HeaderProps> = ({
     return () => window.removeEventListener('regulatory-update-actionable', handleScheduledUpdate);
   }, []);
 
-  const sources = getAllAuthoritativeSources();
+  const reviewerMode = import.meta.env?.DEV && typeof window !== 'undefined' &&
+    ['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) &&
+    new URLSearchParams(window.location.search).get('review') === 'registry';
+  const sources = reviewerMode && showRegistryModal ? getAllAuthoritativeSources() : [];
   const totalProvisions = sources.length;
   const activeCount = sources.filter(s => s.freshnessStatus === 'ACTIVE_CURRENT' || (!s.freshnessStatus && s.sourceStatus === 'VERIFIED')).length;
   const historicalCount = sources.filter(s => s.freshnessStatus === 'HISTORICAL_SUPERSEDED' || s.sourceStatus === 'HISTORICAL').length;
-  const reviewDueCount = sources.filter(s => s.freshnessStatus === 'AUDIT_OVERDUE' || s.sourceStatus === 'NEEDS_REVIEW').length;
+  const queue = reviewQueue(sources, undefined, true);
+  const reviewDueCount = queue.filter(item => !item.upcoming).length;
   const stagedCount = defaultLiveRegulatoryFeedService.getStagedPackages().length;
   const rejectedCount = Object.keys(defaultLiveRegulatoryFeedService.getRejectedPackages()).length;
   void registryRevision;
 
   const handleManualRegistryChange = () => {
+    setIntegrityStatus('IDLE');
     setRegistryRevision(value => value + 1);
     setLiveSyncState(defaultLiveRegulatoryFeedService.getSyncState());
   };
@@ -180,25 +186,14 @@ export const Header: React.FC<HeaderProps> = ({
   const regBadge = getRegulatoryStatusBadge();
 
   const handleVerifyIntegrity = () => {
-    let allValid = true;
-    let mismatchDetail = '';
-    for (const record of sources) {
-      if (record.contentHash) {
-        const ok = defaultSourceVersioningManager.verifySourceIntegrity(record, record.contentHash);
-        if (!ok) {
-          allValid = false;
-          mismatchDetail = `Hash mismatch on '${record.id}' (${record.standardOrActCode} ${record.paragraphOrSection})`;
-          break;
-        }
-      }
-    }
-    if (allValid) {
-      setIntegrityStatus('PASS');
-      setIntegrityDetails(`All ${totalProvisions} tracked statutory and standard provisions match their immutable SHA-256 signatures with 0% drift.`);
-    } else {
-      setIntegrityStatus('FAIL');
-      setIntegrityDetails(mismatchDetail || 'Integrity check detected mismatched content hashes');
-    }
+    const {checked, skipped, mismatches} = checkLocalIntegrity(sources);
+    setIntegrityStatus(mismatches.length ? 'FAIL' : skipped.length || !checked ? 'PARTIAL' : 'PASS');
+    setIntegrityDetails([
+      checked + ' of ' + sources.length + ' checked against local hashes.',
+      (checked - mismatches.length) + ' matched.',
+      skipped.length + ' skipped without a hash.',
+      mismatches.length ? 'Mismatches — ' + mismatches.join(', ') : ''
+    ].join(' '));
   };
 
   const handleCheckUpdates = async () => {
@@ -242,6 +237,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleActivatePackage = async (pkg: RegulatoryUpdatePackage) => {
+    setIntegrityStatus("IDLE");
     setUpdateAction(pkg.packageId);
     const result = await defaultLiveRegulatoryFeedService.activateUpdatePackage(pkg.packageId);
     setLiveSyncState(defaultLiveRegulatoryFeedService.getSyncState());
@@ -425,7 +421,7 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
 
-            {/* Live Regulatory Registry & Versioning Button */}
+            {reviewerMode && (
             <button
               onClick={() => {
                 setLiveSyncState(defaultLiveRegulatoryFeedService.getSyncState());
@@ -442,6 +438,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span className={`w-1.5 h-1.5 rounded-full ${regBadge.dot} shrink-0`}></span>
             </button>
 
+            )}
             {/* AI Provider Settings Button */}
             <button
               onClick={handleOpenSettings}
@@ -885,7 +882,7 @@ export const Header: React.FC<HeaderProps> = ({
       )}
 
       {/* Regulatory Registry & Source Versioning Modal */}
-      {showRegistryModal && (
+      {reviewerMode && showRegistryModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150"
           onClick={(e) => {
@@ -909,7 +906,7 @@ export const Header: React.FC<HeaderProps> = ({
                     Regulatory Registry & Source Versioning
                   </h3>
                   <p className="text-xs text-workspace-muted dark:text-workspace-muted">
-                    Phase 4 Trust Pipeline: Append-Only Version Ledger & Cryptographic Integrity
+                    Local reviewer workspace
                   </p>
                 </div>
               </div>
@@ -932,9 +929,9 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="text-[10px] text-workspace-muted dark:text-workspace-muted">Statutes & Standards</div>
                 </div>
                 <div className="p-3 bg-emerald-50/60 dark:bg-workspace-panel rounded-xl border border-emerald-200/60 dark:border-emerald-900/40">
-                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Active / In Force</div>
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Within review interval</div>
                   <div className="text-lg font-bold text-emerald-800 dark:text-emerald-300 mt-0.5">{activeCount}</div>
-                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400">Current legislation</div>
+                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400">May need content review</div>
                 </div>
                 <div className="p-3 bg-workspace-raised dark:bg-workspace-panel rounded-xl border border-workspace-border dark:border-workspace-border">
                   <div className="text-[11px] font-semibold text-workspace-muted dark:text-workspace-muted">Historical / Superseded</div>
@@ -944,11 +941,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="p-3 bg-amber-50/60 dark:bg-workspace-panel rounded-xl border border-amber-200/60 dark:border-amber-900/40">
                   <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">Review Due</div>
                   <div className="text-lg font-bold text-amber-800 dark:text-amber-300 mt-0.5">{reviewDueCount}</div>
-                  <div className="text-[10px] text-amber-600 dark:text-amber-400">Audit interval elapsed</div>
+                  <div className="text-[10px] text-amber-600 dark:text-amber-400">Content or date review</div>
                 </div>
               </div>
 
-              {/* Version & Sync Details Card */}
+              <RegistryReview queue={queue} />
               <div className="p-4 bg-workspace-raised dark:bg-workspace-panel rounded-xl border border-workspace-border dark:border-workspace-border space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-700 dark:text-workspace-secondary flex items-center gap-1.5">
@@ -983,7 +980,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                   <div>
                     <span className="text-workspace-muted text-[11px]">Integrity Status:</span>
-                    <p className="font-semibold text-slate-800 dark:text-workspace-secondary">{integrityStatus === 'PASS' ? '🟢 Verified' : integrityStatus === 'FAIL' ? '🔴 Mismatch' : '⚪ Unchecked'}</p>
+                    <p className="font-semibold text-slate-800 dark:text-workspace-secondary">{integrityStatus === 'PASS' ? 'Matched' : integrityStatus === 'FAIL' ? '🔴 Mismatch' : integrityStatus === 'PARTIAL' ? 'Partial' : 'Unchecked'}</p>
                   </div>
                 </div>
               </div>
@@ -994,10 +991,10 @@ export const Header: React.FC<HeaderProps> = ({
                   <div>
                     <h4 className="text-xs font-bold text-slate-800 dark:text-workspace-secondary flex items-center gap-1.5">
                       <FileCheck2 className="w-4 h-4 text-emerald-500" />
-                      Cryptographic Integrity Audit
+                      Local integrity check
                     </h4>
                     <p className="text-[11px] text-workspace-muted dark:text-workspace-muted mt-0.5">
-                      Re-hashes every active statutory and standard provision using SHA-256 to confirm zero tamper or drift.
+                      Compares local records with their saved hashes. This cannot confirm legal currency or authenticity.
                     </p>
                   </div>
                   <button
@@ -1008,6 +1005,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 </div>
 
+                {integrityStatus === 'PARTIAL' && <p role="status">{integrityDetails}</p>}
                 {integrityStatus === 'PASS' && (
                   <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
