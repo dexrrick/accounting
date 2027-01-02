@@ -25,7 +25,9 @@ import { assessConversationRelation, buildAnalysisConversationHistory, buildRetr
 import { getDisplayableUncommittedJournalGroups, selectAccountingScenarioForRequest, updateCommittedJournalScenario } from './services/committedJournal';
 import { ImageEvidencePanel } from './components/ImageEvidencePanel';
 
-const ComplianceRationale = lazy(() => import('./components/ComplianceRationale')
+const loadQueryModule = () => import('./services/geminiService');
+const loadGuidanceModule = () => import('./components/ComplianceRationale');
+const ComplianceRationale = lazy(() => loadGuidanceModule()
   .then(module => ({ default: module.ComplianceRationale })));
 const ShareTransferCalculator = lazy(() => import('./components/ShareTransferCalculator')
   .then(module => ({ default: module.ShareTransferCalculator })));
@@ -47,8 +49,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void runDueRegulatoryChecks();
+
     const timer = window.setInterval(() => void runDueRegulatoryChecks(), 60 * 60 * 1000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // An open tab can outlive its deployment. Load the matching modules after
+  // the shell paints, while their hashed URLs are still available.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void Promise.allSettled([loadQueryModule(), loadGuidanceModule()]);
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Theme Management (Dark mode default with light mode toggle)
@@ -162,8 +174,20 @@ export const App: React.FC = () => {
       const requestedOutput = outputPreference.journal || outputPreference.statutory || outputPreference.shareStructure
         ? outputPreference
         : undefined;
-      const { processAccountingQuery } = await import('./services/geminiService');
+      // Handle only the import here. Provider errors and cancellations follow
+      // the normal request path, and no request is replayed on refresh.
+      const loaded = await loadQueryModule().catch(() => null);
       requestController.signal.throwIfAborted();
+      if (!loaded) {
+        if (requestControllerRef.current !== requestController) return;
+        setMessages(prev => [...prev, {
+          id: 'module-' + Date.now(), sender: 'assistant', timestamp: getSingaporeTimestamp(),
+          text: 'Part of the app couldn’t load. Check your connection and refresh. Your question hasn’t been sent to the AI provider.',
+          recoveryMessageId: userMsg.id
+        }]);
+        return;
+      }
+      const { processAccountingQuery } = loaded;
       const response = await processAccountingQuery(
         text,
         requestScenario,

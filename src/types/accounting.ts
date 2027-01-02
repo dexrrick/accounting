@@ -335,6 +335,7 @@ export interface ChatMessage {
   relationPrompt?: boolean;
   scenarioSnapshot?: AccountingScenarioState;
   retryPayload?: { text: string; images: ChatImageAttachment[] };
+  recoveryMessageId?: string;
   advisoryFailureStatus?: AdvisoryFailureStatus;
   advisoryRetryPayload?: {
     text: string;

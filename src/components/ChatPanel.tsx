@@ -5,6 +5,7 @@ import { SAMPLE_PROMPTS } from '../data/sampleScenarios';
 import type { OutputPreference } from '../services/geminiService';
 import { createImageAttachment, validateImageFile } from '../utils/imageUtils';
 import { ImageAttachmentPreview } from './ImageAttachmentPreview';
+import { saveRecoveryDraft, takeRecoveryDraft } from '../utils/moduleRecovery';
 import { SafeChatAnswer } from './SafeChatAnswer';
 import { canRetryFailedAnswer } from '../services/conversationBoundary';
 
@@ -49,6 +50,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onOutputPreferenceChange
 }) => {
   const [inputText, setInputText] = useState('');
+  const [recoveryNotice, setRecoveryNotice] = useState('');
+  useEffect(() => {
+    const draft = takeRecoveryDraft();
+    if (draft !== null) {
+      setInputText(draft);
+      setRecoveryNotice('Review the draft before sending. Add any previous context and reattach images.');
+    }
+  }, []);
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -106,6 +115,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if ((!inputText.trim() && attachments.length === 0) || isLoading || isAwaitingRelation) return;
+    setRecoveryNotice('');
     onSendMessage(inputText.trim(), attachments);
     setInputText('');
     setAttachments([]);
@@ -190,6 +200,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               {msg.displayFullAnswer
                 ? <div className="font-normal"><SafeChatAnswer text={msg.fullText || msg.text} trustedLinks={msg.scenarioSnapshot?.officialAnswerLinks || []} /></div>
                 : <div className="whitespace-pre-line font-normal">{msg.text}</div>}
+              {msg.recoveryMessageId && msg === messages.at(-1) && (
+                <div className="mt-3 space-y-2">
+                  <p>Refreshing starts a new chat. Only the question text will be saved temporarily in this tab. Save any journals or other work first.</p>
+                  <button type="button" disabled={isLoading || !!inputText || !!attachments.length}
+                    className="rounded-lg border px-3 py-2 font-semibold disabled:opacity-50"
+                    onClick={() => {
+                      const original = messages.find(item => item.sender === 'user' && item.id === msg.recoveryMessageId);
+                      if (navigator.onLine === false) {
+                        setRecoveryNotice('Reconnect before refreshing.');
+                      } else if (!original || !saveRecoveryDraft(original.text)) {
+                        setRecoveryNotice('Couldn’t save a draft. Copy your question before refreshing manually.');
+                      } else {
+                        window.location.reload();
+                      }
+                    }}>
+                    Refresh and restore question
+                  </button>
+                  {(inputText || attachments.length > 0) && <p>Save and clear the current draft first.</p>}
+                </div>
+              )}
               {msg.advisoryRetryPayload && msg.advisoryFailureStatus !== 'CONTEXT_LIMIT' &&
                 canRetryFailedAnswer(messages, msg.advisoryRetryPayload.originalUserMessageId) && (
                 <button type="button" onClick={() => onRetryAiAnswer(msg.advisoryRetryPayload!.text, msg.advisoryRetryPayload!.scenarioSnapshot, msg.advisoryRetryPayload!.originalUserMessageId)} disabled={isLoading || isAwaitingRelation} className="mt-3 rounded-lg border border-workspace-accent px-3 py-1.5 text-[11px] font-semibold text-workspace-accent-text hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-blue-950/30">
@@ -396,6 +426,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {isDragging && <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded bg-blue-50/95 text-sm font-semibold text-workspace-accent-text dark:bg-workspace-panel/95 dark:text-workspace-secondary">Drop screenshots here</div>}
         <ImageAttachmentPreview attachments={attachments} onRemove={(id) => setAttachments((current) => current.filter((attachment) => attachment.id !== id))} disabled={isLoading || isAwaitingRelation} />
         {attachmentError && <p role="alert" className="mb-2 text-[11px] text-red-600 dark:text-red-400">{attachmentError}</p>}
+        {recoveryNotice && <p className="mb-2 text-sm" role="status">{recoveryNotice}</p>}
         <div className="relative flex items-center">
           <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isLoading || isAwaitingRelation || attachments.length >= 5} title="Attach PNG, JPEG or WEBP images" aria-label="Attach images" className="mr-2 rounded-lg p-2 text-workspace-muted hover:bg-workspace-hover hover:text-workspace-accent-text disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-workspace-hover">
             <ImagePlus className="h-4 w-4" />
